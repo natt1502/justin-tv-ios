@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "justin_core"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "chrono",
  "jni",

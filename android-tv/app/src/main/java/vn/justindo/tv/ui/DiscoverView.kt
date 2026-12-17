@@ -25,6 +25,7 @@ import vn.justindo.tv.core.DiscoverCatalog
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
+import vn.justindo.tv.core.runCatchingCancellable
 
 class DiscoverView(
     context: Context,
@@ -188,25 +189,32 @@ class DiscoverView(
         }
         val skip = if (reset) 0 else items.size
         fetchJob = scope.launch {
-            val res = runCatching { JustinCore.loadDiscover(selectedCatIdx, selectedGenre, skip) }
-            loading = false
-            spinner.visibility = View.GONE
-            res.onSuccess { d ->
-                if (catalogs.isEmpty() && d.catalogs.isNotEmpty()) {
-                    catalogs = d.catalogs
-                    renderCatalogChips()
-                    renderGenreChips()
-                }
-                if (d.items.isEmpty()) {
-                    canLoadMore = false
+            val myJob = coroutineContext[Job]
+            try {
+                val res = runCatchingCancellable { JustinCore.loadDiscover(selectedCatIdx, selectedGenre, skip) }
+                if (fetchJob != myJob) return@launch
+                res.onSuccess { d ->
+                    if (catalogs.isEmpty() && d.catalogs.isNotEmpty()) {
+                        catalogs = d.catalogs
+                        renderCatalogChips()
+                        renderGenreChips()
+                    }
+                    if (d.items.isEmpty()) {
+                        canLoadMore = false
+                        if (items.isEmpty()) emptyText.visibility = View.VISIBLE
+                    } else {
+                        val start = items.size
+                        items.addAll(d.items)
+                        adapter.notifyItemRangeInserted(start, d.items.size)
+                    }
+                }.onFailure {
                     if (items.isEmpty()) emptyText.visibility = View.VISIBLE
-                } else {
-                    val start = items.size
-                    items.addAll(d.items)
-                    adapter.notifyItemRangeInserted(start, d.items.size)
                 }
-            }.onFailure {
-                if (items.isEmpty()) emptyText.visibility = View.VISIBLE
+            } finally {
+                if (fetchJob == myJob) {
+                    loading = false
+                    spinner.visibility = View.GONE
+                }
             }
         }
     }

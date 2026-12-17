@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import vn.justindo.tv.core.AddonSummary
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.runCatchingCancellable
 
 object AddonsDialog {
 
@@ -139,7 +140,7 @@ object AddonsDialog {
                     if (isBusy) return@createChipButton
                     setBusy(true)
                     dialogScope.launch {
-                        val res = runCatching { JustinCore.removeAddon(ad.transportUrl) }
+                        val res = runCatchingCancellable { JustinCore.removeAddon(ad.transportUrl) }
                         if (!dialog.isShowing) return@launch
                         setBusy(false)
                         res.onSuccess { updated ->
@@ -175,7 +176,7 @@ object AddonsDialog {
             }
             setBusy(true)
             dialogScope.launch {
-                val res = runCatching { JustinCore.installAddon(trimmed) }
+                val res = runCatchingCancellable { JustinCore.installAddon(trimmed) }
                 if (!dialog.isShowing) return@launch
                 setBusy(false)
                 res.onSuccess { updated ->
@@ -252,7 +253,7 @@ object AddonsDialog {
 
         spinner.visibility = View.VISIBLE
         dialogScope.launch {
-            val res = runCatching { JustinCore.listAddons() }
+            val res = runCatchingCancellable { JustinCore.listAddons() }
             if (!dialog.isShowing) return@launch
             spinner.visibility = View.GONE
             res.onSuccess { renderList(it) }

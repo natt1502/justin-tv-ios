@@ -33,6 +33,7 @@ import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
 import vn.justindo.tv.core.MetaDetail
 import vn.justindo.tv.core.StreamItem
+import vn.justindo.tv.core.runCatchingCancellable
 import vn.justindo.tv.player.PlaybackBus
 import vn.justindo.tv.player.PlayerLauncher
 import vn.justindo.tv.player.TvChannelSync
@@ -349,7 +350,8 @@ class DetailActivity : AppCompatActivity() {
     private fun loadDetail(refreshOnly: Boolean = false) {
         if (!refreshOnly) mainSpinner.visibility = View.VISIBLE
         lifecycleScope.launch {
-            val res = runCatching { JustinCore.loadDetail(metaType, metaId) }
+            val res = runCatchingCancellable { JustinCore.loadDetail(metaType, metaId) }
+            if (isFinishing || isDestroyed) return@launch
             mainSpinner.visibility = View.GONE
             res.onSuccess { d ->
                 detail = d
@@ -652,7 +654,8 @@ class DetailActivity : AppCompatActivity() {
         streamList.adapter = StreamAdapter(emptyList())
 
         streamJob = lifecycleScope.launch {
-            val res = runCatching {
+            val myJob = coroutineContext[Job]
+            val res = runCatchingCancellable {
                 JustinCore.loadStreams(
                     type = d.type,
                     id = d.id,
@@ -662,7 +665,7 @@ class DetailActivity : AppCompatActivity() {
                     imdbId = d.imdbId
                 )
             }
-            if (isFinishing || isDestroyed) return@launch
+            if (isFinishing || isDestroyed || streamJob != myJob) return@launch
             streamSpinner.visibility = View.GONE
             res.onSuccess { sr ->
                 quickPick = sr.quickPick
@@ -684,7 +687,7 @@ class DetailActivity : AppCompatActivity() {
         val d = detail ?: return
         listBtn.isEnabled = false
         lifecycleScope.launch {
-            val res = runCatching {
+            val res = runCatchingCancellable {
                 JustinCore.toggleLibrary(
                     itemId = d.id,
                     type = d.type,
@@ -693,6 +696,7 @@ class DetailActivity : AppCompatActivity() {
                     year = d.releaseInfo.orEmpty()
                 )
             }
+            if (isFinishing || isDestroyed) return@launch
             listBtn.isEnabled = true
             res.onSuccess { saved ->
                 inLibrary = saved

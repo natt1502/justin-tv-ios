@@ -28,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.runCatchingCancellable
 import vn.justindo.tv.core.MetaCard
 
 class SearchView(
@@ -234,30 +235,36 @@ class SearchView(
         spinner.visibility = View.VISIBLE
         statusText.visibility = View.GONE
         searchJob = scope.launch {
-            val res = runCatching { JustinCore.search(query) }
-            spinner.visibility = View.GONE
-            res.onSuccess { r ->
-                val hasMovies = r.movies.isNotEmpty()
-                val hasSeries = r.series.isNotEmpty()
-                movieHeader.visibility = if (hasMovies) View.VISIBLE else View.GONE
-                movieRow.visibility = if (hasMovies) View.VISIBLE else View.GONE
-                seriesHeader.visibility = if (hasSeries) View.VISIBLE else View.GONE
-                seriesRow.visibility = if (hasSeries) View.VISIBLE else View.GONE
-                movieRow.adapter = SearchRowAdapter(r.movies, isSeriesRow = false)
-                seriesRow.adapter = SearchRowAdapter(r.series, isSeriesRow = true)
-                if (!hasMovies && !hasSeries) {
-                    statusText.text = I18n.searchEmpty(query)
+            val myJob = coroutineContext[Job]
+            try {
+                val res = runCatchingCancellable { JustinCore.search(query) }
+                if (searchJob != myJob) return@launch
+                spinner.visibility = View.GONE
+                res.onSuccess { r ->
+                    val hasMovies = r.movies.isNotEmpty()
+                    val hasSeries = r.series.isNotEmpty()
+                    movieHeader.visibility = if (hasMovies) View.VISIBLE else View.GONE
+                    movieRow.visibility = if (hasMovies) View.VISIBLE else View.GONE
+                    seriesHeader.visibility = if (hasSeries) View.VISIBLE else View.GONE
+                    seriesRow.visibility = if (hasSeries) View.VISIBLE else View.GONE
+                    movieRow.adapter = SearchRowAdapter(r.movies, isSeriesRow = false)
+                    seriesRow.adapter = SearchRowAdapter(r.series, isSeriesRow = true)
+                    if (!hasMovies && !hasSeries) {
+                        statusText.text = I18n.searchEmpty(query)
+                        statusText.visibility = View.VISIBLE
+                    }
+                }.onFailure { err ->
+                    movieHeader.visibility = View.GONE
+                    movieRow.visibility = View.GONE
+                    movieRow.adapter = null
+                    seriesHeader.visibility = View.GONE
+                    seriesRow.visibility = View.GONE
+                    seriesRow.adapter = null
+                    statusText.text = err.message ?: I18n.searchError
                     statusText.visibility = View.VISIBLE
                 }
-            }.onFailure { err ->
-                movieHeader.visibility = View.GONE
-                movieRow.visibility = View.GONE
-                movieRow.adapter = null
-                seriesHeader.visibility = View.GONE
-                seriesRow.visibility = View.GONE
-                seriesRow.adapter = null
-                statusText.text = err.message ?: I18n.searchError
-                statusText.visibility = View.VISIBLE
+            } finally {
+                if (searchJob == myJob) spinner.visibility = View.GONE
             }
         }
     }

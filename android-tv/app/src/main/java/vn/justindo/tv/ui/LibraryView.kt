@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
+import vn.justindo.tv.core.runCatchingCancellable
 import vn.justindo.tv.player.WatchNext
 
 class LibraryView(
@@ -81,32 +82,38 @@ class LibraryView(
         emptyText.text = I18n.libraryEmpty
         emptyText.visibility = View.GONE
         loadJob = scope.launch {
-            val res = runCatching { JustinCore.loadLibrary(filter) }
-            spinner.visibility = View.GONE
-            res.onSuccess { list ->
-                items = list
-                adapter.notifyDataSetChanged()
-                emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
-                if (restoreGridPos >= 0) {
-                    if (list.isNotEmpty()) {
-                        val targetIdx = restoreGridPos.coerceIn(0, list.lastIndex)
-                        grid.post {
-                            val vh = grid.findViewHolderForAdapterPosition(targetIdx)
-                            if (vh is LibHolder) {
-                                vh.focusCard()
-                            } else if (!focusFirstGridItem()) {
-                                focusFirstControl()
+            val myJob = coroutineContext[Job]
+            try {
+                val res = runCatchingCancellable { JustinCore.loadLibrary(filter) }
+                if (loadJob != myJob) return@launch
+                spinner.visibility = View.GONE
+                res.onSuccess { list ->
+                    items = list
+                    adapter.notifyDataSetChanged()
+                    emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+                    if (restoreGridPos >= 0) {
+                        if (list.isNotEmpty()) {
+                            val targetIdx = restoreGridPos.coerceIn(0, list.lastIndex)
+                            grid.post {
+                                val vh = grid.findViewHolderForAdapterPosition(targetIdx)
+                                if (vh is LibHolder) {
+                                    vh.focusCard()
+                                } else if (!focusFirstGridItem()) {
+                                    focusFirstControl()
+                                }
                             }
+                        } else {
+                            focusFirstControl()
                         }
-                    } else {
-                        focusFirstControl()
                     }
+                }.onFailure {
+                    items = emptyList()
+                    adapter.notifyDataSetChanged()
+                    emptyText.text = I18n.librarySyncError
+                    emptyText.visibility = View.VISIBLE
                 }
-            }.onFailure {
-                items = emptyList()
-                adapter.notifyDataSetChanged()
-                emptyText.text = I18n.librarySyncError
-                emptyText.visibility = View.VISIBLE
+            } finally {
+                if (loadJob == myJob) spinner.visibility = View.GONE
             }
         }
     }

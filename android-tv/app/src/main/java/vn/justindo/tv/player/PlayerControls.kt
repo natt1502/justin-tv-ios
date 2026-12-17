@@ -65,6 +65,10 @@ class PlayerControls(
     private val aiTranslateSubLabel: (() -> String?) = { null },
     private val aiTranslateSubActive: (() -> Boolean) = { false },
     private val onAiTranslateSub: (() -> Unit)? = null,
+    private val aiDubVoice: (() -> String) = { LiveVoiceDubber.DEFAULT_VOICE },
+    private val aiDubActive: (() -> Boolean) = { false },
+    private val onToggleAiDub: (() -> Unit)? = null,
+    private val onPickAiDubVoice: ((String) -> Unit)? = null,
     private val leave: (Boolean) -> Unit,
 ) : Controls {
     private val root: View = activity.findViewById(R.id.controls)
@@ -455,6 +459,11 @@ class PlayerControls(
                     onAiTranslateSub?.invoke()
                 }
             }
+            if (onToggleAiDub != null) {
+                row(I18n.aiDubPlayerToggle(aiDubVoice(), aiDubActive()), aiDubActive()) {
+                    onToggleAiDub.invoke()
+                }
+            }
             row(I18n.subOff, !anySelected) {
                 onManualSubtitlePicked()
                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
@@ -487,6 +496,14 @@ class PlayerControls(
             focusFirst()
             return
         }
+        if (type == C.TRACK_TYPE_AUDIO && onToggleAiDub != null) {
+            row(I18n.aiDubPlayerToggle(aiDubVoice(), aiDubActive()), aiDubActive()) {
+                onToggleAiDub.invoke()
+            }
+            row(I18n.aiDubPanelVoiceRow(aiDubVoice()), false, keepOpen = true) {
+                showDubVoices(from)
+            }
+        }
         var number = 0
         for (group in groups) for (i in 0 until group.length) {
             val supported = group.isTrackSupported(i)
@@ -509,6 +526,17 @@ class PlayerControls(
             }
         }
         if (number == 0 && type == C.TRACK_TYPE_AUDIO) row(I18n.noOtherAudio, false) {}
+        focusFirst()
+    }
+
+    private fun showDubVoices(from: View) {
+        openPanel(from, I18n.aiDubVoicePickerTitle)
+        val current = aiDubVoice()
+        for (v in LiveVoiceDubber.CURATED_VOICES) {
+            row(v, v == current) {
+                onPickAiDubVoice?.invoke(v)
+            }
+        }
         focusFirst()
     }
 

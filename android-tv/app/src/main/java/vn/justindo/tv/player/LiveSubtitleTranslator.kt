@@ -34,7 +34,8 @@ class LiveSubtitleTranslator(
     private val sourceLangProvider: () -> String? = { null },
     private val offlineEnabledProvider: () -> Boolean = { false },
     private val offlineTranslator: OfflineSubtitleTranslator? = null,
-    private val onFirstTranslated: (() -> Unit)? = null
+    private val onFirstTranslated: (() -> Unit)? = null,
+    private val onFinalCues: ((CueGroup) -> Unit)? = null
 ) : TextOutput {
 
     @Volatile
@@ -71,19 +72,23 @@ class LiveSubtitleTranslator(
 
         if (!enabled || cueGroup.cues.isEmpty()) {
             downstream.onCues(cueGroup)
+            onFinalCues?.invoke(cueGroup)
             return
         }
 
         val hasText = cueGroup.cues.any { !it.text.isNullOrBlank() }
         if (!hasText) {
             downstream.onCues(cueGroup)
+            onFinalCues?.invoke(cueGroup)
             return
         }
 
         val targetLang = targetLangProvider()
         val cachedCues = tryBuildFromCache(cueGroup.cues, targetLang)
         if (cachedCues != null) {
-            downstream.onCues(CueGroup(cachedCues, cueGroup.presentationTimeUs))
+            val outGroup = CueGroup(cachedCues, cueGroup.presentationTimeUs)
+            downstream.onCues(outGroup)
+            onFinalCues?.invoke(outGroup)
             return
         }
 
@@ -148,7 +153,9 @@ class LiveSubtitleTranslator(
 
             fallbackJob.cancel()
             if (generation.get() == gen && enabled) {
-                downstream.onCues(CueGroup(outCues, cueGroup.presentationTimeUs))
+                val outGroup = CueGroup(outCues, cueGroup.presentationTimeUs)
+                downstream.onCues(outGroup)
+                onFinalCues?.invoke(outGroup)
                 if (anyChanged && !notifiedFirst) {
                     notifiedFirst = true
                     logSample?.let { (src, dst) ->

@@ -1,0 +1,444 @@
+package vn.justindo.tv.player
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.PlaybackParams
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import androidx.media3.common.text.CueGroup
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import vn.justindo.tv.core.I18n
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+class LiveVoiceDubber(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val exoProvider: () -> ExoPlayer?,
+    private val onStatusMessage: (String) -> Unit = {}
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val generation = AtomicLong(0L)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(1500L, TimeUnit.MILLISECONDS)
+        .readTimeout(4500L, TimeUnit.MILLISECONDS)
+        .writeTimeout(2000L, TimeUnit.MILLISECONDS)
+        .build()
+
+    @Volatile var enabled: Boolean = prefs.getBoolean(KEY_ENABLED, false)
+        private set
+    @Volatile var voice: String = prefs.getString(KEY_VOICE, DEFAULT_VOICE)?.ifBlank { DEFAULT_VOICE } ?: DEFAULT_VOICE
+        private set
+    @Volatile var duckPct: Int = prefs.getInt(KEY_DUCK_PCT, DEFAULT_DUCK_PCT).coerceIn(10, 90)
+        private set
+
+    @Volatile private var closed = false
+    @Volatile private var playing = true
+    @Volatile private var discoveredBaseUrl: String? = null
+    @Volatile private var lanOfflineUntilMs: Long = 0L
+    @Volatile private var activeCall: Call? = null
+    @Volatile private var activeTrack: AudioTrack? = null
+    private var activeJob: Job? = null
+    private var lastSpokenText = ""
+    private var lastSpokenAtMs = 0L
+    private var fallbackNotified = false
+
+    @Volatile private var androidTts: TextToSpeech? = null
+    @Volatile private var androidTtsReady = false
+
+    fun setEnabled(on: Boolean) {
+        if (enabled == on) return
+        enabled = on
+        prefs.edit().putBoolean(KEY_ENABLED, on).apply()
+        if (!on) {
+            stopCurrentSpeech()
+        } else {
+            onStatusMessage(I18n.aiDubActiveToast(voice))
+        }
+    }
+
+    fun setVoice(newVoice: String) {
+        val clean = newVoice.trim().ifBlank { DEFAULT_VOICE }
+        voice = clean
+        prefs.edit().putString(KEY_VOICE, clean).apply()
+    }
+
+    fun onPlaybackStateChanged(isPlaying: Boolean) {
+        playing = isPlaying
+        if (!isPlaying) stopCurrentSpeech()
+    }
+
+    fun onSeek() {
+        lastSpokenText = ""
+        stopCurrentSpeech()
+    }
+
+    fun onCues(cueGroup: CueGroup) {
+        if (!enabled || closed || !playing || cueGroup.cues.isEmpty()) return
+        val raw = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+        val text = cleanForSpeech(raw)
+        if (text.isBlank()) return
+
+        val now = System.currentTimeMillis()
+        if (text == lastSpokenText && (now - lastSpokenAtMs) < 3500L) return
+        lastSpokenText = text
+        lastSpokenAtMs = now
+
+        val gen = generation.incrementAndGet()
+        activeJob?.cancel()
+        activeCall?.cancel()
+        stopAudioTrackOnly()
+
+        activeJob = scope.launch {
+            try {
+                val baseUrl = resolveServerUrl()
+                val pcm = if (baseUrl != null && System.currentTimeMillis() >= lanOfflineUntilMs) {
+                    val fetched = fetchLanWav(baseUrl, text, voice)
+                    if (fetched == null && generation.get() == gen) {
+                        lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
+                    }
+                    fetched
+                } else null
+
+                if (generation.get() != gen || closed || !enabled || !playing) return@launch
+                if (pcm != null) {
+                    playPcmWithDucking(pcm, text.length, gen)
+                } else {
+                    speakWithAndroidFallback(text, gen)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Dubbing failed: ${t.message}")
+                restoreVolumeIfLatest(gen)
+            }
+        }
+    }
+
+    fun release() {
+        closed = true
+        enabled = false
+        stopCurrentSpeech()
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            androidTts?.stop()
+            androidTts?.shutdown()
+        }
+        androidTts = null
+        androidTtsReady = false
+    }
+
+    private fun stopCurrentSpeech() {
+        generation.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        activeCall?.cancel()
+        activeCall = null
+        stopAudioTrackOnly()
+        runCatching { androidTts?.stop() }
+        setExoVolume(1.0f)
+    }
+
+    private fun stopAudioTrackOnly() {
+        val tr = activeTrack
+        activeTrack = null
+        if (tr != null) {
+            runCatching {
+                tr.pause()
+                tr.flush()
+                tr.stop()
+                tr.release()
+            }
+        }
+    }
+
+    private fun setExoVolume(vol: Float) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { exoProvider()?.volume = vol }
+        } else {
+            mainHandler.post { runCatching { exoProvider()?.volume = vol } }
+        }
+    }
+
+    private fun restoreVolumeIfLatest(gen: Long) {
+        if (generation.get() == gen || !enabled || !playing || closed) {
+            setExoVolume(1.0f)
+        }
+    }
+
+    private suspend fun resolveServerUrl(): String? {
+        val custom = prefs.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
+        if (custom.isNotEmpty()) return custom.trimEnd('/')
+        discoveredBaseUrl?.let { return it }
+        val found = withContext(Dispatchers.IO) { discoverLanServer(700) }
+        if (found != null) {
+            discoveredBaseUrl = found
+            return found
+        }
+        return DEFAULT_FALLBACK_URL
+    }
+
+    private suspend fun fetchLanWav(baseUrl: String, text: String, chosenVoice: String): WavPcm? =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("text", text)
+                .put("voice", chosenVoice)
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/tts")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val call = client.newCall(req)
+            activeCall = call
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val bytes = resp.body?.bytes() ?: return@withContext null
+                    parseWavPcm(bytes)
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                if (activeCall === call) activeCall = null
+            }
+        }
+
+    private suspend fun playPcmWithDucking(wav: WavPcm, textLen: Int, gen: Long) {
+        if (wav.bitsPerSample != 16 || wav.dataLength <= 0) return
+        val speed = when {
+            textLen > 110 -> 1.25f
+            textLen > 65 -> 1.18f
+            else -> 1.05f
+        }
+        val channelMask = if (wav.channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val durationMs = ((wav.dataLength.toLong() * 1000L) /
+            (wav.sampleRate.toLong() * wav.channels.coerceAtLeast(1) * 2L) / speed).toLong().coerceAtLeast(120L)
+
+        setExoVolume(duckPct / 100f)
+        withContext(Dispatchers.IO) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(wav.sampleRate)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(channelMask)
+                .build()
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(wav.dataLength)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            activeTrack = track
+            val wrote = track.write(wav.bytes, wav.dataOffset, wav.dataLength)
+            if (wrote <= 0 || generation.get() != gen || closed || !enabled || !playing) {
+                runCatching { track.release() }
+                if (activeTrack === track) activeTrack = null
+                return@withContext
+            }
+            runCatching { track.playbackParams = PlaybackParams().setSpeed(speed) }
+            track.play()
+            delay(durationMs + 220L)
+            if (activeTrack === track) {
+                activeTrack = null
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
+            }
+        }
+        restoreVolumeIfLatest(gen)
+    }
+
+    private fun speakWithAndroidFallback(text: String, gen: Long) {
+        if (!fallbackNotified) {
+            fallbackNotified = true
+            onStatusMessage(I18n.aiDubFallbackToast)
+        }
+        ensureAndroidTts { tts ->
+            if (generation.get() != gen || closed || !enabled || !playing) return@ensureAndroidTts
+            setExoVolume(duckPct / 100f)
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) = restoreVolumeIfLatest(gen)
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) = restoreVolumeIfLatest(gen)
+            })
+            val rate = if (text.length > 80) 1.18f else 1.05f
+            tts.setSpeechRate(rate)
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dub_$gen")
+        }
+    }
+
+    private fun ensureAndroidTts(onReady: (TextToSpeech) -> Unit) {
+        val existing = androidTts
+        if (existing != null && androidTtsReady) {
+            onReady(existing)
+            return
+        }
+        if (existing != null) return
+        mainHandler.post {
+            if (closed) return@post
+            var created: TextToSpeech? = null
+            created = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS && !closed) {
+                    created?.language = Locale("vi", "VN")
+                    androidTtsReady = true
+                    created?.let(onReady)
+                }
+            }
+            androidTts = created
+        }
+    }
+
+    data class WavPcm(
+        val bytes: ByteArray,
+        val dataOffset: Int,
+        val dataLength: Int,
+        val sampleRate: Int,
+        val channels: Int,
+        val bitsPerSample: Int
+    )
+
+    companion object {
+        private const val TAG = "dxbi-dub"
+        const val PREFS_NAME = "justin_prefs"
+        const val KEY_ENABLED = "ai_dub_enabled"
+        const val KEY_VOICE = "ai_dub_voice"
+        const val KEY_DUCK_PCT = "ai_dub_duck_pct"
+        const val KEY_SERVER_URL = "ai_dub_server_url"
+        const val DEFAULT_VOICE = "Hải Đăng"
+        const val DEFAULT_DUCK_PCT = 35
+        private const val DEFAULT_FALLBACK_URL = "http://192.168.1.8:8765"
+        private const val LAN_OFFLINE_BACKOFF_MS = 20_000L
+        private const val UDP_DISCOVER_PORT = 8766
+
+        val CURATED_VOICES = listOf(
+            "Hải Đăng",
+            "Mai Anh",
+            "Thiện Minh",
+            "Thùy Dung",
+            "Ngọc Huyền",
+            "Quang Sơn",
+            "Ngọc Trân",
+            "Thái Sơn",
+            "Mỹ Duyên",
+            "Adam"
+        )
+
+        fun cleanForSpeech(raw: String): String {
+            var s = raw
+                .replace(Regex("\\{\\\\[^}]*\\}"), " ")
+                .replace(Regex("<[^>]+>"), " ")
+                .replace(Regex("\\[[^\\]]{1,40}\\]"), " ")
+                .replace(Regex("\\([^)]{1,40}\\)"), " ")
+                .replace(Regex("(?m)^\\s*[-–—]\\s*"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (s.none { it.isLetterOrDigit() }) return ""
+            return s
+        }
+
+        fun parseWavPcm(bytes: ByteArray): WavPcm? {
+            if (bytes.size < 44) return null
+            if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+                bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()
+            ) return null
+            if (bytes[8] != 'W'.code.toByte() || bytes[9] != 'A'.code.toByte() ||
+                bytes[10] != 'V'.code.toByte() || bytes[11] != 'E'.code.toByte()
+            ) return null
+
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var pos = 12
+            var channels = 0
+            var sampleRate = 0
+            var bitsPerSample = 0
+            var dataOffset = -1
+            var dataLength = 0
+
+            while (pos + 8 <= bytes.size) {
+                val id0 = bytes[pos].toInt().toChar()
+                val id1 = bytes[pos + 1].toInt().toChar()
+                val id2 = bytes[pos + 2].toInt().toChar()
+                val id3 = bytes[pos + 3].toInt().toChar()
+                val chunkId = "$id0$id1$id2$id3"
+                val chunkSize = buf.getInt(pos + 4)
+                val bodyPos = pos + 8
+                if (chunkSize < 0 || bodyPos > bytes.size) break
+                val safeSize = chunkSize.coerceAtMost(bytes.size - bodyPos)
+
+                if (chunkId == "fmt " && safeSize >= 16) {
+                    channels = buf.getShort(bodyPos + 2).toInt() and 0xFFFF
+                    sampleRate = buf.getInt(bodyPos + 4)
+                    bitsPerSample = buf.getShort(bodyPos + 14).toInt() and 0xFFFF
+                } else if (chunkId == "data") {
+                    dataOffset = bodyPos
+                    dataLength = safeSize
+                    break
+                }
+                val padded = chunkSize + (chunkSize and 1)
+                pos = bodyPos + padded
+            }
+            if (channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0 || dataOffset < 0 || dataLength <= 0) {
+                return null
+            }
+            return WavPcm(bytes, dataOffset, dataLength, sampleRate, channels, bitsPerSample)
+        }
+
+        fun discoverLanServer(timeoutMs: Int = 700): String? {
+            var socket: DatagramSocket? = null
+            return try {
+                socket = DatagramSocket()
+                socket.broadcast = true
+                socket.soTimeout = timeoutMs
+                val reqBytes = "JUSTIN_VIENEU_DISCOVER".toByteArray(Charsets.UTF_8)
+                val packet = DatagramPacket(
+                    reqBytes,
+                    reqBytes.size,
+                    InetAddress.getByName("255.255.255.255"),
+                    UDP_DISCOVER_PORT
+                )
+                socket.send(packet)
+                val buf = ByteArray(256)
+                val resp = DatagramPacket(buf, buf.size)
+                socket.receive(resp)
+                val msg = String(resp.data, 0, resp.length, Charsets.UTF_8)
+                if (!msg.startsWith("JUSTIN_VIENEU_OK|")) return null
+                val port = msg.split("|").getOrNull(1)?.toIntOrNull() ?: return null
+                val ip = resp.address?.hostAddress ?: return null
+                "http://$ip:$port"
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { socket?.close() }
+            }
+        }
+    }
+}

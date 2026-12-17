@@ -122,6 +122,7 @@ class PlayerActivity : AppCompatActivity() {
     private var hdmiPassthrough = false
     private lateinit var frameRateMatcher: DisplayFrameRate
     private var liveTranslator: LiveSubtitleTranslator? = null
+    private var voiceDubber: LiveVoiceDubber? = null
     private var activeTextSourceLang: String? = null
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     @Volatile private var subtitleDelayMs = 0L
@@ -158,7 +159,8 @@ class PlayerActivity : AppCompatActivity() {
                 targetLangProvider = { targetSubAppLang().code },
                 sourceLangProvider = { activeTextSourceLang },
                 offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
-                offlineTranslator = offlineTranslator
+                offlineTranslator = offlineTranslator,
+                onFinalCues = { cues -> voiceDubber?.onCues(cues) }
             )
             liveTranslator = translator
             super.buildTextRenderers(context, translator, outputLooper, extensionRendererMode, own)
@@ -346,6 +348,12 @@ class PlayerActivity : AppCompatActivity() {
         upNextCard = findViewById(R.id.up_next)
         val episodes = PlaybackBus.parseEpisodes(stream.optJSONArray("episodes"))
         val sourceLabel = stream.optString("sourceLabel", "")
+        voiceDubber = LiveVoiceDubber(
+            context = this,
+            scope = lifecycleScope,
+            exoProvider = { player },
+            onStatusMessage = { msg -> showFlashBanner(msg, 3500L) }
+        )
         controls = PlayerControls(
             this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock },
             next != null, episodes, watchVideoId, sourceLabel, ::seek,
@@ -359,6 +367,16 @@ class PlayerActivity : AppCompatActivity() {
             aiTranslateSubLabel = { aiTranslatePromptLabel() },
             aiTranslateSubActive = { liveTranslator?.enabled == true },
             onAiTranslateSub = { toggleLiveAiSubtitles() },
+            aiDubVoice = { voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE },
+            aiDubActive = { voiceDubber?.enabled == true },
+            onToggleAiDub = {
+                val dub = voiceDubber ?: return@PlayerControls
+                dub.setEnabled(!dub.enabled)
+            },
+            onPickAiDubVoice = { chosen ->
+                voiceDubber?.setVoice(chosen)
+                voiceDubber?.setEnabled(true)
+            },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
         fitControls()
@@ -419,6 +437,20 @@ class PlayerActivity : AppCompatActivity() {
                 val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
                 if (::frameRateMatcher.isInitialized) {
                     frameRateMatcher.applyForVideo(fps, surf)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                voiceDubber?.onPlaybackStateChanged(isPlaying)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    voiceDubber?.onSeek()
                 }
             }
 
@@ -858,6 +890,8 @@ class PlayerActivity : AppCompatActivity() {
             val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
             frameRateMatcher.release(surf)
         }
+        voiceDubber?.release()
+        voiceDubber = null
         liveTranslator?.release()
         liveTranslator = null
         

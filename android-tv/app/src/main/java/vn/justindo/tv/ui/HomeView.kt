@@ -30,6 +30,7 @@ import vn.justindo.tv.core.HomeData
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
+import vn.justindo.tv.core.runCatchingCancellable
 import vn.justindo.tv.player.TvChannelSync
 import vn.justindo.tv.player.WatchNext
 
@@ -155,23 +156,30 @@ class HomeView(
             errorBox.visibility = View.GONE
         }
         fetchJob = scope.launch {
-            if (tryCacheFirst) {
-                val cached = runCatching { JustinCore.loadHomeCached() }.getOrNull()
-                if (cached != null) {
-                    loadingBox.visibility = View.GONE
-                    applyHomeData(cached.first, preserveScroll = false)
+            val myJob = coroutineContext[Job]
+            try {
+                if (tryCacheFirst) {
+                    val cached = runCatchingCancellable { JustinCore.loadHomeCached() }.getOrNull()
+                    if (cached != null && fetchJob == myJob) {
+                        loadingBox.visibility = View.GONE
+                        applyHomeData(cached.first, preserveScroll = false)
+                    }
                 }
-            }
-            val res = runCatching { JustinCore.loadHome() }
-            isFetching = false
-            loadingBox.visibility = View.GONE
-            res.onSuccess { data ->
-                applyHomeData(data, preserveScroll = loadedOnce && (!force || quiet))
-                TvChannelSync.syncTop10(context, data.top10Movies.ifEmpty { data.spotlight })
-            }.onFailure { err ->
-                if (!loadedOnce) {
-                    errorMsg.text = err.message ?: I18n.homeLoadError
-                    errorBox.visibility = View.VISIBLE
+                val res = runCatchingCancellable { JustinCore.loadHome() }
+                if (fetchJob != myJob) return@launch
+                res.onSuccess { data ->
+                    applyHomeData(data, preserveScroll = loadedOnce && (!force || quiet))
+                    TvChannelSync.syncTop10(context, data.top10Movies.ifEmpty { data.spotlight })
+                }.onFailure { err ->
+                    if (!loadedOnce) {
+                        errorMsg.text = err.message ?: I18n.homeLoadError
+                        errorBox.visibility = View.VISIBLE
+                    }
+                }
+            } finally {
+                if (fetchJob == myJob) {
+                    isFetching = false
+                    loadingBox.visibility = View.GONE
                 }
             }
         }

@@ -456,4 +456,32 @@ object I18n {
     val errContainer get() = pick("định dạng tệp không được hỗ trợ", "unsupported file format", "지원되지 않는 파일 형식", "非対応のファイル形式", "不支持的文件格式")
     val nextEpisodeUnavailable get() = pick("Nguồn đang xem chưa có tập này.", "This source does not have the next episode.", "현재 소스에 다음 에피소드가 없습니다.", "このソースに次の話がありません。", "当前片源暂无此集。")
     val streamNoUrl get() = pick("Nguồn phát không có địa chỉ URL.", "Stream has no playable URL.", "재생 가능한 URL이 없습니다.", "再生URLがありません。", "片源缺少播放地址。")
+
+    // v3.5.3: VieNeu-TTS LAN AI Dubbing
+    fun aiDubRow(on: Boolean) = if (on) {
+        pick("🎙 AI Thuyết minh VieNeu-TTS: BẬT", "🎙 VieNeu-TTS AI Dubbing: ON", "🎙 VieNeu-TTS AI 더빙: 켜짐", "🎙 VieNeu-TTS AI吹替: オン", "🎙 VieNeu-TTS AI 配音：开启")
+    } else {
+        pick("🎙 AI Thuyết minh VieNeu-TTS: TẮT", "🎙 VieNeu-TTS AI Dubbing: OFF", "🎙 VieNeu-TTS AI 더빙: 꺼짐", "🎙 VieNeu-TTS AI吹替: オフ", "🎙 VieNeu-TTS AI 配音：关闭")
+    }
+    fun aiDubPlayerToggle(voice: String, active: Boolean) = if (active) {
+        pick("🎙 AI Thuyết minh ($voice): ĐANG BẬT", "🎙 AI Dubbing ($voice): ON", "🎙 AI 더빙 ($voice): 켜짐", "🎙 AI吹替 ($voice): オン", "🎙 AI 配音 ($voice)：已开启")
+    } else {
+        pick("🎙 AI Thuyết minh ($voice): TẮT", "🎙 AI Dubbing ($voice): OFF", "🎙 AI 더빙 ($voice): 꺼짐", "🎙 AI吹替 ($voice): オフ", "🎙 AI 配音 ($voice)：已关闭")
+    }
+    fun aiDubVoiceRow(voice: String) = pick("🗣 Giọng thuyết minh VieNeu: $voice ▸", "🗣 VieNeu Dub Voice: $voice ▸", "🗣 VieNeu 더빙 목소리: $voice ▸", "🗣 VieNeu 音声: $voice ▸", "🗣 VieNeu 配音音色：$voice ▸")
+    fun aiDubPanelVoiceRow(voice: String) = pick("🗣 Đổi giọng thuyết minh ($voice) ▸", "🗣 Change Dub Voice ($voice) ▸", "🗣 더빙 목소리 변경 ($voice) ▸", "🗣 吹替音声を変更 ($voice) ▸", "🗣 切换配音音色 ($voice) ▸")
+    val aiDubVoicePickerTitle get() = pick("Chọn giọng thuyết minh VieNeu", "Choose VieNeu Dub Voice", "VieNeu 더빙 목소리 선택", "VieNeu 音声を選択", "选择 VieNeu 配音音色")
+    fun aiDubDuckRow(pct: Int) = pick("🎚 Âm lượng phim khi thuyết minh: $pct%", "🎚 Movie Volume During Dub: $pct%", "🎚 더빙 중 영화 음량: $pct%", "🎚 吹替時の映画音量: $pct%", "🎚 配音时原片音量：$pct%")
+    fun aiDubServerRow(url: String): String {
+        val shown = url.ifBlank { pick("Tự động dò LAN", "Auto-detect LAN", "LAN 자동 검색", "LAN自動検出", "自动发现局域网") }
+        return pick("📡 Máy chủ VieNeu LAN: $shown ▸", "📡 VieNeu LAN Server: $shown ▸", "📡 VieNeu LAN 서버: $shown ▸", "📡 VieNeu LAN サーバー: $shown ▸", "📡 VieNeu 局域网服务：$shown ▸")
+    }
+    val aiDubServerDialogTitle get() = pick("Máy chủ VieNeu-TTS LAN", "VieNeu-TTS LAN Server", "VieNeu-TTS LAN 서버", "VieNeu-TTS LAN サーバー", "VieNeu-TTS 局域网服务器")
+    val aiDubServerHint get() = pick("Để trống để tự động dò, hoặc nhập http://192.168.1.x:8765", "Leave blank for auto-discovery, or enter http://192.168.1.x:8765", "비워두면 자동 검색, 또는 http://192.168.1.x:8765 입력", "空欄で自動検出、または http://192.168.1.x:8765", "留空自动发现，或输入 http://192.168.1.x:8765")
+    val aiDubTestBtn get() = pick("🔍 Dò tự động & Kiểm tra", "🔍 Auto-Detect & Test", "🔍 자동 검색 및 테스트", "🔍 自動検出とテスト", "🔍 自动发现并测试")
+    val aiDubSaveBtn get() = pick("✓ Lưu", "✓ Save", "✓ 저장", "✓ 保存", "✓ 保存")
+    fun aiDubActiveToast(voice: String) = pick("🎙 Đang bật AI thuyết minh ($voice)", "🎙 AI Voice Dubbing active ($voice)", "🎙 AI 더빙 활성화 ($voice)", "🎙 AI吹替を有効化 ($voice)", "🎙 已开启 AI 配音 ($voice)")
+    val aiDubFallbackToast get() = pick("Chưa thấy máy chủ VieNeu trên PC — đang dùng giọng dự phòng trên TV", "VieNeu PC server offline — using TV fallback voice", "PC VieNeu 서버 미응답 — TV 기본 음성 사용", "PCのVieNeuサーバー未応答 — TV音声を使用", "未检测到电脑 VieNeu 服务 — 正在使用电视备用语音")
+    val aiDubTestOk get() = pick("✓ Kết nối VieNeu-TTS thành công!", "✓ Connected to VieNeu-TTS server!", "✓ VieNeu-TTS 서버 연결 성공!", "✓ VieNeu-TTS サーバー接続成功！", "✓ VieNeu-TTS 服务连接成功！")
+    val aiDubTestFail get() = pick("✕ Không tìm thấy máy chủ VieNeu trên LAN (hãy mở start-vieneu-dub.bat trên PC)", "✕ VieNeu server not found on LAN (start start-vieneu-dub.bat on PC)", "✕ LAN에서 VieNeu 서버를 찾을 수 없습니다", "✕ LAN上にVieNeuサーバーが見つかりません", "✕ 未在局域网发现 VieNeu 服务（请在电脑运行 start-vieneu-dub.bat）")
 }

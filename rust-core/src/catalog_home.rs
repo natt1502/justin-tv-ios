@@ -920,6 +920,42 @@ pub async fn load_detail(
     })
 }
 
+pub fn select_search_targets(
+    addons: &[AddonEntry],
+    app_lang: &str,
+) -> Vec<(String, String, String)> {
+    let mut ranked: Vec<(u8, String, String, String)> = Vec::new();
+    let is_vi = norm_app_lang(app_lang) == "vi";
+    for addon in addons {
+        let hay = format!("{} {}", addon.manifest.id, addon.manifest.name).to_ascii_lowercase();
+        let priority = if is_vi
+            && (hay.contains("tmdb") || hay.contains("kkphim") || hay.contains("phimapi"))
+        {
+            0
+        } else if hay.contains("cinemeta") {
+            1
+        } else {
+            2
+        };
+        for cat in &addon.manifest.catalogs {
+            if cat.extra.iter().any(|e| e.name == "search") {
+                ranked.push((
+                    priority,
+                    addon.transport_url.clone(),
+                    cat.media_type.clone(),
+                    cat.id.clone(),
+                ));
+            }
+        }
+    }
+    ranked.sort_by_key(|item| item.0);
+    ranked
+        .into_iter()
+        .take(8)
+        .map(|(_, url, mtype, cid)| (url, mtype, cid))
+        .collect()
+}
+
 pub async fn search_catalogs(
     client: &reqwest::Client,
     auth: &AuthCloud,
@@ -929,26 +965,18 @@ pub async fn search_catalogs(
 ) -> HashMap<String, Vec<MetaCard>> {
     let encoded: String = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect();
     let addons = auth.addons();
+    let targets = select_search_targets(&addons, app_lang);
     let mut handles = Vec::new();
-    for addon in addons.into_iter().take(6) {
-        for cat in addon.manifest.catalogs {
-            let can_search = cat.extra.iter().any(|e| e.name == "search");
-            if !can_search {
-                continue;
-            }
-            let c = client.clone();
-            let turl = addon.transport_url.clone();
-            let mtype = cat.media_type.clone();
-            let cid = cat.id.clone();
-            let q = format!("search={encoded}");
-            let lang_owned = app_lang.to_string();
-            handles.push(tokio::spawn(async move {
-                let items =
-                    fetch_catalog_json(&c, &turl, &mtype, &cid, Some(&q), is_low_gpu, &lang_owned)
-                        .await;
-                (mtype, items)
-            }));
-        }
+    for (turl, mtype, cid) in targets {
+        let c = client.clone();
+        let q = format!("search={encoded}");
+        let lang_owned = app_lang.to_string();
+        handles.push(tokio::spawn(async move {
+            let items =
+                fetch_catalog_json(&c, &turl, &mtype, &cid, Some(&q), is_low_gpu, &lang_owned)
+                    .await;
+            (mtype, items)
+        }));
     }
     if handles.is_empty() {
         for mtype in ["movie", "series"] {
@@ -1484,5 +1512,51 @@ mod tests {
             Some("Tiếp theo: Phần 1 · Tập 3")
         );
         assert_eq!(next_cards[0].video_id.as_deref(), Some("tmdb:93405:1:3"));
+    }
+
+    #[test]
+    fn test_select_search_targets_keeps_tmdb_and_kkphim_past_sixth_addon() {
+        let no_search = |id: &str| AddonEntry {
+            transport_url: format!("https://{id}.example/manifest.json"),
+            manifest: crate::models::AddonManifest {
+                id: id.to_string(),
+                name: id.to_string(),
+                ..Default::default()
+            },
+        };
+        let with_search = |id: &str, cat_id: &str| AddonEntry {
+            transport_url: format!("https://{id}.example/manifest.json"),
+            manifest: crate::models::AddonManifest {
+                id: id.to_string(),
+                name: id.to_string(),
+                catalogs: vec![crate::models::CatalogDescriptor {
+                    media_type: "movie".to_string(),
+                    id: cat_id.to_string(),
+                    name: None,
+                    extra: vec![crate::models::CatalogExtra {
+                        name: "search".to_string(),
+                        options: None,
+                        is_required: None,
+                    }],
+                }],
+                ..Default::default()
+            },
+        };
+        let addons = vec![
+            no_search("torrentio"),
+            no_search("opensubtitles"),
+            no_search("mediafusion"),
+            no_search("comet"),
+            no_search("peerflix"),
+            no_search("jackett"),
+            with_search("cinemeta", "top"),
+            with_search("tmdb", "tmdb.top"),
+            with_search("kkphim", "kkphim.movies"),
+        ];
+        let targets = select_search_targets(&addons, "vi");
+        assert_eq!(targets.len(), 3);
+        assert!(targets[0].0.contains("tmdb"));
+        assert!(targets[1].0.contains("kkphim"));
+        assert!(targets[2].0.contains("cinemeta"));
     }
 }

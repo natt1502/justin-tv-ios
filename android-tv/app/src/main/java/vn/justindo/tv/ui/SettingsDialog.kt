@@ -20,7 +20,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import vn.justindo.tv.BuildConfig
 import vn.justindo.tv.core.AppLang
@@ -29,7 +31,11 @@ import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.SubtitleStylePrefs
+import vn.justindo.tv.core.runCatchingCancellable
+import vn.justindo.tv.player.LiveVoiceDubber
 import vn.justindo.tv.player.OfflineSubtitleTranslator
+import java.net.HttpURLConnection
+import java.net.URL
 
 object SettingsDialog {
 
@@ -247,6 +253,46 @@ object SettingsDialog {
             }
         }
 
+        var aiDubOn = justinPrefs.getBoolean(LiveVoiceDubber.KEY_ENABLED, false)
+        lateinit var aiDubBtn: TextView
+        aiDubBtn = UiStyles.createActionButton(context, I18n.aiDubRow(aiDubOn), primary = false) {
+            aiDubOn = !aiDubOn
+            justinPrefs.edit().putBoolean(LiveVoiceDubber.KEY_ENABLED, aiDubOn).apply()
+            aiDubBtn.text = I18n.aiDubRow(aiDubOn)
+        }
+
+        var aiDubVoice = justinPrefs.getString(LiveVoiceDubber.KEY_VOICE, LiveVoiceDubber.DEFAULT_VOICE)
+            ?.ifBlank { LiveVoiceDubber.DEFAULT_VOICE } ?: LiveVoiceDubber.DEFAULT_VOICE
+        lateinit var aiDubVoiceBtn: TextView
+        aiDubVoiceBtn = UiStyles.createActionButton(context, I18n.aiDubVoiceRow(aiDubVoice), primary = false) {
+            val opts = LiveVoiceDubber.CURATED_VOICES.map { it to it }
+            showOptionPicker(context, I18n.aiDubVoicePickerTitle, opts, aiDubVoice) { chosen ->
+                aiDubVoice = chosen
+                justinPrefs.edit().putString(LiveVoiceDubber.KEY_VOICE, chosen).apply()
+                aiDubVoiceBtn.text = I18n.aiDubVoiceRow(chosen)
+            }
+        }
+
+        val duckSteps = listOf(20, 35, 50)
+        var aiDubDuck = justinPrefs.getInt(LiveVoiceDubber.KEY_DUCK_PCT, LiveVoiceDubber.DEFAULT_DUCK_PCT)
+        lateinit var aiDubDuckBtn: TextView
+        aiDubDuckBtn = UiStyles.createActionButton(context, I18n.aiDubDuckRow(aiDubDuck), primary = false) {
+            val idx = duckSteps.indexOf(aiDubDuck).let { if (it < 0) 1 else (it + 1) % duckSteps.size }
+            aiDubDuck = duckSteps[idx]
+            justinPrefs.edit().putInt(LiveVoiceDubber.KEY_DUCK_PCT, aiDubDuck).apply()
+            aiDubDuckBtn.text = I18n.aiDubDuckRow(aiDubDuck)
+        }
+
+        var aiDubServerUrl = justinPrefs.getString(LiveVoiceDubber.KEY_SERVER_URL, "")?.trim().orEmpty()
+        lateinit var aiDubServerBtn: TextView
+        aiDubServerBtn = UiStyles.createActionButton(context, I18n.aiDubServerRow(aiDubServerUrl), primary = false) {
+            showDubServerDialog(context, scope, aiDubServerUrl) { updatedUrl ->
+                aiDubServerUrl = updatedUrl
+                justinPrefs.edit().putString(LiveVoiceDubber.KEY_SERVER_URL, updatedUrl).apply()
+                aiDubServerBtn.text = I18n.aiDubServerRow(updatedUrl)
+            }
+        }
+
         // Nhóm Hệ thống & Add-on
         val sysHeading = TextView(context).apply {
             text = I18n.settingsSysSection
@@ -285,7 +331,7 @@ object SettingsDialog {
             refreshBtn.isEnabled = false
             refreshBtn.text = I18n.syncingAddons
             scope.launch {
-                val res = runCatching { JustinCore.refreshAddons() }
+                val res = runCatchingCancellable { JustinCore.refreshAddons() }
                 refreshBtn.isEnabled = true
                 refreshBtn.text = I18n.syncAddonsBtn
                 res.onSuccess { count ->
@@ -303,7 +349,7 @@ object SettingsDialog {
             otaBtn.isEnabled = false
             otaBtn.text = I18n.otaChecking
             scope.launch {
-                val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+                val res = runCatchingCancellable { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
                 val act = context as? Activity
                 if (act != null && (act.isFinishing || act.isDestroyed)) return@launch
                 if (dialog.isShowing) {
@@ -365,6 +411,10 @@ object SettingsDialog {
         root.addView(hdmiPassthroughBtn, lp)
         root.addView(offlineAiSubBtn, lp)
         root.addView(clearOfflineBtn, lp)
+        root.addView(aiDubBtn, lp)
+        root.addView(aiDubVoiceBtn, lp)
+        root.addView(aiDubDuckBtn, lp)
+        root.addView(aiDubServerBtn, lp)
 
         root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)
@@ -505,5 +555,90 @@ object SettingsDialog {
         picker.window?.setGravity(Gravity.CENTER)
         picker.show()
         (activeView ?: rowViews.firstOrNull())?.post { (activeView ?: rowViews.firstOrNull())?.requestFocus() }
+    }
+
+    private fun showDubServerDialog(
+        context: Context,
+        scope: CoroutineScope,
+        currentUrl: String,
+        onSaved: (String) -> Unit
+    ) {
+        val dlg = Dialog(context)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(24), context.dp(20), context.dp(24), context.dp(20))
+            background = UiStyles.pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 14)
+        }
+        val title = TextView(context).apply {
+            text = I18n.aiDubServerDialogTitle
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        val input = UiStyles.createTvInput(context, I18n.aiDubServerHint).apply {
+            setText(currentUrl)
+        }
+        val statusTv = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(UiColors.TEXT_SECONDARY)
+            visibility = View.GONE
+        }
+        val testBtn = UiStyles.createActionButton(context, I18n.aiDubTestBtn, primary = false) {
+            statusTv.visibility = View.VISIBLE
+            statusTv.setTextColor(UiColors.TEXT_SECONDARY)
+            statusTv.text = I18n.otaChecking
+            scope.launch {
+                val manual = input.text?.toString()?.trim().orEmpty().trimEnd('/')
+                val result = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val target = manual.ifBlank { LiveVoiceDubber.discoverLanServer(900) ?: "http://192.168.1.8:8765" }
+                        val conn = (URL("$target/health").openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 1800
+                            readTimeout = 2500
+                        }
+                        try {
+                            val code = conn.responseCode
+                            val body = if (code == 200) conn.inputStream.bufferedReader().readText() else ""
+                            if (code == 200 && body.contains("\"ok\":true")) target to body else null
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                }.getOrNull()
+                if (!dlg.isShowing) return@launch
+                if (result != null) {
+                    if (manual.isBlank()) input.setText(result.first)
+                    statusTv.setTextColor(Color.parseColor("#4ADE80"))
+                    statusTv.text = "${I18n.aiDubTestOk}\n${result.first}"
+                } else {
+                    statusTv.setTextColor(Color.parseColor("#F87171"))
+                    statusTv.text = I18n.aiDubTestFail
+                }
+            }
+        }
+        val saveBtn = UiStyles.createActionButton(context, I18n.aiDubSaveBtn, primary = true) {
+            onSaved(input.text?.toString()?.trim().orEmpty().trimEnd('/'))
+            dlg.dismiss()
+        }
+        val closeBtn = UiStyles.createActionButton(context, I18n.close, primary = false) { dlg.dismiss() }
+
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(10)
+        }
+        box.addView(title, lp)
+        box.addView(input, lp)
+        box.addView(statusTv, lp)
+        box.addView(testBtn, lp)
+        box.addView(saveBtn, lp)
+        box.addView(closeBtn)
+
+        dlg.setContentView(box)
+        dlg.window?.setLayout(context.dp(520), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dlg.window?.setGravity(Gravity.CENTER)
+        dlg.show()
+        testBtn.post { testBtn.requestFocus() }
     }
 }
