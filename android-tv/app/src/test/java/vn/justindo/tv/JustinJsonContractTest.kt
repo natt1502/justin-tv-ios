@@ -305,5 +305,13 @@ class JustinJsonContractTest {
         assertEquals(50.0f, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(rates, 25.0f))
         assertEquals(59.94f, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(rates, 29.97f))
         assertEquals(null, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(listOf(60.0f), 23.976f))
+
+        // LiveSubtitleTranslator MIME filter: allow SRT/ASS/VTT/Media3 cues, reject PGS/VobSub/DVB bitmaps
+        assertTrue(vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/x-subrip", null))
+        assertTrue(vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("text/x-ssa", null))
+        assertTrue(vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/x-media3-cues", "application/x-subrip"))
+        assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/pgs", null))
+        assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/vobsub", null))
+        assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/x-media3-cues", "application/pgs"))
     }
 }

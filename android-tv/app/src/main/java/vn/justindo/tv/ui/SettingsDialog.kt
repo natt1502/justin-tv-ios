@@ -60,7 +60,7 @@ object SettingsDialog {
             setTextColor(UiColors.TEXT_PRIMARY)
         }
         val metaInfo = TextView(context).apply {
-            text = "${I18n.settingsVersionLine("3.4.0")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
+            text = "${I18n.settingsVersionLine("3.4.1")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(UiColors.TEXT_SECONDARY)
             setLineSpacing(0f, 1.28f)

@@ -1,0 +1,176 @@
+package vn.justindo.tv.player
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.util.LruCache
+import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.text.TextOutput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import vn.justindo.tv.core.JustinCore
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Bộ dịch phụ đề AI thời gian thực gắn trực tiếp vào luồng TextOutput của ExoPlayer:
+ * - Dịch được CẢ phụ đề nhúng trong file MKV/MP4 (SRT/ASS/WebVTT) lẫn phụ đề rời .srt.
+ * - Giữ nguyên mốc thời gian 0ms của phụ đề gốc, không cần tải lại luồng video.
+ * - Chống nháy tiếng gốc 350ms + chống ghi đè lệch nhịp bằng bộ đếm generation đơn điệu.
+ */
+@OptIn(UnstableApi::class)
+class LiveSubtitleTranslator(
+    private val downstream: TextOutput,
+    private val scope: CoroutineScope,
+    private val targetLangProvider: () -> String,
+    private val onFirstTranslated: (() -> Unit)? = null
+) : TextOutput {
+
+    @Volatile
+    var enabled: Boolean = false
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val generation = AtomicLong(0L)
+    private val memCache = LruCache<String, String>(512)
+    private var activeJob: Job? = null
+    private var lastOriginal: CueGroup? = null
+    private var notifiedFirst = false
+
+    fun setEnabled(on: Boolean) {
+        if (enabled == on) return
+        enabled = on
+        val orig = lastOriginal ?: return
+        mainHandler.post { onCues(orig) }
+    }
+
+    fun release() {
+        enabled = false
+        activeJob?.cancel()
+        activeJob = null
+        generation.incrementAndGet()
+    }
+
+    override fun onCues(cueGroup: CueGroup) {
+        lastOriginal = cueGroup
+        val gen = generation.incrementAndGet()
+        activeJob?.cancel()
+
+        if (!enabled || cueGroup.cues.isEmpty()) {
+            downstream.onCues(cueGroup)
+            return
+        }
+
+        val hasText = cueGroup.cues.any { !it.text.isNullOrBlank() }
+        if (!hasText) {
+            downstream.onCues(cueGroup)
+            return
+        }
+
+        val targetLang = targetLangProvider()
+        val cachedCues = tryBuildFromCache(cueGroup.cues, targetLang)
+        if (cachedCues != null) {
+            downstream.onCues(CueGroup(cachedCues, cueGroup.presentationTimeUs))
+            return
+        }
+
+        activeJob = scope.launch {
+            val fallbackJob = launch {
+                delay(HOLD_BEFORE_ORIGINAL_MS)
+                if (generation.get() == gen && enabled) {
+                    downstream.onCues(cueGroup)
+                }
+            }
+
+            var anyChanged = false
+            var logSample: Pair<String, String>? = null
+            val outCues = ArrayList<Cue>(cueGroup.cues.size)
+
+            for (cue in cueGroup.cues) {
+                val raw = cue.text?.toString()?.trim().orEmpty()
+                if (raw.isEmpty()) {
+                    outCues.add(cue)
+                    continue
+                }
+                val cacheKey = "$targetLang|$raw"
+                val cached = memCache.get(cacheKey)
+                val finalText = if (cached != null) {
+                    if (cached != raw) anyChanged = true
+                    cached
+                } else {
+                    val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
+                        runCatching { JustinCore.translateCue(raw, targetLang) }.getOrNull()
+                    }
+                    if (tr != null && tr.first.isNotBlank()) {
+                        memCache.put(cacheKey, tr.first)
+                        if (tr.second) {
+                            anyChanged = true
+                            if (logSample == null) logSample = raw to tr.first
+                        }
+                        tr.first
+                    } else {
+                        raw
+                    }
+                }
+                outCues.add(cue.buildUpon().setText(finalText).build())
+            }
+
+            fallbackJob.cancel()
+            if (generation.get() == gen && enabled) {
+                downstream.onCues(CueGroup(outCues, cueGroup.presentationTimeUs))
+                if (anyChanged && !notifiedFirst) {
+                    notifiedFirst = true
+                    logSample?.let { (src, dst) ->
+                        Log.i(TAG, "Live AI sub active ($targetLang): \"$src\" -> \"$dst\"")
+                    }
+                    onFirstTranslated?.invoke()
+                }
+            }
+        }
+    }
+
+    private fun tryBuildFromCache(cues: List<Cue>, targetLang: String): List<Cue>? {
+        val out = ArrayList<Cue>(cues.size)
+        for (cue in cues) {
+            val raw = cue.text?.toString()?.trim().orEmpty()
+            if (raw.isEmpty()) {
+                out.add(cue)
+                continue
+            }
+            val cached = memCache.get("$targetLang|$raw") ?: return null
+            out.add(cue.buildUpon().setText(cached).build())
+        }
+        return out
+    }
+
+    companion object {
+        private const val TAG = "dxbi-aisub"
+        private const val HOLD_BEFORE_ORIGINAL_MS = 350L
+        private const val CUE_TIMEOUT_MS = 2200L
+
+        /** Bỏ qua các định dạng phụ đề dạng ảnh bitmap (PGS/VobSub/DVB) vì không có chuỗi văn bản để dịch */
+        fun isTranslatableMime(sampleMime: String?, codecs: String?): Boolean {
+            val m = sampleMime?.lowercase().orEmpty()
+            val c = codecs?.lowercase().orEmpty()
+            val bitmapMimes = setOf(
+                MimeTypes.APPLICATION_PGS,
+                MimeTypes.APPLICATION_VOBSUB,
+                MimeTypes.APPLICATION_DVBSUBS
+            )
+            if (m in bitmapMimes || c in bitmapMimes) return false
+            if ("pgs" in m || "vobsub" in m || "dvbsub" in m) return false
+            if ("pgs" in c || "vobsub" in c || "dvbsub" in c) return false
+            return true
+        }
+
+        fun isTranslatableFormat(fmt: Format): Boolean =
+            isTranslatableMime(fmt.sampleMimeType, fmt.codecs)
+    }
+}

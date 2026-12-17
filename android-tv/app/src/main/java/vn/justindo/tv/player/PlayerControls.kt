@@ -63,6 +63,7 @@ class PlayerControls(
     private val pickEpisode: (String) -> Unit,
     private val onManualSubtitlePicked: () -> Unit = {},
     private val aiTranslateSubLabel: (() -> String?) = { null },
+    private val aiTranslateSubActive: (() -> Boolean) = { false },
     private val onAiTranslateSub: (() -> Unit)? = null,
     private val leave: (Boolean) -> Unit,
 ) : Controls {
@@ -450,8 +451,7 @@ class PlayerControls(
         if (type == C.TRACK_TYPE_TEXT) {
             if (anySelected) heading(I18n.subListHeading)
             aiTranslateSubLabel()?.let { aiLabel ->
-                row(aiLabel, false) {
-                    onManualSubtitlePicked()
+                row(aiLabel, aiTranslateSubActive()) {
                     onAiTranslateSub?.invoke()
                 }
             }

@@ -206,6 +206,14 @@ object JustinCore {
         return d.optSafeString("path", outPath)
     }
 
+    suspend fun translateCue(text: String, targetLang: String): Pair<String, Boolean> {
+        val payload = JSONObject()
+            .put("text", text)
+            .put("targetLang", targetLang)
+        val d = call("translate_cue", payload)
+        return d.optSafeString("translated", text) to d.optBoolean("changed", false)
+    }
+
     suspend fun search(query: String): SearchResult {
         val d = call("search_query", JSONObject().put("query", query))
         return SearchResult(

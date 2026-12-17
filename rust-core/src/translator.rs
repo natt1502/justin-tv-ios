@@ -17,6 +17,7 @@ static TRANSLATE_CACHE: Lazy<RwLock<HashMap<(String, String), String>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static GTX_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+static LIVE_DIRTY_COUNT: AtomicI64 = AtomicI64::new(0);
 
 const GTX_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 
@@ -336,8 +337,9 @@ async fn call_mymemory_chunk(
     target_code: &str,
 ) -> Option<String> {
     let q: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    let url =
-        format!("https://api.mymemory.translated.net/get?q={q}&langpair=Autodetect|{target_code}");
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={q}&langpair=Autodetect|{target_code}&de=justin@justindo.vn"
+    );
     let resp = client
         .get(&url)
         .header("User-Agent", GTX_UA)
@@ -698,6 +700,79 @@ pub fn format_srt_cues(cues: &[SrtCue]) -> String {
     out
 }
 
+pub fn prepare_live_cue_segments(raw: &str) -> (Vec<String>, bool) {
+    let cleaned_tags = RE_TAG.replace_all(raw, "");
+    let normalized = cleaned_tags.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<String> = normalized
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return (Vec::new(), false);
+    }
+    let is_dialog = lines.len() > 1
+        && lines
+            .iter()
+            .any(|l| l.starts_with('-') || l.starts_with('–') || l.starts_with('—'));
+    if is_dialog {
+        (lines, true)
+    } else {
+        (vec![lines.join(" ")], false)
+    }
+}
+
+/// Dịch nhanh 1 câu phụ đề thời gian thực (cho cả phụ đề nhúng MKV lẫn phụ đề rời):
+/// giữ nguyên nhịp 0ms, dùng RAM + disk cache và tự chuyển MyMemory khi GTX bị 429.
+pub async fn translate_live_cue(
+    client: &reqwest::Client,
+    raw_text: &str,
+    app_lang: &str,
+) -> (String, bool) {
+    let (segments, is_dialog) = prepare_live_cue_segments(raw_text);
+    if segments.is_empty() {
+        return (String::new(), false);
+    }
+    let tl = target_gtx_code(app_lang);
+    let mut out_parts = Vec::with_capacity(segments.len());
+    let mut any_changed = false;
+    let mut any_new_cache = false;
+
+    for seg in segments {
+        if !needs_translation(&seg, app_lang) {
+            out_parts.push(to_nfc(&seg));
+            continue;
+        }
+        if let Some(cached) = cache_get(tl, &seg) {
+            any_changed |= cached != seg;
+            out_parts.push(cached);
+            continue;
+        }
+        if let Some(tr) = call_gtx(client, &seg, tl).await {
+            cache_put(tl, &seg, &tr);
+            any_changed |= tr != seg;
+            any_new_cache = true;
+            out_parts.push(tr);
+        } else {
+            out_parts.push(to_nfc(&seg));
+        }
+    }
+
+    if any_new_cache {
+        let count = LIVE_DIRTY_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if count % 10 == 0 {
+            flush_translation_cache();
+        }
+    }
+
+    let joined = if is_dialog {
+        out_parts.join("\n")
+    } else {
+        out_parts.join(" ")
+    };
+    (to_nfc(&joined), any_changed)
+}
+
 pub async fn translate_subtitle_url_to_file(
     client: &reqwest::Client,
     sub_url: &str,
@@ -747,7 +822,18 @@ pub async fn translate_subtitle_url_to_file(
         batches.push(current);
     }
 
-    for chunk in batches.chunks(3) {
+    if gtx_in_cooldown() {
+        return Err(
+            "Dịch toàn bộ tệp đang tạm giới hạn — tự chuyển sang AI dịch trực tiếp 0ms."
+                .to_string(),
+        );
+    }
+
+    let mut translated_count = 0usize;
+    for chunk in batches.chunks(2) {
+        if gtx_in_cooldown() {
+            break;
+        }
         let mut handles = Vec::new();
         for batch in chunk {
             let c = client.clone();
@@ -759,7 +845,7 @@ pub async fn translate_subtitle_url_to_file(
                     .map(|(_, t)| t.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let tr = call_gtx(&c, &joined, &code).await;
+                let tr = call_gtx_once(&c, &joined, &code).await;
                 (items, tr)
             }));
         }
@@ -771,11 +857,19 @@ pub async fn translate_subtitle_url_to_file(
                         let clean = to_nfc(tr_line.trim());
                         if !clean.is_empty() {
                             cues[*idx].text = clean;
+                            translated_count += 1;
                         }
                     }
                 }
             }
         }
+    }
+
+    // Không bao giờ ghi tệp gốc chưa dịch ra đĩa và báo giả là đã dịch xong
+    if translated_count * 2 < cues.len() {
+        return Err(
+            "Dịch toàn bộ tệp chưa đủ câu — tự chuyển sang AI dịch trực tiếp 0ms.".to_string(),
+        );
     }
 
     if let Some(parent) = out_path.parent() {
@@ -856,5 +950,16 @@ mod tests {
         let out = format_srt_cues(&cues);
         assert!(out.contains("1\n00:00:12,345 --> 00:00:15,678\nHello world\nSecond line\n"));
         assert!(out.contains("2\n01:02:03,400 --> 01:02:05,900\nBye!\n"));
+
+        // Câu 1 người nói xuống dòng được gộp tự nhiên; thoại 2 người có '-' giữ nguyên 2 dòng
+        let (single, is_d1) = prepare_live_cue_segments("<i>I told you not to</i>\ncome back!");
+        assert!(!is_d1);
+        assert_eq!(single, vec!["I told you not to come back!".to_string()]);
+        let (dialog, is_d2) = prepare_live_cue_segments("- Are you ready?\n- Always.");
+        assert!(is_d2);
+        assert_eq!(
+            dialog,
+            vec!["- Are you ready?".to_string(), "- Always.".to_string()]
+        );
     }
 }

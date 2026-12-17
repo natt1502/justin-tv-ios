@@ -1,7 +1,13 @@
-# PROGRESS — Justin TV Rust (`v3.4.0`)
+# PROGRESS — Justin TV Rust (`v3.4.1`)
 
 ## Trạng thái hiện tại (`2026-12-17`)
-- **Hoàn thành nâng cấp toàn diện `v3.4.0` (`versionCode=30400`)** — đã biên dịch `libjustin_core.so` (`armeabi-v7a` + `arm64-v8a`), đóng gói ký số `CN=Justin Do` tại [justin-tv-rust.apk](file:///C:/Users/Phuc/Downloads/justin-tv-rust.apk) (`43,106,661 bytes`), cài đặt và nghiệm thu bằng mắt thật (Vision QA) trên **FPT Play Box + (`192.168.1.22:5555`)**.
+- **Hoàn thành bản vá `v3.4.1` (`versionCode=30401`) — Live AI Subtitle Translator (0ms cho cả phụ đề nhúng MKV & phụ đề rời):**
+  - Đã biên dịch `libjustin_core.so` (`armeabi-v7a` + `arm64-v8a`), đóng gói ký số `CN=Justin Do` tại [justin-tv-rust.apk](file:///C:/Users/Phuc/Downloads/justin-tv-rust.apk) (`43,139,429 bytes`), cài đặt và nghiệm thu thực tế trên **FPT Play Box + (`192.168.1.22:5555`)**.
+  - **Kiểm chứng thực tế trên phim Torrentio `Súng rỗng` (`V 2026 1080p Chinese WEB-DL HEVC x265 5.1 BONE.mkv` — chỉ có sub Anh/Trung nhúng trong file MKV, 0 sub Việt trên mạng):** App tự chọn track văn bản MKV tiếng Anh, tự bật `LiveSubtitleTranslator` (`✨ Đang bật AI dịch trực tiếp sang Tiếng Việt (0ms)`) và dịch trực tiếp từng câu thoại ngay trên luồng `TextOutput` của ExoPlayer (`dxbi-aisub: Live AI sub active (vi): "Legitimate way, huh?" -> "Cách hợp pháp, hả?"`), `0` crash.
+  - **Thay đổi mới trong `v3.4.1`:**
+    - [translator.rs](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/rust-core/src/translator.rs) & [jni_bridge.rs](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/rust-core/src/jni_bridge.rs): thêm RPC `translate_cue` (tự gộp câu 1 người nói xuống dòng, giữ tách dòng thoại 2 người `- `, RAM+disk cache, MyMemory Neural MT `&de=justin@justindo.vn` hạn mức 50.000 ký tự/ngày khi GTX `429`), chặn ghi file `.srt` chưa dịch khi dịch lô thất bại.
+    - [LiveSubtitleTranslator.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/LiveSubtitleTranslator.kt): Deep Module bọc `TextOutput` trong `PlayerActivity.Renderers`, lọc bỏ định dạng bitmap (`PGS`/`VobSub`/`DVB`), chống nháy tiếng gốc `350 ms`, chống ghi đè lệch nhịp bằng bộ đếm `generation`, cache 512 câu RAM tức thì `0 ms`.
+    - [PlayerActivity.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/PlayerActivity.kt) & [PlayerControls.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/PlayerControls.kt): thang ưu tiên 5 bậc đơn điệu (sub bản địa luôn thắng Live AI; không có sub Việt thì tự bật Live AI trên track MKV Anh/Trung 0ms), bỏ giới hạn 10s, thêm nút gạt `✨ AI Dịch trực tiếp → Tiếng Việt (0ms): ĐANG BẬT/TẮT` ngay đầu bảng Phụ đề (dịch được cả phụ đề nhúng MKV).
 - **TV TCL (`192.168.1.135:5555`):** Đang tắt/offline trên mạng LAN (có thể cài song song ngay khi bật TV bằng lệnh bên dưới).
 
 ## Tổng hợp thay đổi đã hoàn thiện & kiểm chứng (`v3.4.0`)

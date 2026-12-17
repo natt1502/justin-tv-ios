@@ -18,7 +18,9 @@ use crate::models::{LibraryItem, MetaDetail, ResumeState, RpcRequest, RpcRespons
 use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
-use crate::translator::{init_translation_cache, translate_subtitle_url_to_file};
+use crate::translator::{
+    init_translation_cache, translate_live_cue, translate_subtitle_url_to_file,
+};
 
 pub struct CoreRuntime {
     pub rt: tokio::runtime::Runtime,
@@ -329,6 +331,17 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             let subs = core.rt.block_on(fetch_subtitles(&core.client, &addons, &q));
             ok_json(json!({ "subtitles": subs }))
         }
+        "translate_cue" => {
+            let text = p.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let target_lang = p
+                .get("targetLang")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&app_lang);
+            let (translated, changed) =
+                core.rt
+                    .block_on(translate_live_cue(&core.client, text, target_lang));
+            ok_json(json!({ "translated": translated, "changed": changed }))
+        }
         "sub_translate" => {
             let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let target_lang = p
@@ -498,5 +511,11 @@ mod tests {
             r#"{"cmd":"skip_segments_load","payload":{"videoId":"tt1234567"}}"#,
         );
         assert!(skips.contains(r#""skips":[]"#));
+
+        let cue = dispatch_json(
+            core,
+            r#"{"cmd":"translate_cue","payload":{"text":"Xin chào các bạn","targetLang":"vi"}}"#,
+        );
+        assert!(cue.contains(r#""changed":false"#));
     }
 }

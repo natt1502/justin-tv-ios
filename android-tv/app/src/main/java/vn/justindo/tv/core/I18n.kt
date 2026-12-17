@@ -212,6 +212,37 @@ object I18n {
     val allProviders get() = pick("Tất cả", "All", "전체", "すべて", "全部")
     val streamSubReadyTag get() = pick("✓ Sub Việt sẵn", "✓ Sub Ready", "✓ 자막 내장", "✓ 字幕対応", "✓ 内置字幕")
     fun aiTranslateSubBtn(langName: String) = pick("✨ AI Dịch sub chuẩn nhịp (0ms) → $langName", "✨ AI Sync Translate Sub → $langName", "✨ AI 정밀 자막 번역 (0ms) → $langName", "✨ AI 同期字幕翻訳 (0ms) → $langName", "✨ AI 零延迟翻译字幕 → $langName")
+    fun liveAiSubToggle(langName: String, active: Boolean) = if (active) {
+        pick(
+            "✨ AI Dịch trực tiếp → $langName (0ms): ĐANG BẬT",
+            "✨ Live AI Translate → $langName (0ms): ON",
+            "✨ 실시간 AI 번역 → $langName (0ms): 켜짐",
+            "✨ リアルタイムAI翻訳 → $langName (0ms): オン",
+            "✨ AI 实时翻译 → $langName (0ms)：已开启"
+        )
+    } else {
+        pick(
+            "✨ AI Dịch trực tiếp → $langName (0ms): TẮT",
+            "✨ Live AI Translate → $langName (0ms): OFF",
+            "✨ 실시간 AI 번역 → $langName (0ms): 꺼짐",
+            "✨ リアルタイムAI翻訳 → $langName (0ms): オフ",
+            "✨ AI 实时翻译 → $langName (0ms)：已关闭"
+        )
+    }
+    fun liveAiSubActiveToast(langName: String) = pick(
+        "✨ Đang bật AI dịch trực tiếp sang $langName (0ms)",
+        "✨ Live AI subtitles active → $langName (0ms)",
+        "✨ 실시간 AI 자막 번역 중 → $langName (0ms)",
+        "✨ リアルタイムAI字幕翻訳中 → $langName (0ms)",
+        "✨ 已开启 AI 实时翻译字幕 → $langName (0ms)"
+    )
+    val liveAiSubOffToast get() = pick(
+        "Đã tắt AI dịch trực tiếp phụ đề",
+        "Live AI subtitle translation off",
+        "실시간 AI 자막 번역 꺼짐",
+        "リアルタイムAI字幕翻訳オフ",
+        "已关闭 AI 实时字幕翻译"
+    )
     val aiTranslatingSub get() = pick("Đang dịch phụ đề chuẩn nhịp 0ms…", "Translating zero-delay subtitles…", "0ms 정밀 자막 번역 중…", "0ms 同期字幕を翻訳中…", "正在翻译零延迟字幕…")
     val aiTranslatedReady get() = pick("✓ Đã nạp phụ đề chuẩn 0ms!", "✓ Synced subtitle loaded!", "✓ 0ms 번역 자막 적용 완료!", "✓ 同期字幕を読み込みました！", "✓ 零延迟字幕加载成功！")
     val hashMatchedToast get() = pick("✓ Đã khớp phụ đề chuẩn 100% (0ms)", "✓ Exact 0ms subtitle matched!", "✓ 100% 정밀 싱크 자막 일치!", "✓ 100% 完全一致字幕を適用！", "✓ 已匹配 100% 精准零延迟字幕！")

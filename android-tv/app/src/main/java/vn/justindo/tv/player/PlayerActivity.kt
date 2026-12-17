@@ -118,6 +118,7 @@ class PlayerActivity : AppCompatActivity() {
     private val sound = SoundMode()
     private var hdmiPassthrough = false
     private lateinit var frameRateMatcher: DisplayFrameRate
+    private var liveTranslator: LiveSubtitleTranslator? = null
     @Volatile private var subtitleDelayMs = 0L
     private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
     // Up next: what's after this episode, how long the card counts down (0: never), the card's state
@@ -146,7 +147,13 @@ class PlayerActivity : AppCompatActivity() {
     private inner class Renderers : DefaultRenderersFactory(this) {
         override fun buildTextRenderers(context: android.content.Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int, out: ArrayList<Renderer>) {
             val own = ArrayList<Renderer>()
-            super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, own)
+            val translator = LiveSubtitleTranslator(
+                downstream = output,
+                scope = lifecycleScope,
+                targetLangProvider = { targetSubAppLang().code }
+            )
+            liveTranslator = translator
+            super.buildTextRenderers(context, translator, outputLooper, extensionRendererMode, own)
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
         }
 
@@ -177,11 +184,9 @@ class PlayerActivity : AppCompatActivity() {
     private var userPickedTextTrack = false
     private var defaultSubtitlesOff = false
     private var hashLookupStarted = false
-    private var autoAiSubStarted = false
     private var streamMediaUrl = ""
     private val loadedSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
     private val subtitleSourcesMeta = mutableListOf<Triple<String, String, String>>() // url, lang, label
-    private var bestPreferredSubScore = Int.MIN_VALUE
 
     private val reportProgress = object : Runnable {
         override fun run() {
@@ -297,7 +302,7 @@ class PlayerActivity : AppCompatActivity() {
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.4.0")
+            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.4.1")
             .setDefaultRequestProperties(headers)
         val dataSource = online
 
@@ -340,9 +345,11 @@ class PlayerActivity : AppCompatActivity() {
             onManualSubtitlePicked = {
                 userPickedTextTrack = true
                 subtitleDelayMs = 0L
+                liveTranslator?.setEnabled(false)
             },
             aiTranslateSubLabel = { aiTranslatePromptLabel() },
-            onAiTranslateSub = { triggerAiTranslateSubtitle() },
+            aiTranslateSubActive = { liveTranslator?.enabled == true },
+            onAiTranslateSub = { toggleLiveAiSubtitles() },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
         fitControls()
@@ -368,20 +375,15 @@ class PlayerActivity : AppCompatActivity() {
 
         loadedSubConfigs.clear()
         subtitleSourcesMeta.clear()
-        bestPreferredSubScore = Int.MIN_VALUE
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
                 val subUrl = s.optString("url").takeIf { it.isNotEmpty() } ?: continue
                 val subLang = s.optString("lang").ifEmpty { "vie" }
                 val subLabel = s.optString("label").ifEmpty { subLang }
-                val subScore = s.optInt("score", 0)
                 val subId = "${s.optString("source", "addon")}:$i"
                 externalSubIds.add(subId)
                 subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
-                if (subtitleLanguage != null && matchesSubtitleLanguage(subLang, subLabel, subtitleLanguage)) {
-                    bestPreferredSubScore = maxOf(bestPreferredSubScore, subScore)
-                }
                 if (!defaultSubtitlesOff && s.optBoolean("start") && bestExternalSubId == null) {
                     bestExternalSubId = subId
                 }
@@ -413,13 +415,9 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) finishWith(ended = true, next = upNextSeconds > 0 && !upNextDismissed)
-                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 3) {
+                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 5) {
                     hashLookupStarted = true
                     startLiveTorrentHashLookup(subtitleLanguage)
-                }
-                if (state == Player.STATE_READY && !autoAiSubStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 3 && bestPreferredSubScore < 1200) {
-                    autoAiSubStarted = true
-                    prewarmAiSubtitleTranslation()
                 }
             }
 
@@ -430,6 +428,7 @@ class PlayerActivity : AppCompatActivity() {
                     var bestTier = 0
                     var bestGroup: Tracks.Group? = null
                     var bestIdx = -1
+                    var bestNeedsLiveAi = false
 
                     for (g in tracks.groups) {
                         if (g.type != C.TRACK_TYPE_TEXT) continue
@@ -437,27 +436,44 @@ class PlayerActivity : AppCompatActivity() {
                             if (!g.isTrackSupported(idx)) continue
                             val fmt = g.getTrackFormat(idx)
                             val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
-                            val tier = when {
-                                !isExt && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) -> {
-                                    val isForced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 ||
-                                        fmt.label?.contains("forced", ignoreCase = true) == true ||
-                                        fmt.label?.contains("signs", ignoreCase = true) == true
-                                    if (isForced) 2 else 3
-                                }
-                                isExt && fmt.id?.startsWith("stream:") == true && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) -> 2
-                                isExt && fmt.id != null && fmt.id == bestExternalSubId -> 1
-                                else -> 0
+                            val isForced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 ||
+                                fmt.label?.contains("forced", ignoreCase = true) == true ||
+                                fmt.label?.contains("signs", ignoreCase = true) == true
+                            val isTextMime = LiveSubtitleTranslator.isTranslatableFormat(fmt)
+                            val isEnglish = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+
+                            val (tier, needsAi) = when {
+                                !isExt && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) ->
+                                    (if (isForced) 4 else 5) to false
+                                isExt && fmt.id?.startsWith("stream:") == true && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) ->
+                                    4 to false
+                                isExt && fmt.id != null && fmt.id == bestExternalSubId ->
+                                    3 to false
+                                // Không có phụ đề ngôn ngữ đích: tự chọn phụ đề văn bản MKV nhúng (ưu tiên tiếng Anh) + bật AI dịch 0ms
+                                !isExt && isTextMime && !isForced && isEnglish -> 22 to true
+                                !isExt && isTextMime && !isForced -> 21 to true
+                                isExt && isTextMime && isEnglish -> 12 to true
+                                isExt && isTextMime -> 11 to true
+                                else -> 0 to false
                             }
-                            if (tier > bestTier) {
-                                bestTier = tier
+                            // Chuẩn hóa bậc ưu tiên: Native (30..50) luôn thắng Live AI (11..22)
+                            val rankedTier = if (!needsAi && tier > 0) tier * 10 else tier
+                            if (rankedTier > bestTier) {
+                                bestTier = rankedTier
                                 bestGroup = g
                                 bestIdx = idx
+                                bestNeedsLiveAi = needsAi
                             }
                         }
                     }
 
                     if (bestGroup != null && bestTier > appliedAutoSubTier) {
                         appliedAutoSubTier = bestTier
+                        liveTranslator?.setEnabled(bestNeedsLiveAi)
+                        if (bestNeedsLiveAi) {
+                            val target = targetSubAppLang()
+                            showFlashBanner(I18n.liveAiSubActiveToast(target.nativeName), 4000L)
+                        }
                         if (!bestGroup.isTrackSelected(bestIdx)) {
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -825,6 +841,8 @@ class PlayerActivity : AppCompatActivity() {
             val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
             frameRateMatcher.release(surf)
         }
+        liveTranslator?.release()
+        liveTranslator = null
         
         player?.release()
         player = null
@@ -899,76 +917,104 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun aiTranslatePromptLabel(): String? {
-        val target = targetSubAppLang()
-        if (target == vn.justindo.tv.core.AppLang.EN) return null
-        val hasCandidate = subtitleSourcesMeta.any { (u, l, _) ->
-            u.startsWith("http") && (l == "eng" || l == "en" || !matchesSubtitleLanguage(l, null, target.subIso))
-        }
-        return if (hasCandidate) I18n.aiTranslateSubBtn(target.nativeName) else null
+    private fun showFlashBanner(msg: String, durationMs: Long = 3500L) {
+        seekFlash.text = msg
+        seekFlash.visibility = View.VISIBLE
+        handler.removeCallbacks(hideFlash)
+        handler.postDelayed(hideFlash, durationMs)
     }
 
-    private fun prewarmAiSubtitleTranslation() {
-        val target = targetSubAppLang()
-        if (target == vn.justindo.tv.core.AppLang.EN) return
-        val candidate = subtitleSourcesMeta.firstOrNull { (u, l, _) ->
-            u.startsWith("http") && (l == "eng" || l == "en")
-        } ?: return
-        val subCacheDir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
-        val key = Integer.toHexString((candidate.first + "|" + target.code).hashCode())
-        val outFile = java.io.File(subCacheDir, "ai_${key}_${target.code}.srt")
-        lifecycleScope.launch {
-            val res = runCatching { JustinCore.translateSubtitle(candidate.first, target.code, outFile.absolutePath) }
-            res.onSuccess { path ->
-                val exo = player ?: return@onSuccess
-                // Chỉ tự động nạp nếu chưa có bất kỳ sub ngôn ngữ đích nào và đang ở 10 giây đầu (không gây chớp khi đang xem)
-                if (!closed && !userPickedTextTrack && appliedAutoSubTier == 0 && exo.currentPosition < 10_000L) {
-                    val fileUri = Uri.fromFile(java.io.File(path)).toString()
-                    hotReloadSubtitle(
-                        subUrl = fileUri,
-                        subLang = target.subIso,
-                        subLabel = "✨ ${target.nativeName} (Dịch chuẩn 0ms)",
-                        toastMsg = I18n.aiTranslatedReady
-                    )
+    private fun hasAnyTranslatableTextTrack(): Boolean {
+        val exo = player ?: return false
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (idx in 0 until g.length) {
+                if (g.isTrackSupported(idx) && LiveSubtitleTranslator.isTranslatableFormat(g.getTrackFormat(idx))) {
+                    return true
                 }
             }
         }
+        return false
     }
 
-    private fun triggerAiTranslateSubtitle() {
+    private fun aiTranslatePromptLabel(): String? {
+        if (!hasAnyTranslatableTextTrack()) return null
         val target = targetSubAppLang()
-        val candidate = subtitleSourcesMeta.firstOrNull { (u, l, _) ->
-            u.startsWith("http") && (l == "eng" || l == "en")
-        } ?: subtitleSourcesMeta.firstOrNull { (u, _, _) -> u.startsWith("http") }
-            ?: return
-        val subCacheDir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
-        val key = Integer.toHexString((candidate.first + "|" + target.code).hashCode())
-        val outFile = java.io.File(subCacheDir, "ai_${key}_${target.code}.srt")
-        seekFlash.text = I18n.aiTranslatingSub
-        seekFlash.visibility = View.VISIBLE
+        return I18n.liveAiSubToggle(target.nativeName, liveTranslator?.enabled == true)
+    }
 
-        lifecycleScope.launch {
-            val res = runCatching { JustinCore.translateSubtitle(candidate.first, target.code, outFile.absolutePath) }
-            res.onSuccess { path ->
-                val fileUri = Uri.fromFile(java.io.File(path)).toString()
-                hotReloadSubtitle(
-                    subUrl = fileUri,
-                    subLang = target.subIso,
-                    subLabel = "✨ ${target.nativeName} (Dịch chuẩn 0ms)",
-                    toastMsg = I18n.aiTranslatedReady
-                )
-            }.onFailure { err ->
-                seekFlash.visibility = View.GONE
-                Toast.makeText(this@PlayerActivity, err.message ?: "Lỗi dịch phụ đề", Toast.LENGTH_LONG).show()
+    private fun toggleLiveAiSubtitles() {
+        val exo = player ?: return
+        val tr = liveTranslator ?: return
+        val target = targetSubAppLang()
+        userPickedTextTrack = true
+        if (tr.enabled) {
+            tr.setEnabled(false)
+            showFlashBanner(I18n.liveAiSubOffToast, 2800L)
+            return
+        }
+
+        // Kiểm tra xem track đang bật có phải văn bản dịch được không; nếu đang tắt hoặc là track bản địa thì tự chọn nguồn Anh/MKV tốt nhất
+        var selectedTextOk = false
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (idx in 0 until g.length) {
+                if (g.isTrackSelected(idx)) {
+                    val fmt = g.getTrackFormat(idx)
+                    if (LiveSubtitleTranslator.isTranslatableFormat(fmt) &&
+                        !matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)
+                    ) {
+                        selectedTextOk = true
+                    }
+                }
             }
         }
+
+        if (!selectedTextOk) {
+            var bestScore = 0
+            var bestGroup: Tracks.Group? = null
+            var bestIdx = -1
+            for (g in exo.currentTracks.groups) {
+                if (g.type != C.TRACK_TYPE_TEXT) continue
+                for (idx in 0 until g.length) {
+                    if (!g.isTrackSupported(idx)) continue
+                    val fmt = g.getTrackFormat(idx)
+                    if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
+                    val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
+                    val isSameTarget = matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)
+                    val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+                    val sc = when {
+                        !isExt && !isSameTarget && isEng -> 50
+                        !isExt && !isSameTarget -> 40
+                        isExt && !isSameTarget && isEng -> 30
+                        isExt && !isSameTarget -> 20
+                        else -> 10
+                    }
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestGroup = g
+                        bestIdx = idx
+                    }
+                }
+            }
+            if (bestGroup != null) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIdx))
+                    .build()
+            }
+        }
+
+        tr.setEnabled(true)
+        showFlashBanner(I18n.liveAiSubActiveToast(target.nativeName), 4000L)
+        exo.seekTo(exo.currentPosition)
     }
 
     private fun startLiveTorrentHashLookup(subtitleLanguage: String?) {
         val subLang = subtitleLanguage ?: return
         lifecycleScope.launch {
             for (attempt in 0 until 3) {
-                if (closed || userPickedTextTrack || appliedAutoSubTier >= 3) return@launch
+                if (closed || userPickedTextTrack || appliedAutoSubTier >= 50) return@launch
                 val info = TorrentEngine.videoHashInfo()
                 if (info != null) {
                     val subs = runCatching {
@@ -985,6 +1031,7 @@ class PlayerActivity : AppCompatActivity() {
                     }.getOrNull().orEmpty()
                     val exact = subs.firstOrNull { it.isHashMatch && matchesSubtitleLanguage(it.lang, it.label, subLang) }
                     if (exact != null && subtitleSourcesMeta.none { it.first == exact.url } && !userPickedTextTrack && !closed) {
+                        liveTranslator?.setEnabled(false)
                         hotReloadSubtitle(
                             subUrl = exact.url,
                             subLang = exact.lang,
@@ -1005,7 +1052,7 @@ class PlayerActivity : AppCompatActivity() {
         val newId = "addon:hot_${loadedSubConfigs.size}"
         externalSubIds.add(newId)
         bestExternalSubId = newId
-        appliedAutoSubTier = 2
+        appliedAutoSubTier = 40
         subtitleDelayMs = 0L
         loadedSubConfigs.add(
             0,
