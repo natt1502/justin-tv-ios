@@ -18,7 +18,7 @@ use crate::models::{LibraryItem, MetaDetail, ResumeState, RpcRequest, RpcRespons
 use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
-use crate::translator::translate_subtitle_url_to_file;
+use crate::translator::{init_translation_cache, translate_subtitle_url_to_file};
 
 pub struct CoreRuntime {
     pub rt: tokio::runtime::Runtime,
@@ -51,6 +51,7 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
         .map_err(|e| format!("reqwest init failed: {e}"))?;
 
     let cache = DiskCache::new(&data_dir);
+    init_translation_cache(&data_dir);
     let auth = AuthCloud::new(data_dir, client.clone());
     let core = CoreRuntime {
         rt: tokio_rt,

@@ -50,11 +50,19 @@ pub fn parse_runtime_minutes(raw: &str) -> Option<i32> {
 }
 
 fn parse_rating(v: Option<&Value>) -> Option<String> {
-    match v {
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Some(Value::Number(n)) => Some(n.to_string()),
-        _ => None,
+    let raw = match v {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return None,
+    };
+    if raw.is_empty() || raw.eq_ignore_ascii_case("n/a") || raw.eq_ignore_ascii_case("null") {
+        return None;
     }
+    let val = raw.parse::<f32>().ok()?;
+    if val <= 0.0 || !val.is_finite() {
+        return None;
+    }
+    Some(raw)
 }
 
 fn parse_genres(v: Option<&Value>, app_lang: &str) -> Vec<String> {
@@ -585,8 +593,8 @@ pub async fn load_home(
             }
         }
 
-        // Dịch từng thẻ Spotlight độc lập (Semaphore(4)) bằng HTTP POST — không trộn ngôn ngữ giữa các phim
-        let sem = Arc::new(Semaphore::new(4));
+        // Dịch từng thẻ Spotlight độc lập (Semaphore(2)) — không trộn ngôn ngữ và tránh bão 429
+        let sem = Arc::new(Semaphore::new(2));
         let mut tr_handles = Vec::new();
         for (idx, card) in spotlight.iter().enumerate() {
             let need_t = needs_translation(&card.name, app_lang);
@@ -1201,5 +1209,11 @@ mod tests {
         assert_eq!(parse_runtime_minutes("1h 45m"), Some(105));
         assert_eq!(parse_runtime_minutes("2h"), Some(120));
         assert_eq!(parse_runtime_minutes("52 min"), Some(52));
+        assert_eq!(parse_rating(Some(&serde_json::json!("N/A"))), None);
+        assert_eq!(parse_rating(Some(&serde_json::json!("0.0"))), None);
+        assert_eq!(
+            parse_rating(Some(&serde_json::json!("6.9"))),
+            Some("6.9".to_string())
+        );
     }
 }

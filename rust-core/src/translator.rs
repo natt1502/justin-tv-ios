@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::sync::RwLock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+use chrono::Utc;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
@@ -13,6 +15,54 @@ use crate::text_vi::{has_vietnamese_diacritics, to_nfc};
 
 static TRANSLATE_CACHE: Lazy<RwLock<HashMap<(String, String), String>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
+static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
+static GTX_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+
+const GTX_COOLDOWN_MS: i64 = 10 * 60 * 1000;
+
+pub fn init_translation_cache(data_dir: &Path) {
+    let path = data_dir.join("cache").join("translations.json");
+    let _ = CACHE_PATH.set(path.clone());
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<(String, String, String)>>(&raw) else {
+        return;
+    };
+    if let Ok(mut guard) = TRANSLATE_CACHE.write() {
+        for (lang, src, dst) in entries.into_iter().take(MAX_CACHE_ENTRIES) {
+            if !src.is_empty() && !dst.is_empty() {
+                guard.insert((lang, src), dst);
+            }
+        }
+    }
+}
+
+fn flush_translation_cache() {
+    let Some(path) = CACHE_PATH.get() else {
+        return;
+    };
+    let snapshot: Vec<(String, String, String)> = match TRANSLATE_CACHE.read() {
+        Ok(guard) => guard
+            .iter()
+            .take(MAX_CACHE_ENTRIES)
+            .map(|((l, s), d)| (l.clone(), s.clone(), d.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    if snapshot.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+        let tmp = path.with_extension("tmp");
+        if fs::write(&tmp, &bytes).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
 
 static RE_VTT_TIME: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"^(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})")
@@ -169,7 +219,21 @@ fn cache_put(lang: &str, src: &str, translated: &str) {
     }
 }
 
+fn gtx_in_cooldown() -> bool {
+    Utc::now().timestamp_millis() < GTX_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed)
+}
+
+fn trip_gtx_cooldown() {
+    GTX_COOLDOWN_UNTIL_MS.store(
+        Utc::now().timestamp_millis() + GTX_COOLDOWN_MS,
+        Ordering::Relaxed,
+    );
+}
+
 async fn call_gtx_once(client: &reqwest::Client, text: &str, target_code: &str) -> Option<String> {
+    if gtx_in_cooldown() {
+        return None;
+    }
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={target_code}&dt=t"
     );
@@ -184,14 +248,25 @@ async fn call_gtx_once(client: &reqwest::Client, text: &str, target_code: &str) 
             "application/x-www-form-urlencoded; charset=utf-8",
         )
         .body(form_body)
-        .timeout(Duration::from_millis(5500))
+        .timeout(Duration::from_millis(5000))
         .send()
         .await
         .ok()?;
+    let status = resp.status().as_u16();
+    if status == 429 || status == 403 || status == 302 || status == 503 {
+        trip_gtx_cooldown();
+        return None;
+    }
     if !resp.status().is_success() {
         return None;
     }
-    let val: Value = resp.json().await.ok()?;
+    let body = resp.text().await.ok()?;
+    let Ok(val) = serde_json::from_str::<Value>(&body) else {
+        if body.contains("/sorry/") || body.contains("automated queries") {
+            trip_gtx_cooldown();
+        }
+        return None;
+    };
     let arr = val.get(0)?.as_array()?;
     let mut out = String::new();
     for seg in arr {
@@ -207,11 +282,109 @@ async fn call_gtx_once(client: &reqwest::Client, text: &str, target_code: &str) 
     }
 }
 
+pub fn parse_mymemory_json(val: &Value) -> Option<String> {
+    if val.get("quotaFinished").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    let status = val
+        .get("responseStatus")
+        .and_then(|v| v.as_i64())
+        .or_else(|| {
+            val.get("responseStatus")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<i64>().ok())
+        })
+        .unwrap_or(0);
+    if status != 200 {
+        return None;
+    }
+    let is_valid = |s: &str| -> bool {
+        let up = s.to_ascii_uppercase();
+        !s.trim().is_empty()
+            && !up.contains("MYMEMORY WARNING")
+            && !up.contains("QUERY LENGTH LIMIT")
+            && !up.contains("PLEASE SELECT TWO DISTINCT")
+    };
+    if let Some(matches) = val.get("matches").and_then(|v| v.as_array()) {
+        for m in matches {
+            let is_mt = m
+                .get("model")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("neural"))
+                || m.get("created-by")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("MT!"));
+            if is_mt {
+                if let Some(tr) = m.get("translation").and_then(|v| v.as_str()) {
+                    if is_valid(tr) {
+                        return Some(to_nfc(tr.trim()));
+                    }
+                }
+            }
+        }
+    }
+    val.get("responseData")
+        .and_then(|d| d.get("translatedText"))
+        .and_then(|v| v.as_str())
+        .filter(|s| is_valid(s))
+        .map(|s| to_nfc(s.trim()))
+}
+
+async fn call_mymemory_chunk(
+    client: &reqwest::Client,
+    text: &str,
+    target_code: &str,
+) -> Option<String> {
+    let q: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+    let url =
+        format!("https://api.mymemory.translated.net/get?q={q}&langpair=Autodetect|{target_code}");
+    let resp = client
+        .get(&url)
+        .header("User-Agent", GTX_UA)
+        .timeout(Duration::from_millis(5500))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().await.ok()?;
+    parse_mymemory_json(&val)
+}
+
+async fn call_mymemory(client: &reqwest::Client, text: &str, target_code: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') {
+        return None;
+    }
+    if trimmed.len() <= 440 {
+        return call_mymemory_chunk(client, trimmed, target_code).await;
+    }
+    let mut parts = Vec::new();
+    let mut buf = String::new();
+    for sentence in trimmed.split_inclusive(". ") {
+        if !buf.is_empty() && buf.len() + sentence.len() > 440 {
+            parts.push(buf);
+            buf = String::new();
+        }
+        buf.push_str(sentence);
+    }
+    if !buf.is_empty() {
+        parts.push(buf);
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let tr = call_mymemory_chunk(client, part.trim(), target_code).await?;
+        out.push(tr);
+    }
+    Some(to_nfc(&out.join(" ")))
+}
+
 async fn call_gtx(client: &reqwest::Client, text: &str, target_code: &str) -> Option<String> {
     if let Some(res) = call_gtx_once(client, text, target_code).await {
         return Some(res);
     }
-    call_gtx_once(client, text, target_code).await
+    call_mymemory(client, text, target_code).await
 }
 
 pub async fn translate_text(client: &reqwest::Client, text: &str, app_lang: &str) -> String {
@@ -225,9 +398,28 @@ pub async fn translate_text(client: &reqwest::Client, text: &str, app_lang: &str
     }
     if let Some(res) = call_gtx(client, trimmed, tl).await {
         cache_put(tl, trimmed, &res);
+        flush_translation_cache();
         return res;
     }
     to_nfc(trimmed)
+}
+
+fn capitalize_title(s: &str) -> String {
+    let trimmed = s.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if first.is_lowercase() {
+        let mut out = String::with_capacity(trimmed.len() + 2);
+        for c in first.to_uppercase() {
+            out.push(c);
+        }
+        out.push_str(chars.as_str());
+        to_nfc(&out)
+    } else {
+        to_nfc(trimmed)
+    }
 }
 
 /// Dịch riêng cặp (tiêu đề, mô tả) của 1 bộ phim — tuyệt đối không trộn ngôn ngữ nguồn giữa nhiều phim.
@@ -276,30 +468,34 @@ pub async fn translate_card_pair(
 
     if miss_t && miss_d {
         if let Some(d_src) = clean_desc.as_deref() {
-            let same_lang_bucket = source_bucket(&clean_title) == source_bucket(d_src);
+            let same_lang_bucket =
+                !gtx_in_cooldown() && source_bucket(&clean_title) == source_bucket(d_src);
             if same_lang_bucket {
                 let combined = format!(
                     "{}\n{}",
                     clean_title.replace('\n', " "),
                     d_src.replace('\n', " ")
                 );
-                if let Some(tr) = call_gtx(client, &combined, tl).await {
+                if let Some(tr) = call_gtx_once(client, &combined, tl).await {
                     let parts: Vec<&str> = tr.split('\n').collect();
                     if parts.len() == 2 {
                         let t_part = to_nfc(parts[0].trim());
                         let d_part = to_nfc(parts[1].trim());
                         if !t_part.is_empty() && !d_part.is_empty() {
-                            cache_put(tl, &clean_title, &t_part);
+                            let t_cap = capitalize_title(&t_part);
+                            cache_put(tl, &clean_title, &t_cap);
                             cache_put(tl, d_src, &d_part);
-                            out_t = t_part;
+                            out_t = t_cap;
                             out_d = Some(d_part);
                             // Nếu tiêu đề vẫn chưa chuyển sang ngôn ngữ đích (vd tên Tây Ban Nha + mô tả tiếng Anh), dịch riêng tiêu đề
                             if needs_translation(&out_t, app_lang) {
                                 if let Some(t_solo) = call_gtx(client, &clean_title, tl).await {
-                                    cache_put(tl, &clean_title, &t_solo);
-                                    out_t = t_solo;
+                                    let t_solo_cap = capitalize_title(&t_solo);
+                                    cache_put(tl, &clean_title, &t_solo_cap);
+                                    out_t = t_solo_cap;
                                 }
                             }
+                            flush_translation_cache();
                             return (out_t, out_d);
                         }
                     }
@@ -310,21 +506,26 @@ pub async fn translate_card_pair(
                 call_gtx(client, d_src, tl)
             );
             if let Some(t_res) = tr_t {
-                cache_put(tl, &clean_title, &t_res);
-                out_t = t_res;
+                let t_cap = capitalize_title(&t_res);
+                cache_put(tl, &clean_title, &t_cap);
+                out_t = t_cap;
             }
             if let Some(d_res) = tr_d {
                 cache_put(tl, d_src, &d_res);
                 out_d = Some(d_res);
             }
+            flush_translation_cache();
             return (out_t, out_d);
         }
     }
 
+    let mut changed = false;
     if miss_t {
         if let Some(t_res) = call_gtx(client, &clean_title, tl).await {
-            cache_put(tl, &clean_title, &t_res);
-            out_t = t_res;
+            let t_cap = capitalize_title(&t_res);
+            cache_put(tl, &clean_title, &t_cap);
+            out_t = t_cap;
+            changed = true;
         }
     }
     if miss_d {
@@ -332,8 +533,12 @@ pub async fn translate_card_pair(
             if let Some(d_res) = call_gtx(client, d_src, tl).await {
                 cache_put(tl, d_src, &d_res);
                 out_d = Some(d_res);
+                changed = true;
             }
         }
+    }
+    if changed {
+        flush_translation_cache();
     }
     (out_t, out_d)
 }
@@ -395,7 +600,7 @@ pub async fn translate_lines_batch(
             let parts: Vec<&str> = translated.split('\n').collect();
             if parts.len() == batch.len() {
                 for ((idx, src), tr) in batch.iter().zip(parts.iter()) {
-                    let clean = to_nfc(tr.trim());
+                    let clean = capitalize_title(tr.trim());
                     if !clean.is_empty() {
                         cache_put(tl, src, &clean);
                         out[*idx] = clean;
@@ -411,12 +616,14 @@ pub async fn translate_lines_batch(
         if !applied {
             for (idx, src) in batch {
                 if let Some(single) = call_gtx(client, &src, tl).await {
-                    cache_put(tl, &src, &single);
-                    out[idx] = single;
+                    let cap = capitalize_title(&single);
+                    cache_put(tl, &src, &cap);
+                    out[idx] = cap;
                 }
             }
         }
     }
+    flush_translation_cache();
     out
 }
 
@@ -613,6 +820,27 @@ mod tests {
             "Một người đàn ông mất tích ở Sài Gòn sau nhiều năm tìm kiếm sự thật.",
             "vi"
         ));
+        assert_eq!(
+            capitalize_title("thay mặt cho người khác"),
+            "Thay mặt cho người khác"
+        );
+        assert_eq!(
+            capitalize_title("on behalf of another"),
+            "On behalf of another"
+        );
+        let mm = serde_json::json!({
+            "responseStatus": 200,
+            "quotaFinished": false,
+            "responseData": { "translatedText": "TL. " },
+            "matches": [
+                { "created-by": "MateCat", "translation": "TL. " },
+                { "created-by": "MT!", "model": "neural", "translation": "Thay mặt người khác" }
+            ]
+        });
+        assert_eq!(
+            parse_mymemory_json(&mm),
+            Some("Thay mặt người khác".to_string())
+        );
     }
 
     #[test]
