@@ -28,6 +28,7 @@ import vn.justindo.tv.core.HomeData
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
+import vn.justindo.tv.player.TvChannelSync
 
 class HomeView(
     context: Context,
@@ -85,6 +86,8 @@ class HomeView(
 
     private var sections: List<Section> = emptyList()
     private val lastCardPosBySection = mutableMapOf<Int, Int>()
+    private val prefetcher = DetailPrefetcher(scope)
+    private var appliedSignature = ""
     private var loadedOnce = false
     private var isFetching = false
     private var lastTranslucent = true
@@ -130,20 +133,33 @@ class HomeView(
         })
     }
 
-    fun load(force: Boolean = false) {
+    fun load(force: Boolean = false, quiet: Boolean = false) {
         if (isFetching) return
         if (loadedOnce && !force) return
         isFetching = true
+        if (force && !quiet) {
+            appliedSignature = ""
+            prefetcher.clearSession()
+        }
+        val tryCacheFirst = !loadedOnce && !force
         if (!loadedOnce) {
             loadingBox.visibility = View.VISIBLE
             errorBox.visibility = View.GONE
         }
         scope.launch {
+            if (tryCacheFirst) {
+                val cached = runCatching { JustinCore.loadHomeCached() }.getOrNull()
+                if (cached != null) {
+                    loadingBox.visibility = View.GONE
+                    applyHomeData(cached.first, preserveScroll = false)
+                }
+            }
             val res = runCatching { JustinCore.loadHome() }
             isFetching = false
             loadingBox.visibility = View.GONE
             res.onSuccess { data ->
-                applyHomeData(data)
+                applyHomeData(data, preserveScroll = loadedOnce && (!force || quiet))
+                TvChannelSync.syncTop10(context, data.top10Movies.ifEmpty { data.spotlight })
             }.onFailure { err ->
                 if (!loadedOnce) {
                     errorMsg.text = err.message ?: I18n.homeLoadError
@@ -153,9 +169,14 @@ class HomeView(
         }
     }
 
+    override fun onDetachedFromWindow() {
+        prefetcher.cancel()
+        super.onDetachedFromWindow()
+    }
+
     fun refreshQuietly() {
         if (!loadedOnce || isFetching) return
-        load(force = true)
+        load(force = true, quiet = true)
     }
 
     fun focusSpotlight(): Boolean {
@@ -194,8 +215,30 @@ class HomeView(
         recycler.post { tryFocus(3) }
     }
 
-    private fun applyHomeData(data: HomeData) {
+    private fun computeSignature(data: HomeData): String = buildString {
+        append(I18n.current.code).append('|')
+        data.spotlight.forEach { append(it.id).append(':').append(it.name).append(':').append(it.description?.take(24)).append(';') }
+        append('|')
+        data.continueWatching.forEach { append(it.id).append(':').append(it.videoId).append(':').append(it.timeOffsetMs).append(';') }
+        append('|')
+        data.top10Movies.forEach { append(it.id).append(':').append(it.name).append(';') }
+        append('|')
+        data.top10Series.forEach { append(it.id).append(':').append(it.name).append(';') }
+        append('|')
+        data.myList.forEach { append(it.id).append(';') }
+        append('|').append(data.rows.size)
+        data.rows.forEach { append(':').append(it.title).append('=').append(it.items.size) }
+    }
+
+    private fun applyHomeData(data: HomeData, preserveScroll: Boolean = false) {
+        val sig = computeSignature(data)
+        if (loadedOnce && sig == appliedSignature) return
+        appliedSignature = sig
+
         val hadFocusInHome = hasFocus()
+        val curSectionPos = if (preserveScroll) {
+            layoutMgr.findFirstVisibleItemPosition().takeIf { it > 0 } ?: 0
+        } else 0
         val list = buildList {
             if (data.spotlight.isNotEmpty()) add(Section.Spotlight(data.spotlight))
             if (data.continueWatching.isNotEmpty()) add(Section.ContinueRow(I18n.continueWatching, data.continueWatching))
@@ -211,7 +254,9 @@ class HomeView(
         loadedOnce = true
         errorBox.visibility = View.GONE
         recycler.adapter = SectionAdapter()
-        if (firstLoad || hadFocusInHome) {
+        if (preserveScroll && curSectionPos > 0 && curSectionPos < sections.size) {
+            focusRowAt(curSectionPos)
+        } else if (firstLoad || hadFocusInHome) {
             focusSpotlight()
         }
     }
@@ -595,6 +640,7 @@ class HomeView(
                 nameView.setTextColor(if (hasFocus) UiColors.TEXT_PRIMARY else UiColors.TEXT_SECONDARY)
                 if (hasFocus) {
                     lastCardPosBySection[boundSectionPos] = boundPos
+                    boundCard?.let { prefetcher.schedule(it) }
                 }
             }
             frame.setOnKeyListener { _, keyCode, event ->

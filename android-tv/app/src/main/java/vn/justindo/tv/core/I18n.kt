@@ -251,6 +251,26 @@ object I18n {
         return pick("Vị trí phụ đề: $oname", "Subtitle Position: $oname", "자막 위치: $oname", "字幕位置: $oname", "字幕位置：$oname")
     }
     val settingsSysSection get() = pick("HỆ THỐNG & ADD-ON", "SYSTEM & ADD-ONS", "시스템 및 애드온", "システムとアドオン", "系统与插件")
+    val settingsCinemaSection get() = pick("TRÌNH PHÁT & RẠP CHIẾU", "PLAYER & CINEMA", "플레이어 및 시네마", "プレーヤーとシネマ", "播放器与影院")
+    val tvChannelTitle get() = pick("Justin TV · TOP 10 Hôm Nay", "Justin TV · TOP 10 Today", "Justin TV · 오늘의 TOP 10", "Justin TV · 今日のTOP 10", "Justin TV · 今日 TOP 10")
+    fun autoSkipRow(mode: String): String {
+        val tag = when (mode) {
+            "intro" -> pick("Bỏ qua Intro", "Skip Intro", "오프닝 건너뛰기", "イントロ自動スキップ", "自动跳过片头")
+            "all" -> pick("Intro + Credit", "Intro + Credits", "오프닝 + 엔딩", "イントロ＋クレジット", "跳过片头与片尾")
+            else -> pick("Tắt (Hiện nút bấm)", "Off (Show button)", "끄기 (버튼 표시)", "オフ（ボタン表示）", "关闭（显示按钮）")
+        }
+        return pick("⏭ Tự động bỏ qua Intro: $tag", "⏭ Auto Skip Intro: $tag", "⏭ 자동 오프닝 스킵: $tag", "⏭ 自動イントロスキップ: $tag", "⏭ 自动跳过片头：$tag")
+    }
+    fun autoFrameRateRow(on: Boolean) = if (on) {
+        pick("✓ Khớp tần số quét rạp (24Hz): BẬT", "✓ Cinema Auto Frame-Rate (24Hz): ON", "✓ 시네마 프레임레이트 매칭 (24Hz): 켜짐", "✓ シネマフレームレート自動一致 (24Hz): オン", "✓ 影院帧率自适应 (24Hz)：开启")
+    } else {
+        pick("Khớp tần số quét rạp (24Hz): TẮT", "Cinema Auto Frame-Rate (24Hz): OFF", "시네마 프레임레이트 매칭 (24Hz): 꺼짐", "シネマフレームレート自動一致 (24Hz): オフ", "影院帧率自适应 (24Hz)：关闭")
+    }
+    fun hdmiPassthroughRow(on: Boolean) = if (on) {
+        pick("✓ Xuất âm thanh vòm HDMI (Passthrough): BẬT", "✓ HDMI Surround Passthrough: ON", "✓ HDMI 서라운드 패스스루: 켜짐", "✓ HDMI サラウンドパススルー: オン", "✓ HDMI 环绕声源码透传：开启")
+    } else {
+        pick("Xuất âm thanh vòm HDMI (Passthrough): TẮT", "HDMI Surround Passthrough: OFF", "HDMI 서라운드 패스스루: 꺼짐", "HDMI サラウンドパススルー: オフ", "HDMI 环绕声源码透传：关闭")
+    }
     val manageAddonsBtn get() = pick("🧩 Quản lý Add-on (Cài / Gỡ trên TV)", "🧩 Manage Add-ons (Install / Remove)", "🧩 애드온 관리 (설치 / 제거)", "🧩 アドオン管理 (追加 / 削除)", "🧩 插件管理 (安装 / 卸载)")
     fun adBlockRow(on: Boolean) = if (on) {
         pick("✓ Tự động cắt quảng cáo HLS (.m3u8): BẬT", "✓ HLS Ad-Blocker (.m3u8): ON", "✓ HLS 광고 차단 (.m3u8): 켜짐", "✓ HLS 広告ブロック (.m3u8): オン", "✓ HLS 广告拦截 (.m3u8)：开启")

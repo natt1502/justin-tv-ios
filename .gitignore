@@ -5,6 +5,7 @@ android-tv/app/src/main/jniLibs/
 
 # Android & Gradle build artifacts
 android-tv/.gradle/
+android-tv/.kotlin/
 android-tv/build/
 android-tv/app/build/
 android-tv/.idea/

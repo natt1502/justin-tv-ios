@@ -275,4 +275,35 @@ class JustinJsonContractTest {
         assertEquals(10250, subs[0].score)
         assertEquals("FLUX", subs[0].releaseHint)
     }
+
+    @Test
+    fun testDeepLinkValidationAndDisplayFrameRateMatcher() {
+        val valid = vn.justindo.tv.player.TvChannelSync.parseDeepLinkParts(
+            "justintv", "detail", listOf("series", "tt10919420", "tt10919420:1:2")
+        )
+        assertNotNull(valid)
+        assertEquals("series", valid?.type)
+        assertEquals("tt10919420", valid?.id)
+        assertEquals("tt10919420:1:2", valid?.videoId)
+
+        // Reject unsafe scheme, type, or path traversal IDs
+        assertEquals(
+            null,
+            vn.justindo.tv.player.TvChannelSync.parseDeepLinkParts("http", "detail", listOf("movie", "tt123"))
+        )
+        assertEquals(
+            null,
+            vn.justindo.tv.player.TvChannelSync.parseDeepLinkParts("justintv", "detail", listOf("channel", "tt123"))
+        )
+        assertEquals(
+            null,
+            vn.justindo.tv.player.TvChannelSync.parseDeepLinkParts("justintv", "detail", listOf("movie", "../etc/passwd"))
+        )
+
+        val rates = listOf(23.976f, 24.0f, 50.0f, 59.94f, 60.0f)
+        assertEquals(23.976f, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(rates, 23.976f))
+        assertEquals(50.0f, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(rates, 25.0f))
+        assertEquals(59.94f, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(rates, 29.97f))
+        assertEquals(null, vn.justindo.tv.player.DisplayFrameRate.pickBestRate(listOf(60.0f), 23.976f))
+    }
 }

@@ -116,6 +116,8 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
     private val sound = SoundMode()
+    private var hdmiPassthrough = false
+    private lateinit var frameRateMatcher: DisplayFrameRate
     @Volatile private var subtitleDelayMs = 0L
     private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
     // Up next: what's after this episode, how long the card counts down (0: never), the card's state
@@ -148,12 +150,15 @@ class PlayerActivity : AppCompatActivity() {
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
         }
 
-        override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-            DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(false) // (Dialogue boost works on 16-bit sound)
+        override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+            val builder = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(sound))
-                .build()
+            if (!(hdmiPassthrough && sound.mode === SoundMode.MODES[0])) {
+                builder.setAudioProcessors(arrayOf(sound))
+            }
+            return builder.build()
+        }
     }
 
     private lateinit var clock: TextView
@@ -254,6 +259,8 @@ class PlayerActivity : AppCompatActivity() {
         
         segments = parseSegments(stream.optJSONArray("skips"))
         autoSkip = stream.optString("autoSkip", "off")
+        hdmiPassthrough = stream.optBoolean("hdmiPassthrough", false)
+        frameRateMatcher = DisplayFrameRate(this, stream.optBoolean("autoFrameRate", false))
         showClock = stream.optBoolean("clock", true)
         torrent = stream.optBoolean("torrent", false)
         watchMetaType = stream.optSafeString("metaType", "movie")
@@ -290,7 +297,7 @@ class PlayerActivity : AppCompatActivity() {
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/${"3.0.0"}")
+            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.4.0")
             .setDefaultRequestProperties(headers)
         val dataSource = online
 
@@ -396,6 +403,14 @@ class PlayerActivity : AppCompatActivity() {
         val startAt = stream.optLong("startMs", stream.optLong("resumeMs", 0L)).coerceAtLeast(0L)
         exo.setMediaItem(item, startAt)
         exo.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                val fps = exo.videoFormat?.frameRate ?: 0f
+                val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
+                if (::frameRateMatcher.isInitialized) {
+                    frameRateMatcher.applyForVideo(fps, surf)
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) finishWith(ended = true, next = upNextSeconds > 0 && !upNextDismissed)
                 if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 3) {
@@ -806,6 +821,10 @@ class PlayerActivity : AppCompatActivity() {
         if (PlaybackBus.player === this) PlaybackBus.player = null
         if (::controls.isInitialized) controls.release()
         if (::zoom.isInitialized) zoom.release()
+        if (::frameRateMatcher.isInitialized) {
+            val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
+            frameRateMatcher.release(surf)
+        }
         
         player?.release()
         player = null

@@ -60,7 +60,7 @@ object SettingsDialog {
             setTextColor(UiColors.TEXT_PRIMARY)
         }
         val metaInfo = TextView(context).apply {
-            text = "${I18n.settingsVersionLine("3.3.0")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
+            text = "${I18n.settingsVersionLine("3.4.0")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(UiColors.TEXT_SECONDARY)
             setLineSpacing(0f, 1.28f)
@@ -180,6 +180,41 @@ object SettingsDialog {
             offsetBtn.text = I18n.subOffsetRow(subPrefs.offsetPercent)
         }
 
+        // Nhóm Trình phát & Rạp chiếu
+        val cinemaHeading = TextView(context).apply {
+            text = I18n.settingsCinemaSection
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.ACCENT_RED)
+            letterSpacing = 0.06f
+        }
+        val justinPrefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+        val skipModes = listOf("off", "intro", "all")
+        var autoSkipMode = justinPrefs.getString("autoSkip", "off") ?: "off"
+        lateinit var autoSkipBtn: TextView
+        autoSkipBtn = UiStyles.createActionButton(context, I18n.autoSkipRow(autoSkipMode), primary = false) {
+            val idx = skipModes.indexOf(autoSkipMode).let { if (it < 0) 0 else (it + 1) % skipModes.size }
+            autoSkipMode = skipModes[idx]
+            justinPrefs.edit().putString("autoSkip", autoSkipMode).apply()
+            autoSkipBtn.text = I18n.autoSkipRow(autoSkipMode)
+        }
+
+        var autoFrameRateOn = justinPrefs.getBoolean("autoFrameRate", false)
+        lateinit var autoFrameRateBtn: TextView
+        autoFrameRateBtn = UiStyles.createActionButton(context, I18n.autoFrameRateRow(autoFrameRateOn), primary = false) {
+            autoFrameRateOn = !autoFrameRateOn
+            justinPrefs.edit().putBoolean("autoFrameRate", autoFrameRateOn).apply()
+            autoFrameRateBtn.text = I18n.autoFrameRateRow(autoFrameRateOn)
+        }
+
+        var hdmiPassthroughOn = justinPrefs.getBoolean("hdmiPassthrough", false)
+        lateinit var hdmiPassthroughBtn: TextView
+        hdmiPassthroughBtn = UiStyles.createActionButton(context, I18n.hdmiPassthroughRow(hdmiPassthroughOn), primary = false) {
+            hdmiPassthroughOn = !hdmiPassthroughOn
+            justinPrefs.edit().putBoolean("hdmiPassthrough", hdmiPassthroughOn).apply()
+            hdmiPassthroughBtn.text = I18n.hdmiPassthroughRow(hdmiPassthroughOn)
+        }
+
         // Nhóm Hệ thống & Add-on
         val sysHeading = TextView(context).apply {
             text = I18n.settingsSysSection
@@ -189,7 +224,6 @@ object SettingsDialog {
             letterSpacing = 0.06f
         }
 
-        val justinPrefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
         var adBlockOn = justinPrefs.getBoolean("hlsAdBlock", true)
         lateinit var adBlockBtn: TextView
         adBlockBtn = UiStyles.createActionButton(context, I18n.adBlockRow(adBlockOn), primary = false) {
@@ -265,6 +299,14 @@ object SettingsDialog {
         root.addView(colorBtn, lp)
         root.addView(modeBtn, lp)
         root.addView(offsetBtn, lp)
+
+        root.addView(cinemaHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(10)
+            bottomMargin = context.dp(6)
+        })
+        root.addView(autoSkipBtn, lp)
+        root.addView(autoFrameRateBtn, lp)
+        root.addView(hdmiPassthroughBtn, lp)
 
         root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)

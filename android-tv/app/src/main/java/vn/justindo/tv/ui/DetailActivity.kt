@@ -30,6 +30,7 @@ import vn.justindo.tv.core.MetaDetail
 import vn.justindo.tv.core.StreamItem
 import vn.justindo.tv.player.PlaybackBus
 import vn.justindo.tv.player.PlayerLauncher
+import vn.justindo.tv.player.TvChannelSync
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -86,11 +87,11 @@ class DetailActivity : AppCompatActivity() {
         autoQuickPlay = intent.getBooleanExtra("autoQuickPlay", false)
 
         if (metaId.isBlank()) {
-            val segs = intent.data?.pathSegments.orEmpty()
-            if (segs.size >= 3 && segs[0] == "detail") {
-                metaType = segs[1]
-                metaId = segs[2]
-                if (segs.size >= 4) selectedVideoId = segs[3]
+            val target = TvChannelSync.parseDeepLink(intent.data)
+            if (target != null) {
+                metaType = target.type
+                metaId = target.id
+                if (target.videoId.isNotBlank()) selectedVideoId = target.videoId
             }
         }
 

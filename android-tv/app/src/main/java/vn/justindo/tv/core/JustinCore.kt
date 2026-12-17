@@ -109,10 +109,30 @@ object JustinCore {
             .put("year", year)
     ).optBoolean("inLibrary", false)
 
+    suspend fun loadHomeCached(): Pair<HomeData, Boolean>? {
+        val d = call("home_cached")
+        if (!d.optBoolean("cached", false)) return null
+        val h = d.optJSONObject("home") ?: return null
+        return HomeData.fromJson(h) to d.optBoolean("stale", true)
+    }
+
     suspend fun loadHome(): HomeData = HomeData.fromJson(call("home_load"))
 
-    suspend fun loadDetail(type: String, id: String): MetaDetail =
-        MetaDetail.fromJson(call("detail_load", JSONObject().put("type", type).put("id", id)))
+    suspend fun loadDetail(type: String, id: String, force: Boolean = false): MetaDetail {
+        val p = JSONObject().put("type", type).put("id", id)
+        if (force) p.put("force", true)
+        return MetaDetail.fromJson(call("detail_load", p))
+    }
+
+    suspend fun prefetchDetail(type: String, id: String): Boolean =
+        call("detail_prefetch", JSONObject().put("type", type).put("id", id))
+            .optBoolean("prefetched", false)
+
+    suspend fun loadSkipSegments(videoId: String, imdbId: String? = null): JSONArray {
+        val p = JSONObject().put("videoId", videoId)
+        if (!imdbId.isNullOrBlank()) p.put("imdbId", imdbId)
+        return call("skip_segments_load", p).optJSONArray("skips") ?: JSONArray()
+    }
 
     suspend fun loadStreams(
         type: String,

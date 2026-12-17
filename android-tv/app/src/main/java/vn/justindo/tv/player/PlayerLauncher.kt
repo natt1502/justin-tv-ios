@@ -43,6 +43,9 @@ object PlayerLauncher {
     ): Result<Unit> = runCatching {
         val prefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
         val hlsAdBlock = prefs.getBoolean("hlsAdBlock", true)
+        val autoSkip = prefs.getString("autoSkip", "off") ?: "off"
+        val autoFrameRate = prefs.getBoolean("autoFrameRate", false)
+        val hdmiPassthrough = prefs.getBoolean("hdmiPassthrough", false)
 
         val (resolvedUrl, isTorrent) = if (stream.isTorrent && stream.url.isNullOrBlank()) {
             val hash = stream.infoHash.orEmpty()
@@ -63,19 +66,30 @@ object PlayerLauncher {
         val prefSubIso = I18n.effectiveSubIso(context)
         val defaultSubOff = stream.suppressAutoSub || prefSubIso == "off"
         val effectiveSubLang = if (prefSubIso == "off") I18n.current.subIso else prefSubIso
+        val curVid = videoId.ifBlank { detail.id }
 
-        val subs: List<SubtitleItem> = runCatching {
-            JustinCore.loadSubtitles(
-                type = detail.type,
-                videoId = videoId.ifBlank { detail.id },
-                imdbId = detail.imdbId,
-                streamSubs = stream.streamSubs,
-                filename = stream.filename ?: stream.title,
-                videoSize = stream.videoSize,
-                preferredSubLang = effectiveSubLang,
-                suppressAutoSub = defaultSubOff
-            )
-        }.getOrDefault(emptyList())
+        val (subs, skipsArr) = coroutineScope {
+            val subsDeferred = async {
+                runCatching {
+                    JustinCore.loadSubtitles(
+                        type = detail.type,
+                        videoId = curVid,
+                        imdbId = detail.imdbId,
+                        streamSubs = stream.streamSubs,
+                        filename = stream.filename ?: stream.title,
+                        videoSize = stream.videoSize,
+                        preferredSubLang = effectiveSubLang,
+                        suppressAutoSub = defaultSubOff
+                    )
+                }.getOrDefault(emptyList())
+            }
+            val skipsDeferred = async {
+                runCatching {
+                    JustinCore.loadSkipSegments(curVid, detail.imdbId)
+                }.getOrDefault(JSONArray())
+            }
+            subsDeferred.await() to skipsDeferred.await()
+        }
 
         val subsArr = JSONArray()
         for (s in subs) {
@@ -86,11 +100,11 @@ object PlayerLauncher {
                     .put("label", s.label)
                     .put("source", s.source)
                     .put("start", s.start)
+                    .put("score", s.score)
             )
         }
 
         val sortedEps = episodes.sortedWith(compareBy({ it.season }, { it.episode }))
-        val curVid = videoId.ifBlank { detail.id }
         val curIdx = sortedEps.indexOfFirst { it.id == curVid }
         val nextEp = if (curIdx >= 0 && curIdx + 1 < sortedEps.size) sortedEps[curIdx + 1] else null
 
@@ -98,6 +112,10 @@ object PlayerLauncher {
             .put("url", resolvedUrl)
             .put("torrent", isTorrent)
             .put("hlsAdBlock", hlsAdBlock)
+            .put("autoSkip", autoSkip)
+            .put("autoFrameRate", autoFrameRate)
+            .put("hdmiPassthrough", hdmiPassthrough)
+            .put("skips", skipsArr)
             .put("metaType", detail.type)
             .put("metaId", detail.id)
             .put("videoId", curVid)

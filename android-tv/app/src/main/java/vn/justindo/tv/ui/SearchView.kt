@@ -193,8 +193,8 @@ class SearchView(
             res.onSuccess { r ->
                 movieHeader.visibility = if (r.movies.isNotEmpty()) View.VISIBLE else View.GONE
                 seriesHeader.visibility = if (r.series.isNotEmpty()) View.VISIBLE else View.GONE
-                movieRow.adapter = SearchRowAdapter(r.movies)
-                seriesRow.adapter = SearchRowAdapter(r.series)
+                movieRow.adapter = SearchRowAdapter(r.movies, isSeriesRow = false)
+                seriesRow.adapter = SearchRowAdapter(r.series, isSeriesRow = true)
                 if (r.movies.isEmpty() && r.series.isEmpty()) {
                     statusText.text = I18n.searchEmpty(query)
                     statusText.visibility = View.VISIBLE
@@ -206,13 +206,16 @@ class SearchView(
         }
     }
 
-    private inner class SearchRowAdapter(private val items: List<MetaCard>) : RecyclerView.Adapter<SearchHolder>() {
+    private inner class SearchRowAdapter(
+        private val items: List<MetaCard>,
+        private val isSeriesRow: Boolean
+    ) : RecyclerView.Adapter<SearchHolder>() {
         override fun getItemCount(): Int = items.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SearchHolder = SearchHolder(parent.context)
-        override fun onBindViewHolder(holder: SearchHolder, position: Int) = holder.bind(items[position])
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SearchHolder = SearchHolder(parent.context, isSeriesRow)
+        override fun onBindViewHolder(holder: SearchHolder, position: Int) = holder.bind(items[position], position)
     }
 
-    private inner class SearchHolder(ctx: Context) : RecyclerView.ViewHolder(LinearLayout(ctx)) {
+    private inner class SearchHolder(ctx: Context, private val isSeriesRow: Boolean) : RecyclerView.ViewHolder(LinearLayout(ctx)) {
         private val col = itemView as LinearLayout
         private val frame = FrameLayout(ctx)
         private val img = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
@@ -223,6 +226,7 @@ class SearchView(
             ellipsize = TextUtils.TruncateAt.END
         }
         private var card: MetaCard? = null
+        private var boundPos: Int = 0
 
         init {
             col.orientation = LinearLayout.VERTICAL
@@ -239,6 +243,18 @@ class SearchView(
             UiStyles.attachCardFocus(frame) { has ->
                 nameView.setTextColor(if (has) UiColors.TEXT_PRIMARY else UiColors.TEXT_SECONDARY)
             }
+            frame.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> if (boundPos == 0) return@setOnKeyListener true
+                        KeyEvent.KEYCODE_DPAD_UP -> if (!isSeriesRow || movieRow.visibility != View.VISIBLE) {
+                            input.requestFocus()
+                            return@setOnKeyListener true
+                        }
+                    }
+                }
+                false
+            }
             frame.setOnClickListener {
                 card?.let {
                     context.startActivity(
@@ -250,8 +266,9 @@ class SearchView(
             }
         }
 
-        fun bind(c: MetaCard) {
+        fun bind(c: MetaCard, pos: Int) {
             card = c
+            boundPos = pos
             nameView.text = c.name
             val art = c.poster ?: c.background
             if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)

@@ -31,6 +31,13 @@ class DiscoverView(
 
     var onFocusTopBar: (() -> Unit)? = null
 
+    private val prefetcher = DetailPrefetcher(scope)
+
+    override fun onDetachedFromWindow() {
+        prefetcher.cancel()
+        super.onDetachedFromWindow()
+    }
+
     private val catRow = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         setPadding(context.dp(48), context.dp(6), context.dp(48), context.dp(6))
@@ -294,6 +301,7 @@ class DiscoverView(
             })
             UiStyles.attachCardFocus(frame) { has ->
                 nameView.setTextColor(if (has) UiColors.TEXT_PRIMARY else UiColors.TEXT_SECONDARY)
+                if (has) card?.let { prefetcher.schedule(it) }
             }
             frame.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN) {
