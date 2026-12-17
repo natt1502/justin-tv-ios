@@ -9,7 +9,9 @@ use jni::JNIEnv;
 use serde_json::{json, Value};
 
 use crate::auth_cloud::{AuthCloud, ProgressUpdate};
-use crate::catalog_home::{discover_catalog, load_detail, load_home, search_catalogs};
+use crate::catalog_home::{
+    discover_catalog, load_detail, load_home, load_similar, search_catalogs,
+};
 use crate::disk_cache::DiskCache;
 use crate::doh_resolver::DohFallbackResolver;
 use crate::hls_adblock::clean_playlist;
@@ -193,6 +195,57 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 Ok(in_lib) => ok_json(json!({ "inLibrary": in_lib })),
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
+        }
+        "library_dismiss_continue" => {
+            let item_id = p.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
+            if item_id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu itemId");
+            }
+            match core
+                .rt
+                .block_on(core.auth.dismiss_continue_watching(item_id))
+            {
+                Ok(ok) => ok_json(json!({ "dismissed": ok })),
+                Err(msg) => err_json("LIBRARY_ERROR", &msg),
+            }
+        }
+        "library_mark_watched" => {
+            let item_id = p.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if item_id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu itemId");
+            }
+            match core
+                .rt
+                .block_on(core.auth.mark_watched(item_id, media_type, name))
+            {
+                Ok(ok) => ok_json(json!({ "watched": ok })),
+                Err(msg) => err_json("LIBRARY_ERROR", &msg),
+            }
+        }
+        "similar_load" => {
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let exclude_id = p.get("excludeId").and_then(|v| v.as_str()).unwrap_or("");
+            let genres: Vec<String> = p
+                .get("genres")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let items = core.rt.block_on(load_similar(
+                &core.client,
+                &core.auth,
+                media_type,
+                &genres,
+                exclude_id,
+                is_low_gpu,
+                &app_lang,
+            ));
+            ok_json(json!({ "items": items }))
         }
         "home_cached" => match core.cache.get_home(&app_lang) {
             Some(c) => ok_json(json!({ "cached": true, "stale": c.stale, "home": c.data })),

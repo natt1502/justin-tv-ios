@@ -109,6 +109,31 @@ object JustinCore {
             .put("year", year)
     ).optBoolean("inLibrary", false)
 
+    suspend fun dismissContinueWatching(itemId: String): Boolean =
+        call("library_dismiss_continue", JSONObject().put("itemId", itemId))
+            .optBoolean("dismissed", false)
+
+    suspend fun markWatched(itemId: String, type: String, name: String): Boolean =
+        call(
+            "library_mark_watched",
+            JSONObject().put("itemId", itemId).put("type", type).put("name", name)
+        ).optBoolean("watched", false)
+
+    suspend fun loadSimilar(type: String, genres: List<String>, excludeId: String): List<MetaCard> {
+        val arr = JSONArray()
+        genres.forEach { arr.put(it) }
+        val d = call(
+            "similar_load",
+            JSONObject().put("type", type).put("genres", arr).put("excludeId", excludeId)
+        )
+        val items = d.optJSONArray("items") ?: return emptyList()
+        return buildList {
+            for (i in 0 until items.length()) {
+                items.optJSONObject(i)?.let { add(MetaCard.fromJson(it)) }
+            }
+        }
+    }
+
     suspend fun loadHomeCached(): Pair<HomeData, Boolean>? {
         val d = call("home_cached")
         if (!d.optBoolean("cached", false)) return null

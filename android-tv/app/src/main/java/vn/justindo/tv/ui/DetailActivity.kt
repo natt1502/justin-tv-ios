@@ -1,7 +1,9 @@
 package vn.justindo.tv.ui
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 import vn.justindo.tv.core.EpisodeInfo
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.MetaCard
 import vn.justindo.tv.core.MetaDetail
 import vn.justindo.tv.core.StreamItem
 import vn.justindo.tv.player.PlaybackBus
@@ -62,7 +65,10 @@ class DetailActivity : AppCompatActivity() {
     private lateinit var playBtn: TextView
     private lateinit var listBtn: TextView
     private lateinit var reloadBtn: TextView
+    private lateinit var trailerBtn: TextView
     private lateinit var backBtn: TextView
+    private lateinit var similarHeader: TextView
+    private lateinit var similarList: RecyclerView
     private var inLibrary = false
 
     private lateinit var seasonScroll: HorizontalScrollView
@@ -193,6 +199,9 @@ class DetailActivity : AppCompatActivity() {
         playBtn = UiStyles.createActionButton(this, I18n.quickPlay, primary = true) { triggerQuickPlay() }
         listBtn = UiStyles.createActionButton(this, I18n.addToList, primary = false) { toggleMyList() }
         reloadBtn = UiStyles.createActionButton(this, I18n.reloadStreams, primary = false) { loadStreamsForSelected() }
+        trailerBtn = UiStyles.createActionButton(this, I18n.trailerButton, primary = false) { openTrailer() }.apply {
+            visibility = View.GONE
+        }
         backBtn = UiStyles.createActionButton(this, I18n.back, primary = false) { finish() }
 
         val rightBridge = View.OnKeyListener { _, keyCode, event ->
@@ -208,6 +217,7 @@ class DetailActivity : AppCompatActivity() {
             false
         }
         listBtn.setOnKeyListener(rightBridge)
+        trailerBtn.setOnKeyListener(rightBridge)
         backBtn.setOnKeyListener(rightBridge)
 
         actionRow1.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -215,6 +225,9 @@ class DetailActivity : AppCompatActivity() {
             marginStart = dp(10)
         })
         actionRow2.addView(reloadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actionRow2.addView(trailerBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(10)
+        })
         actionRow2.addView(backBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
         })
@@ -231,6 +244,24 @@ class DetailActivity : AppCompatActivity() {
             bottomMargin = dp(8)
         })
         leftCol.addView(descView)
+        similarHeader = TextView(this).apply {
+            text = I18n.similarHeading
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+            visibility = View.GONE
+        }
+        similarList = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@DetailActivity, RecyclerView.HORIZONTAL, false)
+            itemAnimator = null
+            isNestedScrollingEnabled = false
+            visibility = View.GONE
+        }
+        leftCol.addView(similarHeader, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(8)
+        })
+        leftCol.addView(similarList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
         leftScroll.addView(leftCol)
 
         val rightCol = LinearLayout(this).apply {
@@ -348,8 +379,13 @@ class DetailActivity : AppCompatActivity() {
 
         inLibrary = d.inLibrary
         listBtn.text = if (inLibrary) I18n.savedInList else I18n.addToList
+        trailerBtn.visibility = if (d.trailerYtId.isNullOrBlank()) View.GONE else View.VISIBLE
 
-        if (!refreshOnly) {
+        if (refreshOnly) {
+            if (d.resume != null && d.resume.videoId == selectedVideoId) {
+                resumeMs = if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9) 0L else d.resume.timeOffset
+            }
+        } else {
             if (selectedVideoId.isBlank() && d.resume != null) {
                 selectedVideoId = d.resume.videoId
                 if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9 && d.episodes.isNotEmpty()) {
@@ -381,13 +417,95 @@ class DetailActivity : AppCompatActivity() {
             epList.visibility = View.GONE
         }
 
-        playBtn.requestFocus()
         if (!refreshOnly) {
+            playBtn.requestFocus()
             loadStreamsForSelected()
+            loadSimilar(d)
         }
     }
 
-    private fun renderSeasonsAndEpisodes(episodes: List<EpisodeInfo>, restoreSeasonFocus: Boolean = false) {
+    private fun openTrailer() {
+        val ytId = detail?.trailerYtId?.takeIf { it.isNotBlank() } ?: return
+        val uri = Uri.parse("https://www.youtube.com/watch?v=$ytId")
+        val opened = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            Toast.makeText(this, I18n.trailerUnavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadSimilar(d: MetaDetail) {
+        lifecycleScope.launch {
+            val items = runCatching { JustinCore.loadSimilar(d.type, d.genres, d.id) }.getOrDefault(emptyList())
+            if (items.isEmpty()) {
+                similarHeader.visibility = View.GONE
+                similarList.visibility = View.GONE
+                return@launch
+            }
+            similarHeader.visibility = View.VISIBLE
+            similarList.visibility = View.VISIBLE
+            similarList.adapter = SimilarAdapter(items)
+        }
+    }
+
+    private inner class SimilarAdapter(private val list: List<MetaCard>) : RecyclerView.Adapter<SimilarHolder>() {
+        override fun getItemCount(): Int = list.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SimilarHolder = SimilarHolder()
+        override fun onBindViewHolder(holder: SimilarHolder, position: Int) = holder.bind(list[position])
+    }
+
+    private inner class SimilarHolder : RecyclerView.ViewHolder(LinearLayout(this@DetailActivity)) {
+        private val col = itemView as LinearLayout
+        private val frame = FrameLayout(this@DetailActivity)
+        private val img = ImageView(this@DetailActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val nameView = TextView(this@DetailActivity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(UiColors.TEXT_SECONDARY)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        private var bound: MetaCard? = null
+
+        init {
+            col.orientation = LinearLayout.VERTICAL
+            col.layoutParams = RecyclerView.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(10)
+            }
+            frame.setPadding(dp(2), dp(2), dp(2), dp(2))
+            frame.addView(img, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            col.addView(frame, LinearLayout.LayoutParams(dp(96), dp(136)))
+            col.addView(nameView, LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            })
+            UiStyles.attachCardFocus(frame, radiusDp = 6) { has ->
+                nameView.setTextColor(if (has) UiColors.TEXT_PRIMARY else UiColors.TEXT_SECONDARY)
+            }
+            frame.setOnClickListener {
+                bound?.let { c ->
+                    startActivity(
+                        Intent(this@DetailActivity, DetailActivity::class.java)
+                            .putExtra("type", c.type)
+                            .putExtra("id", c.id)
+                    )
+                }
+            }
+        }
+
+        fun bind(c: MetaCard) {
+            bound = c
+            nameView.text = c.name
+            val art = c.poster ?: c.background
+            if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)
+        }
+    }
+
+    private fun renderSeasonsAndEpisodes(
+        episodes: List<EpisodeInfo>,
+        restoreSeasonFocus: Boolean = false,
+        restoreEpFocus: Boolean = false
+    ) {
         val seasons = episodes.map { it.season }.distinct().sorted()
         seasonScroll.visibility = if (seasons.size > 1) View.VISIBLE else View.GONE
         seasonRow.removeAllViews()
@@ -420,6 +538,10 @@ class DetailActivity : AppCompatActivity() {
         epList.adapter = EpisodeAdapter(seasonEps)
         val activeIdx = seasonEps.indexOfFirst { it.id == selectedVideoId }
         if (activeIdx > 0) epList.scrollToPosition(activeIdx)
+        if (restoreEpFocus) {
+            val targetIdx = activeIdx.coerceAtLeast(0)
+            epList.post { epList.findViewHolderForAdapterPosition(targetIdx)?.itemView?.requestFocus() }
+        }
     }
 
     private fun renderProviderChips(restoreFocus: Boolean = false) {
@@ -574,7 +696,7 @@ class DetailActivity : AppCompatActivity() {
     private inner class EpisodeAdapter(private val list: List<EpisodeInfo>) : RecyclerView.Adapter<EpHolder>() {
         override fun getItemCount(): Int = list.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): EpHolder = EpHolder()
-        override fun onBindViewHolder(holder: EpHolder, position: Int) = holder.bind(list[position])
+        override fun onBindViewHolder(holder: EpHolder, position: Int) = holder.bind(list[position], position)
     }
 
     private inner class EpHolder : RecyclerView.ViewHolder(LinearLayout(this@DetailActivity)) {
@@ -592,6 +714,7 @@ class DetailActivity : AppCompatActivity() {
             maxLines = 1
         }
         private var bound: EpisodeInfo? = null
+        private var boundPos: Int = 0
 
         init {
             box.orientation = LinearLayout.VERTICAL
@@ -604,20 +727,48 @@ class DetailActivity : AppCompatActivity() {
                 topMargin = dp(4)
             })
             UiStyles.attachCardFocus(box, radiusDp = 8)
+            box.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> if (boundPos == 0) {
+                            playBtn.requestFocus()
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (seasonScroll.visibility == View.VISIBLE && seasonRow.childCount > 0) {
+                                seasonRow.getChildAt(0).requestFocus()
+                            } else {
+                                playBtn.requestFocus()
+                            }
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (providerScroll.visibility == View.VISIBLE && providerRow.childCount > 0) {
+                                providerRow.getChildAt(0).requestFocus()
+                            } else {
+                                streamList.getChildAt(0)?.requestFocus()
+                            }
+                            return@setOnKeyListener true
+                        }
+                    }
+                }
+                false
+            }
             box.setOnClickListener {
                 bound?.let { ep ->
                     if (selectedVideoId != ep.id) {
                         selectedVideoId = ep.id
                         resumeMs = 0L
-                        renderSeasonsAndEpisodes(detail?.episodes.orEmpty())
+                        renderSeasonsAndEpisodes(detail?.episodes.orEmpty(), restoreEpFocus = true)
                         loadStreamsForSelected()
                     }
                 }
             }
         }
 
-        fun bind(ep: EpisodeInfo) {
+        fun bind(ep: EpisodeInfo, position: Int) {
             bound = ep
+            boundPos = position
             val active = ep.id == selectedVideoId
             val prefix = if (active) "▶ " else if (ep.watched) "✓ " else ""
             val cleanLabel = PlaybackBus.formatEpisodeLabel(

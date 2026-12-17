@@ -21,11 +21,14 @@ import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import vn.justindo.tv.BuildConfig
 import vn.justindo.tv.core.AppLang
+import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.SubtitleStylePrefs
+import vn.justindo.tv.player.OfflineSubtitleTranslator
 
 object SettingsDialog {
 
@@ -60,7 +63,7 @@ object SettingsDialog {
             setTextColor(UiColors.TEXT_PRIMARY)
         }
         val metaInfo = TextView(context).apply {
-            text = "${I18n.settingsVersionLine("3.4.1")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
+            text = "${I18n.settingsVersionLine(BuildConfig.VERSION_NAME)}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(UiColors.TEXT_SECONDARY)
             setLineSpacing(0f, 1.28f)
@@ -215,6 +218,23 @@ object SettingsDialog {
             hdmiPassthroughBtn.text = I18n.hdmiPassthroughRow(hdmiPassthroughOn)
         }
 
+        var offlineAiSubOn = justinPrefs.getBoolean("offline_ai_sub", false)
+        lateinit var offlineAiSubBtn: TextView
+        offlineAiSubBtn = UiStyles.createActionButton(
+            context,
+            I18n.offlineAiSubRow(offlineAiSubOn),
+            primary = false
+        ) {
+            offlineAiSubOn = !offlineAiSubOn
+            justinPrefs.edit().putBoolean("offline_ai_sub", offlineAiSubOn).apply()
+            offlineAiSubBtn.text = I18n.offlineAiSubRow(offlineAiSubOn)
+            if (offlineAiSubOn) {
+                val targetIso = I18n.effectiveSubIso(context).takeUnless { it == "off" } ?: I18n.current.code
+                OfflineSubtitleTranslator.prefetchInBackground("en", targetIso)
+                Toast.makeText(context, I18n.offlineAiSubDesc, Toast.LENGTH_LONG).show()
+            }
+        }
+
         // Nhóm Hệ thống & Add-on
         val sysHeading = TextView(context).apply {
             text = I18n.settingsSysSection
@@ -266,6 +286,26 @@ object SettingsDialog {
             }
         }
 
+        lateinit var otaBtn: TextView
+        otaBtn = UiStyles.createActionButton(context, "⬆ ${I18n.otaCheckTitle}", primary = false) {
+            otaBtn.isEnabled = false
+            otaBtn.text = I18n.otaChecking
+            scope.launch {
+                val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+                otaBtn.isEnabled = true
+                otaBtn.text = "⬆ ${I18n.otaCheckTitle}"
+                res.onSuccess { info ->
+                    if (info != null) {
+                        AppUpdater.showUpdateDialog(context, scope, info)
+                    } else {
+                        Toast.makeText(context, I18n.otaUpToDate(BuildConfig.VERSION_NAME), Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure {
+                    Toast.makeText(context, I18n.otaError, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         val logoutBtn = UiStyles.createActionButton(context, I18n.logoutBtn, primary = false) {
             scope.launch {
                 runCatching { JustinCore.logout() }
@@ -307,6 +347,7 @@ object SettingsDialog {
         root.addView(autoSkipBtn, lp)
         root.addView(autoFrameRateBtn, lp)
         root.addView(hdmiPassthroughBtn, lp)
+        root.addView(offlineAiSubBtn, lp)
 
         root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)
@@ -316,6 +357,7 @@ object SettingsDialog {
         root.addView(adBlockBtn, lp)
         root.addView(splashBtn, lp)
         root.addView(refreshBtn, lp)
+        root.addView(otaBtn, lp)
         root.addView(logoutBtn, lp)
         root.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(6)

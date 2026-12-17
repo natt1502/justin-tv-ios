@@ -525,6 +525,92 @@ impl AuthCloud {
         Ok(now_in_lib)
     }
 
+    pub async fn dismiss_continue_watching(&self, item_id: &str) -> Result<bool, String> {
+        let updated = {
+            let mut guard = self.library.write().expect("library write");
+            let Some(mut item) = guard.get(item_id).cloned() else {
+                return Ok(false);
+            };
+            item.state.time_offset = 0;
+            item.state.duration = 0;
+            item.state.video_id = None;
+            guard.insert(item_id.to_string(), item.clone());
+            self.persist_library(&guard);
+            item
+        };
+
+        if let Some(auth_key) = self.auth_key() {
+            let body = json!({
+                "type": "DatastorePut",
+                "authKey": auth_key,
+                "collection": "libraryItem",
+                "changes": [updated],
+            });
+            let _ = self
+                .client
+                .post(format!("{STREMIO_API}/datastorePut"))
+                .json(&body)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await;
+        }
+        Ok(true)
+    }
+
+    pub async fn mark_watched(
+        &self,
+        item_id: &str,
+        media_type: &str,
+        name: &str,
+    ) -> Result<bool, String> {
+        let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let updated = {
+            let mut guard = self.library.write().expect("library write");
+            let mut item = guard.get(item_id).cloned().unwrap_or_else(|| LibraryItem {
+                id: item_id.to_string(),
+                name: name.to_string(),
+                media_type: media_type.to_string(),
+                poster: None,
+                year: None,
+                removed: false,
+                temp: false,
+                state: LibraryState::default(),
+            });
+            if !name.trim().is_empty() && item.name.trim().is_empty() {
+                item.name = name.to_string();
+            }
+            item.state.flagged_watched = 1;
+            item.state.times_watched = item.state.times_watched.max(1);
+            item.state.last_watched = now_iso;
+            if item.state.duration > 0 {
+                item.state.time_offset = item.state.duration;
+            } else {
+                item.state.time_offset = 0;
+                item.state.video_id = None;
+            }
+            guard.insert(item_id.to_string(), item.clone());
+            self.persist_library(&guard);
+            item
+        };
+
+        if let Some(auth_key) = self.auth_key() {
+            let body = json!({
+                "type": "DatastorePut",
+                "authKey": auth_key,
+                "collection": "libraryItem",
+                "changes": [updated],
+            });
+            let _ = self
+                .client
+                .post(format!("{STREMIO_API}/datastorePut"))
+                .json(&body)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await;
+        }
+        Ok(true)
+    }
+
     async fn push_addons_to_cloud(&self, addons: &[AddonEntry]) -> Result<(), String> {
         let auth_key = self
             .auth_key()
@@ -664,6 +750,44 @@ mod tests {
             .expect("toggle on");
         assert!(after_add);
         assert!(auth.is_in_library("tt777"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_dismiss_continue_and_mark_watched() {
+        let tmp = std::env::temp_dir().join("justin_core_test_dismiss_watched");
+        let _ = fs::remove_dir_all(&tmp);
+        let client = reqwest::Client::new();
+        let auth = AuthCloud::new(tmp.clone(), client);
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+
+        rt.block_on(auth.save_progress(ProgressUpdate {
+            item_id: "tt888",
+            media_type: "movie",
+            name: "Dismiss Film",
+            poster: "",
+            video_id: "tt888",
+            time_offset: 600_000,
+            duration: 3_600_000,
+            ended: false,
+        }))
+        .expect("save");
+
+        let dismissed = rt
+            .block_on(auth.dismiss_continue_watching("tt888"))
+            .expect("dismiss");
+        assert!(dismissed);
+        let after_dismiss = auth.library_item("tt888").expect("exists");
+        assert_eq!(after_dismiss.state.time_offset, 0);
+        assert!(after_dismiss.state.video_id.is_none());
+
+        let marked = rt
+            .block_on(auth.mark_watched("tt888", "movie", "Dismiss Film"))
+            .expect("mark watched");
+        assert!(marked);
+        let after_mark = auth.library_item("tt888").expect("exists");
+        assert_eq!(after_mark.state.flagged_watched, 1);
+        assert!(after_mark.state.times_watched >= 1);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

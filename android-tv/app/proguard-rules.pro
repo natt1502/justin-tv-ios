@@ -14,6 +14,11 @@
 # Media3 FFmpeg audio decoder (loaded via reflection for Dolby/AC3/EAC3/DTS)
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 
+# ML Kit on-device translation
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+
 -dontwarn org.bouncycastle.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**

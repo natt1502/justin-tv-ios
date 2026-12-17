@@ -9,7 +9,7 @@ import vn.justindo.tv.core.optNullableString
 import vn.justindo.tv.core.optSafeString
 
 import android.content.res.Configuration
-import android.graphics.BitmapFactory
+import coil.load
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -119,6 +119,8 @@ class PlayerActivity : AppCompatActivity() {
     private var hdmiPassthrough = false
     private lateinit var frameRateMatcher: DisplayFrameRate
     private var liveTranslator: LiveSubtitleTranslator? = null
+    private var activeTextSourceLang: String? = null
+    private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     @Volatile private var subtitleDelayMs = 0L
     private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
     // Up next: what's after this episode, how long the card counts down (0: never), the card's state
@@ -150,7 +152,10 @@ class PlayerActivity : AppCompatActivity() {
             val translator = LiveSubtitleTranslator(
                 downstream = output,
                 scope = lifecycleScope,
-                targetLangProvider = { targetSubAppLang().code }
+                targetLangProvider = { targetSubAppLang().code },
+                sourceLangProvider = { activeTextSourceLang },
+                offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
+                offlineTranslator = offlineTranslator
             )
             liveTranslator = translator
             super.buildTextRenderers(context, translator, outputLooper, extensionRendererMode, own)
@@ -302,7 +307,7 @@ class PlayerActivity : AppCompatActivity() {
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.4.1")
+            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.5.0")
             .setDefaultRequestProperties(headers)
         val dataSource = online
 
@@ -483,7 +488,11 @@ class PlayerActivity : AppCompatActivity() {
                         }
                     }
                 }
-                val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
+                val selectedTextFormats = tracks.groups
+                    .filter { it.type == C.TRACK_TYPE_TEXT }
+                    .flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i) } }
+                activeTextSourceLang = selectedTextFormats.firstOrNull()?.let { it.language ?: it.label }
+                val text = selectedTextFormats.map { it.id }
                 if (text.isNotEmpty() && text != lastText) exo.seekTo(exo.currentPosition)
                 lastText = text
             }
@@ -631,9 +640,8 @@ class PlayerActivity : AppCompatActivity() {
         upNextCard.visibility = View.VISIBLE
         findViewById<View>(R.id.up_next_play).requestFocus()
         handler.postDelayed(upNextCount, 1000)
-        if (nextArt.startsWith("https://")) kotlin.concurrent.thread(name = "dxbi-up-next-art") {
-            val art = try { java.net.URL(nextArt).openStream().use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { null }
-            if (art != null) runOnUiThread { findViewById<ImageView>(R.id.up_next_art).setImageBitmap(art) }
+        if (nextArt.startsWith("https://")) {
+            findViewById<ImageView>(R.id.up_next_art)?.load(nextArt) { crossfade(150) }
         }
     }
 
@@ -1154,10 +1162,7 @@ class PlayerActivity : AppCompatActivity() {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .followRedirects(true)
-                .dns(object : okhttp3.Dns {
-                    override fun lookup(hostname: String): List<java.net.InetAddress> =
-                        okhttp3.Dns.SYSTEM.lookup(hostname).sortedBy { if (it is java.net.Inet4Address) 0 else 1 }
-                })
+                .dns(DohOkHttpDns())
                 .build()
         }
     }

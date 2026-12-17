@@ -4,6 +4,8 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
@@ -20,5 +22,6 @@ class JustinApp : Application() {
         JustinCore.ensureInit(filesDir.absolutePath, lowGpu)
         JustinCore.setLanguageSync(lang.code)
         TorrentEngine.warmup(this)
+        appScope.launch { AppUpdater.cleanupOldApks(this@JustinApp) }
     }
 }

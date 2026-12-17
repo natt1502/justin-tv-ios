@@ -906,6 +906,7 @@ pub async fn load_detail(
                         .filter(|s| s.starts_with("tt"))
                 }
             }),
+        trailer_yt_id: parse_trailer_yt_id(&meta),
         episodes,
         resume,
         in_library,
@@ -1085,6 +1086,139 @@ pub async fn discover_catalog(
     })
 }
 
+pub fn parse_trailer_yt_id(meta: &serde_json::Value) -> Option<String> {
+    fn valid_yt_id(raw: &str) -> Option<String> {
+        let t = raw.trim();
+        if t.len() == 11
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Some(t.to_string());
+        }
+        if let Some(rest) = t.split("v=").nth(1) {
+            let id = rest.split('&').next().unwrap_or("").trim();
+            if id.len() == 11 {
+                return Some(id.to_string());
+            }
+        }
+        if let Some(rest) = t.split("youtu.be/").nth(1) {
+            let id = rest.split(['?', '&', '/']).next().unwrap_or("").trim();
+            if id.len() == 11 {
+                return Some(id.to_string());
+            }
+        }
+        None
+    }
+
+    if let Some(arr) = meta.get("trailers").and_then(|v| v.as_array()) {
+        for item in arr {
+            let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind.eq_ignore_ascii_case("Trailer") {
+                if let Some(src) = item.get("source").and_then(|v| v.as_str()) {
+                    if let Some(id) = valid_yt_id(src) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        for item in arr {
+            if let Some(src) = item.get("source").and_then(|v| v.as_str()) {
+                if let Some(id) = valid_yt_id(src) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    if let Some(arr) = meta.get("trailerStreams").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(src) = item.get("ytId").and_then(|v| v.as_str()) {
+                if let Some(id) = valid_yt_id(src) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    meta.get("trailer")
+        .and_then(|v| v.as_str())
+        .and_then(valid_yt_id)
+}
+
+pub async fn load_similar(
+    client: &reqwest::Client,
+    auth: &AuthCloud,
+    media_type: &str,
+    genres: &[String],
+    exclude_id: &str,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Vec<MetaCard> {
+    let mut target_addons: Vec<(String, String)> = Vec::new();
+    for addon in auth.addons() {
+        let lower = addon.transport_url.to_lowercase();
+        let is_tmdb = lower.contains("tmdb");
+        let is_cinemeta = lower.contains("cinemeta");
+        if !is_tmdb && !is_cinemeta {
+            continue;
+        }
+        for cat in &addon.manifest.catalogs {
+            if cat.media_type == media_type {
+                target_addons.push((addon.transport_url.clone(), cat.id.clone()));
+                break;
+            }
+        }
+    }
+    if target_addons.is_empty() {
+        target_addons.push((
+            "https://v3-cinemeta.strem.io/manifest.json".to_string(),
+            "top".to_string(),
+        ));
+    }
+
+    let first_genre = genres.first().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let extra = first_genre.map(|g| {
+        let enc: String = url::form_urlencoded::byte_serialize(g.as_bytes()).collect();
+        format!("genre={enc}")
+    });
+
+    let mut handles = Vec::new();
+    for (turl, cid) in target_addons.into_iter().take(2) {
+        let c = client.clone();
+        let mt = media_type.to_string();
+        let ex = extra.clone();
+        let lang = app_lang.to_string();
+        handles.push(tokio::spawn(async move {
+            let mut items =
+                fetch_catalog_json(&c, &turl, &mt, &cid, ex.as_deref(), is_low_gpu, &lang).await;
+            if items.is_empty() && ex.is_some() {
+                items = fetch_catalog_json(&c, &turl, &mt, &cid, None, is_low_gpu, &lang).await;
+            }
+            items
+        }));
+    }
+
+    let target_genres: HashSet<String> = genres.iter().map(|g| g.to_lowercase()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(exclude_id.to_string());
+    let mut scored: Vec<(usize, MetaCard)> = Vec::new();
+    for h in handles {
+        if let Ok(items) = h.await {
+            for card in items {
+                if !seen.insert(card.id.clone()) {
+                    continue;
+                }
+                let overlap = card
+                    .genres
+                    .iter()
+                    .filter(|g| target_genres.contains(&g.to_lowercase()))
+                    .count();
+                scored.push((overlap, card));
+            }
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scored.into_iter().take(16).map(|(_, c)| c).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1215,5 +1349,24 @@ mod tests {
             parse_rating(Some(&serde_json::json!("6.9"))),
             Some("6.9".to_string())
         );
+    }
+
+    #[test]
+    fn test_parse_trailer_yt_id() {
+        let m1 = serde_json::json!({
+            "trailers": [
+                { "source": "clip1234567", "type": "Clip" },
+                { "source": "dQw4w9WgXcQ", "type": "Trailer" }
+            ]
+        });
+        assert_eq!(parse_trailer_yt_id(&m1).as_deref(), Some("dQw4w9WgXcQ"));
+
+        let m2 = serde_json::json!({
+            "trailer": "https://www.youtube.com/watch?v=9bZkp7q19f0&feature=share"
+        });
+        assert_eq!(parse_trailer_yt_id(&m2).as_deref(), Some("9bZkp7q19f0"));
+
+        let m3 = serde_json::json!({ "trailer": "invalid" });
+        assert_eq!(parse_trailer_yt_id(&m3), None);
     }
 }

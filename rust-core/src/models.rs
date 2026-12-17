@@ -208,6 +208,8 @@ pub struct MetaDetail {
     pub tmdb_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imdb_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailer_yt_id: Option<String>,
     #[serde(default)]
     pub episodes: Vec<EpisodeInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

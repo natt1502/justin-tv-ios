@@ -19,11 +19,21 @@ android {
         applicationId = "vn.justindo.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 30401
-        versionName = "3.4.1"
+        versionCode = 30500
+        versionName = "3.5.0"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 
@@ -67,6 +77,7 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.tvprovider:tvprovider:1.0.0")
+    implementation("com.google.mlkit:translate:17.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil:2.7.0")
 

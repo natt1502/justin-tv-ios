@@ -156,6 +156,7 @@ data class MetaDetail(
     val cast: List<String>,
     val tmdbId: String?,
     val imdbId: String?,
+    val trailerYtId: String? = null,
     val episodes: List<EpisodeInfo>,
     val resume: ResumeState?,
     val inLibrary: Boolean = false
@@ -218,6 +219,7 @@ data class MetaDetail(
                 },
                 tmdbId = o.optNullableString("tmdbId"),
                 imdbId = o.optNullableString("imdbId"),
+                trailerYtId = o.optNullableString("trailerYtId"),
                 episodes = eps,
                 resume = resume,
                 inLibrary = o.optBoolean("inLibrary", false)

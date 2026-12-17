@@ -3,13 +3,18 @@ package vn.justindo.tv
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.HomeData
 import vn.justindo.tv.core.MetaDetail
 import vn.justindo.tv.core.StreamsResult
 import vn.justindo.tv.core.SubtitleItem
+import vn.justindo.tv.player.DohOkHttpDns
+import vn.justindo.tv.player.OfflineSubtitleTranslator
 
 class JustinJsonContractTest {
 
@@ -313,5 +318,110 @@ class JustinJsonContractTest {
         assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/pgs", null))
         assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/vobsub", null))
         assertEquals(false, vn.justindo.tv.player.LiveSubtitleTranslator.isTranslatableMime("application/x-media3-cues", "application/pgs"))
+    }
+
+    @Test
+    fun testAppUpdaterSemverAndReleaseFiltering() {
+        assertTrue(AppUpdater.isNewer("v3.5.0", "3.4.1"))
+        assertFalse(AppUpdater.isNewer("3.5.0", "3.5.0"))
+        assertFalse(AppUpdater.isNewer("v2.38.25", "3.5.0"))
+        assertTrue(AppUpdater.isNewer("v3.5.1-beta", "3.5.0"))
+
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v2.38.25",
+                "draft": false,
+                "prerelease": false,
+                "body": "WebView release",
+                "assets": [
+                  { "name": "justin-tv.apk", "browser_download_url": "https://example.com/justin-tv.apk", "size": 123456 }
+                ]
+              },
+              {
+                "tag_name": "v3.5.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Rust v3.5.0 release",
+                "assets": [
+                  { "name": "justin-tv-rust.apk", "browser_download_url": "https://example.com/justin-tv-rust.apk", "size": 25000000 }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val found = AppUpdater.parseLatestRustRelease(releasesJson, "3.4.1")
+        assertNotNull(found)
+        assertEquals("3.5.0", found?.version)
+        assertEquals("https://example.com/justin-tv-rust.apk", found?.downloadUrl)
+        assertEquals(25000000L, found?.sizeBytes)
+
+        assertNull(AppUpdater.parseLatestRustRelease(releasesJson, "3.5.0"))
+        assertNull(AppUpdater.parseLatestRustRelease(releasesJson, "3.6.0"))
+    }
+
+    @Test
+    fun testDohOkHttpDnsJsonParser() {
+        val dohJson = """
+            {
+              "Status": 0,
+              "Answer": [
+                { "name": "api.github.com", "type": 5, "data": "github.map.fastly.net." },
+                { "name": "api.github.com", "type": 1, "data": "140.82.121.6" },
+                { "name": "api.github.com", "type": 1, "data": "" }
+              ]
+            }
+        """.trimIndent()
+        val ips = DohOkHttpDns.parseDohJsonIps(dohJson)
+        assertEquals(1, ips.size)
+        assertEquals("140.82.121.6", ips[0].hostAddress)
+    }
+
+    @Test
+    fun testOfflineSubtitleTranslatorLanguageMapping() {
+        assertEquals("vi", OfflineSubtitleTranslator.normalizeLangCode("vi"))
+        assertEquals("vi", OfflineSubtitleTranslator.normalizeLangCode("vie"))
+        assertEquals("en", OfflineSubtitleTranslator.normalizeLangCode("en"))
+        assertEquals("en", OfflineSubtitleTranslator.normalizeLangCode("eng"))
+        assertEquals("ko", OfflineSubtitleTranslator.normalizeLangCode("ko"))
+        assertEquals("ko", OfflineSubtitleTranslator.normalizeLangCode("kor"))
+        assertEquals("ja", OfflineSubtitleTranslator.normalizeLangCode("ja"))
+        assertEquals("ja", OfflineSubtitleTranslator.normalizeLangCode("jpn"))
+        assertEquals("zh", OfflineSubtitleTranslator.normalizeLangCode("zh"))
+        assertEquals("zh", OfflineSubtitleTranslator.normalizeLangCode("zho"))
+        assertNull(OfflineSubtitleTranslator.normalizeLangCode("und"))
+        assertNull(OfflineSubtitleTranslator.normalizeLangCode(null))
+    }
+
+    @Test
+    fun testMetaDetailTrailerYtIdContract() {
+        val withTrailer = MetaDetail.fromJson(
+            JSONObject(
+                """
+                {
+                  "id": "tt123",
+                  "type": "movie",
+                  "name": "Test Movie",
+                  "description": "Desc",
+                  "trailerYtId": "dQw4w9WgXcQ"
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals("dQw4w9WgXcQ", withTrailer.trailerYtId)
+
+        val withoutTrailer = MetaDetail.fromJson(
+            JSONObject(
+                """
+                {
+                  "id": "tt124",
+                  "type": "movie",
+                  "name": "No Trailer",
+                  "description": "Desc"
+                }
+                """.trimIndent()
+            )
+        )
+        assertNull(withoutTrailer.trailerYtId)
     }
 }

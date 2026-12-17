@@ -22,6 +22,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import vn.justindo.tv.BuildConfig
+import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.player.Intro
@@ -130,6 +132,15 @@ class MainActivity : AppCompatActivity() {
                 topBar.visibility = View.VISIBLE
                 switchTab(Tab.HOME)
                 homeView.load(force = false)
+                if (AppUpdater.shouldRunSilentCheck(this@MainActivity)) {
+                    lifecycleScope.launch {
+                        AppUpdater.markCheckedNow(this@MainActivity)
+                        val info = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }.getOrNull()
+                        if (info != null && !isFinishing && !isDestroyed) {
+                            AppUpdater.showUpdateDialog(this@MainActivity, lifecycleScope, info)
+                        }
+                    }
+                }
             } else {
                 showLogin()
             }

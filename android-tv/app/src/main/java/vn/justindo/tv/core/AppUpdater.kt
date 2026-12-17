@@ -1,0 +1,220 @@
+package vn.justindo.tv.core
+
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import vn.justindo.tv.player.DohOkHttpDns
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+data class UpdateInfo(
+    val version: String,
+    val notes: String,
+    val downloadUrl: String,
+    val sizeBytes: Long
+)
+
+object AppUpdater {
+    private const val TAG = "dxbi-ota"
+    private const val GITHUB_RELEASES_API =
+        "https://api.github.com/repos/natt1502/justin-tv/releases?per_page=10"
+    private const val ASSET_NAME = "justin-tv-rust.apk"
+    private const val CHECK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
+    private const val PREF_LAST_CHECK = "ota_last_check_ms"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .dns(DohOkHttpDns())
+            .build()
+    }
+
+    fun isNewer(remote: String, current: String): Boolean {
+        val r = parseSemver(remote) ?: return false
+        val c = parseSemver(current) ?: return false
+        for (i in 0..2) {
+            if (r[i] != c[i]) return r[i] > c[i]
+        }
+        return false
+    }
+
+    private fun parseSemver(raw: String): IntArray? {
+        val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')
+        if (clean.isEmpty()) return null
+        val parts = clean.split('.')
+        if (parts.isEmpty()) return null
+        val out = IntArray(3)
+        for (i in 0 until minOf(3, parts.size)) {
+            val num = parts[i].toIntOrNull() ?: return null
+            out[i] = num
+        }
+        return out
+    }
+
+    fun parseLatestRustRelease(releasesJson: String, currentVersion: String): UpdateInfo? {
+        val arr = runCatching { JSONArray(releasesJson) }.getOrNull() ?: return null
+        for (i in 0 until arr.length()) {
+            val rel = arr.optJSONObject(i) ?: continue
+            if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
+            val tag = rel.optString("tag_name", "").trim()
+            if (tag.isEmpty()) continue
+
+            val assets = rel.optJSONArray("assets") ?: continue
+            var matchedUrl: String? = null
+            var matchedSize = 0L
+            for (j in 0 until assets.length()) {
+                val asset = assets.optJSONObject(j) ?: continue
+                if (asset.optString("name", "") == ASSET_NAME) {
+                    matchedUrl = asset.optString("browser_download_url", "").takeIf { it.startsWith("https://") }
+                    matchedSize = asset.optLong("size", 0L)
+                    break
+                }
+            }
+            if (matchedUrl == null) continue
+            if (!isNewer(tag, currentVersion)) return null
+
+            val cleanVer = tag.removePrefix("v").removePrefix("V")
+            val notes = rel.optString("body", "").trim()
+            return UpdateInfo(
+                version = cleanVer,
+                notes = notes,
+                downloadUrl = matchedUrl,
+                sizeBytes = matchedSize
+            )
+        }
+        return null
+    }
+
+    fun cleanupOldApks(context: Context) {
+        runCatching {
+            val dir = File(context.cacheDir, "updates")
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+    }
+
+    fun shouldRunSilentCheck(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+        val last = prefs.getLong(PREF_LAST_CHECK, 0L)
+        return System.currentTimeMillis() - last >= CHECK_INTERVAL_MS
+    }
+
+    fun markCheckedNow(context: Context) {
+        context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putLong(PREF_LAST_CHECK, System.currentTimeMillis())
+            .apply()
+    }
+
+    suspend fun checkForUpdate(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(GITHUB_RELEASES_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "justin-tv-rust/$currentVersion")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+            val body = resp.body?.string().orEmpty()
+            parseLatestRustRelease(body, currentVersion)
+        }
+    }
+
+    fun showUpdateDialog(context: Context, scope: CoroutineScope, info: UpdateInfo) {
+        val sizeMb = if (info.sizeBytes > 0L) " (${"%.1f".format(info.sizeBytes / 1_048_576.0)} MB)" else ""
+        val message = buildString {
+            append("Justin TV Rust v").append(info.version).append(sizeMb)
+            if (info.notes.isNotBlank()) {
+                append("\n\n").append(info.notes.take(600))
+            }
+        }
+        AlertDialog.Builder(context)
+            .setTitle(I18n.otaPromptTitle(info.version))
+            .setMessage(message)
+            .setPositiveButton(I18n.otaDownloadInstall) { _, _ ->
+                downloadAndInstall(context, scope, info)
+            }
+            .setNegativeButton(I18n.otaLater, null)
+            .show()
+    }
+
+    private fun downloadAndInstall(context: Context, scope: CoroutineScope, info: UpdateInfo) {
+        Toast.makeText(context, I18n.otaDownloading, Toast.LENGTH_LONG).show()
+        scope.launch {
+            val fileRes = runCatching {
+                withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val part = File(dir, "$ASSET_NAME.part")
+                    val target = File(dir, ASSET_NAME)
+                    val req = Request.Builder()
+                        .url(info.downloadUrl)
+                        .header("User-Agent", "justin-tv-rust/ota")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        val body = resp.body ?: throw IllegalStateException("Empty body")
+                        body.byteStream().use { input ->
+                            part.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                    }
+                    if (target.exists()) target.delete()
+                    if (!part.renameTo(target)) {
+                        part.copyTo(target, overwrite = true)
+                        part.delete()
+                    }
+                    target
+                }
+            }
+            fileRes.onSuccess { apkFile ->
+                installApk(context, apkFile)
+            }.onFailure { err ->
+                Log.w(TAG, "OTA download failed", err)
+                Toast.makeText(context, I18n.otaError, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun installApk(context: Context, apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(context, I18n.otaNeedInstallPerm, Toast.LENGTH_LONG).show()
+            runCatching {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(permIntent)
+            }
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure { err ->
+            Log.w(TAG, "OTA install intent failed", err)
+            Toast.makeText(context, I18n.otaError, Toast.LENGTH_LONG).show()
+        }
+    }
+}

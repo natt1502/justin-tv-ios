@@ -30,6 +30,9 @@ class LiveSubtitleTranslator(
     private val downstream: TextOutput,
     private val scope: CoroutineScope,
     private val targetLangProvider: () -> String,
+    private val sourceLangProvider: () -> String? = { null },
+    private val offlineEnabledProvider: () -> Boolean = { false },
+    private val offlineTranslator: OfflineSubtitleTranslator? = null,
     private val onFirstTranslated: (() -> Unit)? = null
 ) : TextOutput {
 
@@ -56,6 +59,7 @@ class LiveSubtitleTranslator(
         activeJob?.cancel()
         activeJob = null
         generation.incrementAndGet()
+        offlineTranslator?.close()
     }
 
     override fun onCues(cueGroup: CueGroup) {
@@ -105,18 +109,30 @@ class LiveSubtitleTranslator(
                     if (cached != raw) anyChanged = true
                     cached
                 } else {
-                    val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
-                        runCatching { JustinCore.translateCue(raw, targetLang) }.getOrNull()
-                    }
-                    if (tr != null && tr.first.isNotBlank()) {
-                        memCache.put(cacheKey, tr.first)
-                        if (tr.second) {
+                    val offlineText = if (offlineEnabledProvider() && offlineTranslator != null) {
+                        offlineTranslator.translate(raw, sourceLangProvider(), targetLang)
+                    } else null
+                    if (offlineText != null) {
+                        memCache.put(cacheKey, offlineText)
+                        if (offlineText != raw) {
                             anyChanged = true
-                            if (logSample == null) logSample = raw to tr.first
+                            if (logSample == null) logSample = raw to offlineText
                         }
-                        tr.first
+                        offlineText
                     } else {
-                        raw
+                        val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
+                            runCatching { JustinCore.translateCue(raw, targetLang) }.getOrNull()
+                        }
+                        if (tr != null && tr.first.isNotBlank()) {
+                            memCache.put(cacheKey, tr.first)
+                            if (tr.second) {
+                                anyChanged = true
+                                if (logSample == null) logSample = raw to tr.first
+                            }
+                            tr.first
+                        } else {
+                            raw
+                        }
                     }
                 }
                 outCues.add(cue.buildUpon().setText(finalText).build())

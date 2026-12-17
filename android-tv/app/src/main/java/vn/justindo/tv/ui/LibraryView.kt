@@ -1,5 +1,6 @@
 package vn.justindo.tv.ui
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.text.TextUtils
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
+import vn.justindo.tv.player.WatchNext
 
 class LibraryView(
     context: Context,
@@ -195,21 +197,61 @@ class LibraryView(
                             focusFirstControl()
                             return@setOnKeyListener true
                         }
+                        KeyEvent.KEYCODE_MENU -> {
+                            card?.let { showLibMenu(it) }
+                            return@setOnKeyListener true
+                        }
                     }
                 }
                 false
             }
-            frame.setOnClickListener {
-                card?.let {
-                    context.startActivity(
-                        Intent(context, DetailActivity::class.java)
-                            .putExtra("type", it.type)
-                            .putExtra("id", it.id)
-                            .putExtra("videoId", it.videoId.orEmpty())
-                            .putExtra("resumeMs", it.timeOffsetMs ?: 0L)
-                    )
-                }
+            frame.setOnLongClickListener {
+                card?.let { showLibMenu(it) }
+                true
             }
+            frame.setOnClickListener {
+                card?.let { openCard(it, autoPlay = false) }
+            }
+        }
+
+        private fun openCard(c: MetaCard, autoPlay: Boolean) {
+            context.startActivity(
+                Intent(context, DetailActivity::class.java)
+                    .putExtra("type", c.type)
+                    .putExtra("id", c.id)
+                    .putExtra("videoId", c.videoId.orEmpty())
+                    .putExtra("resumeMs", c.timeOffsetMs ?: 0L)
+                    .putExtra("autoQuickPlay", autoPlay)
+            )
+        }
+
+        private fun showLibMenu(c: MetaCard) {
+            val labels = arrayOf(
+                I18n.actionMenuPlay,
+                I18n.actionMenuDetail,
+                I18n.actionMenuToggleLibrary(true),
+                I18n.actionMenuMarkWatched
+            )
+            AlertDialog.Builder(context)
+                .setTitle(c.name)
+                .setItems(labels) { _, which ->
+                    when (which) {
+                        0 -> openCard(c, autoPlay = true)
+                        1 -> openCard(c, autoPlay = false)
+                        2 -> scope.launch {
+                            runCatching {
+                                JustinCore.toggleLibrary(c.id, c.type, c.name, c.poster.orEmpty(), c.releaseInfo.orEmpty())
+                            }
+                            load()
+                        }
+                        3 -> scope.launch {
+                            runCatching { JustinCore.markWatched(c.id, c.type, c.name) }
+                            WatchNext.remove(context, c.id)
+                            load()
+                        }
+                    }
+                }
+                .show()
         }
 
         fun focusCard() {

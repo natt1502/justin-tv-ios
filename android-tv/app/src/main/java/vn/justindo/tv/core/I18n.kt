@@ -413,6 +413,37 @@ object I18n {
     fun torrentLowStorage(mb: Long) = pick("Bộ nhớ trống không đủ tải nguồn này ($mb MB). Hãy chọn 1080p nhẹ hơn.", "Insufficient free storage ($mb MB). Pick a smaller 1080p stream.", "저장 공간이 부족합니다 ($mb MB). 더 작은 소스를 선택하세요.", "空き容量が不足しています ($mb MB)。軽いソースを選択してください。", "设备存储空间不足（$mb MB），请选择更小的片源。")
     val torrentInitError get() = pick("Không thể khởi động luồng tải này.", "Could not start torrent stream.", "토렌트 스트림을 시작할 수 없습니다.", "トレントを開始できませんでした。", "无法启动该种子流。")
     val torrentOpenError get() = pick("Không thể mở luồng phát này.", "Could not open stream.", "스트림을 열 수 없습니다.", "ストリームを開けません。", "无法打开该播放流。")
+
+    // v3.5.0: Offline ML Kit, Context Menu, Trailer, Similar & OTA
+    val offlineAiSubTitle get() = pick("Dịch phụ đề AI Offline (ML Kit)", "Offline AI Subtitles (ML Kit)", "오프라인 AI 자막 (ML Kit)", "オフラインAI字幕 (ML Kit)", "离线 AI 字幕 (ML Kit)")
+    fun offlineAiSubRow(on: Boolean) = if (on) {
+        pick("$offlineAiSubTitle: Bật", "$offlineAiSubTitle: On", "$offlineAiSubTitle: 켜기", "$offlineAiSubTitle: オン", "$offlineAiSubTitle: 开启")
+    } else {
+        pick("$offlineAiSubTitle: Tắt", "$offlineAiSubTitle: Off", "$offlineAiSubTitle: 끄기", "$offlineAiSubTitle: オフ", "$offlineAiSubTitle: 关闭")
+    }
+    val offlineAiSubDesc get() = pick("Tải gói dịch trên máy để dịch <20ms không tốn mạng (tốn ~30 MB bộ nhớ)", "Translate cues locally in <20ms after one-time ~30 MB model download", "기기 내 번역 모델을 사용해 <20ms로 즉시 번역 (약 30MB 필요)", "端末内モデルで<20ms即時翻訳（約30MB使用）", "本地离线即时翻译 <20ms（需约 30MB 模型空间）")
+    val actionMenuPlay get() = pick("▶ Phát ngay", "▶ Play Now", "▶ 바로 재생", "▶ すぐ再生", "▶ 立即播放")
+    val actionMenuDetail get() = pick("ℹ Chi tiết phim", "ℹ View Details", "ℹ 상세 정보", "ℹ 詳細を見る", "ℹ 查看详情")
+    val actionMenuDismissCw get() = pick("✕ Xóa khỏi Tiếp tục xem", "✕ Remove from Continue Watching", "✕ 이어보기에서 제거", "✕ 視聴中から削除", "✕ 从继续观看移除")
+    val actionMenuMarkWatched get() = pick("✓ Đánh dấu đã xem xong", "✓ Mark as Watched", "✓ 시청 완료 표시", "✓ 視聴済みにする", "✓ 标记为已看完")
+    fun actionMenuToggleLibrary(inLib: Boolean) = if (inLib) {
+        pick("− Xóa khỏi Danh sách", "− Remove from My List", "− 내 목록에서 제거", "− マイリストから削除", "− 从我的片单移除")
+    } else {
+        pick("+ Thêm vào Danh sách", "+ Add to My List", "+ 내 목록에 추가", "+ マイリストに追加", "+ 添加到我的片单")
+    }
+    val trailerButton get() = pick("🎬 Trailer", "🎬 Trailer", "🎬 예고편", "🎬 予告編", "🎬 预告片")
+    val trailerUnavailable get() = pick("Không tìm thấy ứng dụng xem Trailer", "No app available to open Trailer", "예고편을 재생할 앱이 없습니다", "予告編を開くアプリがありません", "未找到可播放预告片的应用")
+    val similarHeading get() = pick("Có thể bạn cũng thích", "More Like This", "비슷한 추천 콘텐츠", "こちらもおすすめ", "猜你喜欢")
+    val otaCheckTitle get() = pick("Kiểm tra cập nhật (OTA)", "Check for Updates (OTA)", "업데이트 확인 (OTA)", "アップデート確認 (OTA)", "检查更新 (OTA)")
+    val otaCheckDesc get() = pick("Kiểm tra bản phát hành Justin TV mới nhất trên GitHub", "Check latest Justin TV release on GitHub", "GitHub에서 최신 Justin TV 버전 확인", "GitHubで最新バージョンを確認", "从 GitHub 检查 Justin TV 最新版本")
+    val otaChecking get() = pick("Đang kiểm tra bản cập nhật…", "Checking for updates…", "업데이트 확인 중…", "アップデート確認中…", "正在检查更新…")
+    fun otaUpToDate(ver: String) = pick("Bạn đang dùng bản mới nhất (v$ver)", "You are on the latest version (v$ver)", "최신 버전 사용 중 (v$ver)", "最新バージョンです (v$ver)", "当前已是最新版本 (v$ver)")
+    val otaError get() = pick("Không thể kiểm tra cập nhật lúc này", "Unable to check updates right now", "지금은 업데이트를 확인할 수 없습니다", "現在アップデートを確認できません", "暂时无法检查更新")
+    fun otaPromptTitle(ver: String) = pick("Có bản cập nhật mới v$ver", "New Update Available: v$ver", "새 업데이트 v$ver", "新しいアップデート v$ver", "发现新版本 v$ver")
+    val otaDownloadInstall get() = pick("Tải & Cài đặt ngay", "Download & Install", "다운로드 및 설치", "ダウンロードしてインストール", "立即下载并安装")
+    val otaLater get() = pick("Để sau", "Later", "나중에", "後で", "稍后")
+    val otaDownloading get() = pick("Đang tải bản cập nhật…", "Downloading update…", "업데이트 다운로드 중…", "アップデートをダウンロード中…", "正在下载更新…")
+    val otaNeedInstallPerm get() = pick("Hãy cấp quyền Cài đặt ứng dụng cho Justin TV rồi bấm lại", "Allow installing apps for Justin TV and try again", "앱 설치 권한을 허용한 후 다시 시도하세요", "インストール権限を許可して再試行してください", "请允许安装未知应用权限后重试")
     val errBadHttp get() = pick("máy chủ nguồn từ chối kết nối", "source server refused connection", "서버 연결 거부됨", "サーバー接続が拒否されました", "片源服务器拒绝连接")
     val errNetwork get() = pick("kết nối mạng bị gián đoạn hoặc nguồn quá chậm", "network interrupted or source too slow", "네트워크 중단 또는 소스 지연", "通信エラーまたはソース低速", "网络中断或片源过慢")
     val errCodec get() = pick("thiết bị không giải mã được định dạng hình/âm thanh này", "unsupported video/audio codec on this device", "기기에서 지원하지 않는 코덱", "この端末で再生できないコーデック", "设备不支持此音视频编码格式")

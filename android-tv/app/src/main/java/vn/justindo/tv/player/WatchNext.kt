@@ -84,4 +84,22 @@ object WatchNext {
             }
         }
     }
+
+    fun remove(context: Context, metaId: String) {
+        val app = context.applicationContext
+        val key = metaId.trim()
+        if (key.isEmpty()) return
+        worker.execute {
+            runCatching {
+                val prefs = app.getSharedPreferences("watch-next", Context.MODE_PRIVATE)
+                val savedId = prefs.getLong(key, -1L)
+                if (savedId > 0L) {
+                    app.contentResolver.delete(ContentUris.withAppendedId(WATCH_NEXT_URI, savedId), null, null)
+                    prefs.edit().remove(key).apply()
+                }
+            }.onFailure { err ->
+                Log.d(TAG, "watch next remove skipped: ${err.message}")
+            }
+        }
+    }
 }
