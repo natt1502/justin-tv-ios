@@ -1,0 +1,1197 @@
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::auth_cloud::AuthCloud;
+use crate::i18n::{
+    episode_fallback_title, format_season_ep, genre_label, norm_app_lang, translate_row_title_lang,
+};
+use crate::models::{
+    AddonEntry, CatalogRow, EpisodeInfo, HomeData, LibraryItem, MetaCard, MetaDetail, ResumeState,
+};
+use crate::text_vi::{
+    clean_display_title, has_vietnamese_diacritics, scale_artwork, strip_html, to_nfc,
+};
+use crate::translator::{needs_translation, translate_lines_batch};
+
+const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+
+pub fn parse_runtime_minutes(raw: &str) -> Option<i32> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if let Some(h_idx) = low.find('h') {
+        let hours: i32 = low[..h_idx]
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0);
+        let mins: i32 = low[h_idx + 1..]
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0);
+        let total = hours * 60 + mins;
+        return (total > 0).then_some(total);
+    }
+    let digits: String = low
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<i32>().ok().filter(|&m| m > 0)
+}
+
+fn parse_rating(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_genres(v: Option<&Value>, app_lang: &str) -> Vec<String> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|g| g.as_str())
+        .map(|s| genre_label(s, app_lang))
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .collect()
+}
+
+fn parse_meta_card(
+    v: &Value,
+    is_low_gpu: bool,
+    is_backdrop_card: bool,
+    app_lang: &str,
+) -> Option<MetaCard> {
+    let is_vi = norm_app_lang(app_lang) == "vi";
+    let id = v.get("id").and_then(|x| x.as_str())?.trim().to_string();
+    let media_type = v
+        .get("type")
+        .and_then(|x| x.as_str())
+        .unwrap_or("movie")
+        .to_string();
+    let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if id.is_empty() || raw_name.is_empty() {
+        return None;
+    }
+    let name = clean_display_title(raw_name, is_vi);
+    let poster = v
+        .get("poster")
+        .and_then(|x| x.as_str())
+        .map(|u| scale_artwork(u, is_low_gpu, false))
+        .filter(|u| !u.is_empty());
+    let background = v
+        .get("background")
+        .and_then(|x| x.as_str())
+        .map(|u| scale_artwork(u, is_low_gpu, true))
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            if is_backdrop_card {
+                poster.clone()
+            } else {
+                None
+            }
+        });
+    let logo = v
+        .get("logo")
+        .and_then(|x| x.as_str())
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    let description = v
+        .get("description")
+        .and_then(|x| x.as_str())
+        .map(strip_html)
+        .filter(|s| !s.is_empty());
+
+    Some(MetaCard {
+        id,
+        media_type,
+        name,
+        poster,
+        background,
+        logo,
+        description,
+        imdb_rating: parse_rating(v.get("imdbRating")),
+        release_info: v
+            .get("releaseInfo")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string()),
+        runtime: v
+            .get("runtime")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string()),
+        genres: parse_genres(v.get("genres").or_else(|| v.get("genre")), app_lang),
+        rank: None,
+        video_id: None,
+        episode_label: None,
+        progress_ratio: None,
+        time_offset_ms: None,
+        duration_ms: None,
+    })
+}
+
+async fn fetch_catalog_json(
+    client: &reqwest::Client,
+    base_url: &str,
+    media_type: &str,
+    cat_id: &str,
+    extra_seg: Option<&str>,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Vec<MetaCard> {
+    let base = base_url
+        .trim_end_matches("/manifest.json")
+        .trim_end_matches('/');
+    let url = match extra_seg {
+        Some(ex) if !ex.is_empty() => format!("{base}/catalog/{media_type}/{cat_id}/{ex}.json"),
+        _ => format!("{base}/catalog/{media_type}/{cat_id}.json"),
+    };
+    let Ok(resp) = client
+        .get(&url)
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(json) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(metas) = json.get("metas").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    metas
+        .iter()
+        .filter_map(|m| parse_meta_card(m, is_low_gpu, false, app_lang))
+        .take(25)
+        .collect()
+}
+
+pub fn build_continue_watching(
+    library: &[LibraryItem],
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Vec<MetaCard> {
+    let is_vi = norm_app_lang(app_lang) == "vi";
+    let mut active: Vec<&LibraryItem> = library
+        .iter()
+        .filter(|it| !it.removed && (it.state.time_offset > 0 || it.state.video_id.is_some()))
+        .collect();
+    active.sort_by(|a, b| b.state.last_watched.cmp(&a.state.last_watched));
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for it in active {
+        if !seen.insert(it.id.clone()) {
+            continue;
+        }
+        let dur = it.state.duration.max(0);
+        let off = it.state.time_offset.max(0);
+        let finished = dur > 0 && off * 10 >= dur * 9;
+        if finished && it.media_type != "series" {
+            continue;
+        }
+        let mut ratio = if dur > 0 {
+            (off as f64 / dur as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut resolved_vid = it.state.video_id.clone();
+        let mut resolved_off = off;
+        let ep_label = it.state.video_id.as_deref().and_then(|vid| {
+            let parts: Vec<&str> = vid.split(':').collect();
+            if parts.len() >= 3 {
+                if finished {
+                    if let Ok(ep_num) = parts[2].parse::<i32>() {
+                        let next_ep = ep_num + 1;
+                        let ep_str = next_ep.to_string();
+                        resolved_vid = Some(format!("{}:{}:{}", parts[0], parts[1], next_ep));
+                        ratio = 0.0;
+                        resolved_off = 0;
+                        return Some(format_season_ep(parts[1], &ep_str, true, app_lang));
+                    }
+                }
+                Some(format_season_ep(parts[1], parts[2], false, app_lang))
+            } else {
+                None
+            }
+        });
+        let poster = it
+            .poster
+            .as_deref()
+            .map(|u| scale_artwork(u, is_low_gpu, false));
+        let bg = if it.id.starts_with("tt") {
+            Some(if is_low_gpu {
+                format!(
+                    "https://images.metahub.space/background/medium/{}/img",
+                    it.id
+                )
+            } else {
+                format!(
+                    "https://images.metahub.space/background/large/{}/img",
+                    it.id
+                )
+            })
+        } else {
+            poster.clone()
+        };
+        out.push(MetaCard {
+            id: it.id.clone(),
+            media_type: if it.media_type.is_empty() {
+                "movie".to_string()
+            } else {
+                it.media_type.clone()
+            },
+            name: clean_display_title(&it.name, is_vi),
+            poster,
+            background: bg,
+            logo: None,
+            description: None,
+            imdb_rating: None,
+            release_info: it.year.clone(),
+            runtime: None,
+            genres: Vec::new(),
+            rank: None,
+            video_id: resolved_vid,
+            episode_label: ep_label,
+            progress_ratio: Some(ratio),
+            time_offset_ms: Some(resolved_off),
+            duration_ms: Some(dur),
+        });
+        if out.len() >= 15 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn build_my_list(library: &[LibraryItem], is_low_gpu: bool, app_lang: &str) -> Vec<MetaCard> {
+    let is_vi = norm_app_lang(app_lang) == "vi";
+    let mut saved: Vec<&LibraryItem> = library
+        .iter()
+        .filter(|it| !it.removed && !it.temp && !it.name.trim().is_empty())
+        .collect();
+    saved.sort_by(|a, b| b.state.last_watched.cmp(&a.state.last_watched));
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for it in saved {
+        if !seen.insert(it.id.clone()) {
+            continue;
+        }
+        out.push(MetaCard {
+            id: it.id.clone(),
+            media_type: if it.media_type.is_empty() {
+                "movie".to_string()
+            } else {
+                it.media_type.clone()
+            },
+            name: clean_display_title(&it.name, is_vi),
+            poster: it
+                .poster
+                .as_deref()
+                .map(|u| scale_artwork(u, is_low_gpu, false)),
+            background: None,
+            logo: None,
+            description: None,
+            imdb_rating: None,
+            release_info: it.year.clone(),
+            runtime: None,
+            genres: Vec::new(),
+            rank: None,
+            video_id: it.state.video_id.clone(),
+            episode_label: None,
+            progress_ratio: None,
+            time_offset_ms: None,
+            duration_ms: None,
+        });
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
+}
+
+pub async fn load_home(
+    client: &reqwest::Client,
+    auth: &AuthCloud,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> HomeData {
+    let _ = auth.pull_library().await;
+    let addons = auth.addons();
+    let library = auth.library_snapshot();
+    let continue_watching = build_continue_watching(&library, is_low_gpu, app_lang);
+    let my_list = build_my_list(&library, is_low_gpu, app_lang);
+
+    let mut targets: Vec<(AddonEntry, String, String, String)> = Vec::new();
+    for addon in &addons {
+        for cat in &addon.manifest.catalogs {
+            let needs_required = cat.extra.iter().any(|e| e.is_required == Some(true));
+            if needs_required {
+                continue;
+            }
+            targets.push((
+                addon.clone(),
+                cat.media_type.clone(),
+                cat.id.clone(),
+                cat.name.clone().unwrap_or_else(|| cat.id.clone()),
+            ));
+            if targets.len() >= 16 {
+                break;
+            }
+        }
+        if targets.len() >= 16 {
+            break;
+        }
+    }
+
+    if targets.is_empty() {
+        let fallback_entry = AddonEntry {
+            transport_url: format!("{CINEMETA_BASE}/manifest.json"),
+            manifest: Default::default(),
+        };
+        targets.push((
+            fallback_entry.clone(),
+            "movie".to_string(),
+            "top".to_string(),
+            "Popular".to_string(),
+        ));
+        targets.push((
+            fallback_entry,
+            "series".to_string(),
+            "top".to_string(),
+            "Popular".to_string(),
+        ));
+    }
+
+    let mut handles = Vec::new();
+    for (addon, mtype, cat_id, cat_name) in targets {
+        let c = client.clone();
+        let lang_owned = app_lang.to_string();
+        handles.push(tokio::spawn(async move {
+            let items = fetch_catalog_json(
+                &c,
+                &addon.transport_url,
+                &mtype,
+                &cat_id,
+                None,
+                is_low_gpu,
+                &lang_owned,
+            )
+            .await;
+            (addon, mtype, cat_id, cat_name, items)
+        }));
+    }
+
+    let mut top10_movies: Vec<MetaCard> = Vec::new();
+    let mut top10_series: Vec<MetaCard> = Vec::new();
+    let mut spotlight: Vec<MetaCard> = Vec::new();
+    let mut seen_spot: HashSet<String> = HashSet::new();
+    let mut rows: Vec<CatalogRow> = Vec::new();
+
+    for h in handles {
+        let Ok((addon, mtype, cat_id, cat_name, items)) = h.await else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        let hay = format!("{} {} {}", addon.manifest.id, addon.manifest.name, cat_id)
+            .to_ascii_lowercase();
+        let is_top10_vn = hay.contains("topstreaming")
+            || hay.contains("netflix-movies-vietnam")
+            || hay.contains("netflix-series-vietnam");
+
+        if is_top10_vn && mtype == "movie" && top10_movies.is_empty() {
+            top10_movies = items
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(idx, c)| {
+                    let mut card = c.clone();
+                    card.rank = Some((idx + 1) as u32);
+                    card
+                })
+                .collect();
+        } else if is_top10_vn && mtype == "series" && top10_series.is_empty() {
+            top10_series = items
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(idx, c)| {
+                    let mut card = c.clone();
+                    card.rank = Some((idx + 1) as u32);
+                    card
+                })
+                .collect();
+        } else {
+            rows.push(CatalogRow {
+                id: format!("{}:{}:{}", addon.manifest.id, mtype, cat_id),
+                title: translate_row_title_lang(&addon.manifest.name, &cat_name, &mtype, app_lang),
+                kind: "poster".to_string(),
+                items: items.clone(),
+            });
+        }
+
+        // Spotlight loại trừ KKPhim upload lẻ tẻ
+        let is_kk = hay.contains("kkphim") || hay.contains("phimapi");
+        let max_spot = if is_low_gpu { 5 } else { 10 };
+        if !is_kk && spotlight.len() < max_spot {
+            for item in items.iter().take(4) {
+                if spotlight.len() >= max_spot {
+                    break;
+                }
+                let has_art = item.background.is_some() || item.poster.is_some();
+                if has_art && seen_spot.insert(item.id.clone()) {
+                    let mut spot = item.clone();
+                    if spot.background.is_none() && spot.id.starts_with("tt") {
+                        spot.background = Some(if is_low_gpu {
+                            format!(
+                                "https://images.metahub.space/background/medium/{}/img",
+                                spot.id
+                            )
+                        } else {
+                            format!(
+                                "https://images.metahub.space/background/large/{}/img",
+                                spot.id
+                            )
+                        });
+                    }
+                    spotlight.push(spot);
+                }
+            }
+        }
+    }
+
+    if top10_movies.is_empty() {
+        if let Some(first_movie) = rows.iter().find(|r| r.id.contains(":movie:")) {
+            top10_movies = first_movie
+                .items
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, c)| {
+                    let mut card = c.clone();
+                    card.rank = Some((i + 1) as u32);
+                    card
+                })
+                .collect();
+        }
+    }
+    if top10_series.is_empty() {
+        if let Some(first_series) = rows.iter().find(|r| r.id.contains(":series:")) {
+            top10_series = first_series
+                .items
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, c)| {
+                    let mut card = c.clone();
+                    card.rank = Some((i + 1) as u32);
+                    card
+                })
+                .collect();
+        }
+    }
+
+    let norm_ui = norm_app_lang(app_lang);
+    let is_vi = norm_ui == "vi";
+    if !spotlight.is_empty() {
+        let tmdb_base = addons
+            .iter()
+            .find(|a| {
+                format!("{} {}", a.manifest.id, a.transport_url)
+                    .to_ascii_lowercase()
+                    .contains("tmdb")
+            })
+            .map(|a| {
+                a.transport_url
+                    .trim_end_matches("/manifest.json")
+                    .trim_end_matches('/')
+                    .to_string()
+            });
+        let mut enrich_handles = Vec::new();
+        for (idx, card) in spotlight.iter().enumerate() {
+            let needs_en =
+                !is_vi && has_vietnamese_diacritics(&card.name) && card.id.starts_with("tt");
+            let needs_vi =
+                is_vi && (!has_vietnamese_diacritics(&card.name) || card.description.is_none());
+            let base_opt = if needs_en {
+                Some(CINEMETA_BASE.to_string())
+            } else if needs_vi {
+                tmdb_base.clone()
+            } else {
+                None
+            };
+            let Some(base) = base_opt else {
+                continue;
+            };
+            let c = client.clone();
+            let mtype = card.media_type.clone();
+            let id = card.id.clone();
+            enrich_handles.push(tokio::spawn(async move {
+                let url = format!("{base}/meta/{mtype}/{id}.json");
+                let Ok(resp) = c
+                    .get(&url)
+                    .timeout(Duration::from_millis(2200))
+                    .send()
+                    .await
+                else {
+                    return None;
+                };
+                let Ok(json) = resp.json::<Value>().await else {
+                    return None;
+                };
+                json.get("meta").cloned().map(|m| (idx, m))
+            }));
+        }
+        for h in enrich_handles {
+            if let Ok(Some((idx, meta))) = h.await {
+                if let Some(card) = spotlight.get_mut(idx) {
+                    if let Some(n) = meta
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        card.name = clean_display_title(n, is_vi);
+                    }
+                    if let Some(desc) = meta
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .map(strip_html)
+                        .filter(|s| !s.is_empty())
+                    {
+                        card.description = Some(desc);
+                    }
+                    let gs =
+                        parse_genres(meta.get("genres").or_else(|| meta.get("genre")), app_lang);
+                    if !gs.is_empty() {
+                        card.genres = gs;
+                    }
+                }
+            }
+        }
+
+        let mut flat_lines: Vec<String> = Vec::with_capacity(spotlight.len() * 2);
+        let mut slots: Vec<(usize, bool)> = Vec::new();
+        for (idx, card) in spotlight.iter().enumerate() {
+            if needs_translation(&card.name, app_lang) {
+                slots.push((idx, true));
+                flat_lines.push(card.name.clone());
+            }
+            if let Some(desc) = card.description.as_deref() {
+                if needs_translation(desc, app_lang) {
+                    slots.push((idx, false));
+                    flat_lines.push(desc.to_string());
+                }
+            }
+        }
+        if !flat_lines.is_empty() {
+            let translated = translate_lines_batch(client, &flat_lines, app_lang).await;
+            for ((idx, is_name), new_val) in slots.into_iter().zip(translated) {
+                if new_val.trim().is_empty() {
+                    continue;
+                }
+                if let Some(card) = spotlight.get_mut(idx) {
+                    if is_name {
+                        card.name = new_val;
+                    } else {
+                        card.description = Some(new_val);
+                    }
+                }
+            }
+        }
+    }
+
+    if !is_vi {
+        let translate_cards = |cards: &mut Vec<MetaCard>| {
+            cards
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<String>>()
+        };
+        let t10m_names = translate_cards(&mut top10_movies);
+        let t10s_names = translate_cards(&mut top10_series);
+        let (tr_m, tr_s) = tokio::join!(
+            translate_lines_batch(client, &t10m_names, app_lang),
+            translate_lines_batch(client, &t10s_names, app_lang)
+        );
+        for (card, new_n) in top10_movies.iter_mut().zip(tr_m) {
+            if !new_n.is_empty() {
+                card.name = new_n;
+            }
+        }
+        for (card, new_n) in top10_series.iter_mut().zip(tr_s) {
+            if !new_n.is_empty() {
+                card.name = new_n;
+            }
+        }
+    }
+
+    HomeData {
+        spotlight,
+        continue_watching,
+        my_list,
+        top10_movies,
+        top10_series,
+        rows,
+    }
+}
+
+pub async fn load_detail(
+    client: &reqwest::Client,
+    auth: &AuthCloud,
+    media_type: &str,
+    id: &str,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Result<MetaDetail, String> {
+    let is_vi = norm_app_lang(app_lang) == "vi";
+    let addons = auth.addons();
+    let mut candidate_bases: Vec<String> = Vec::new();
+    if !is_vi && id.starts_with("tt") {
+        candidate_bases.push(CINEMETA_BASE.to_string());
+    }
+    for a in &addons {
+        let s = format!("{} {}", a.manifest.id, a.transport_url).to_ascii_lowercase();
+        let matches = (id.starts_with("tmdb:") && s.contains("tmdb"))
+            || (id.starts_with("tt") && (s.contains("tmdb") || s.contains("cinemeta")))
+            || (!id.starts_with("tt") && !id.starts_with("tmdb:"));
+        if matches {
+            let b = a
+                .transport_url
+                .trim_end_matches("/manifest.json")
+                .trim_end_matches('/')
+                .to_string();
+            if !candidate_bases.contains(&b) {
+                candidate_bases.push(b);
+            }
+        }
+    }
+    if id.starts_with("tt") && !candidate_bases.iter().any(|b| b.contains("cinemeta")) {
+        candidate_bases.push(CINEMETA_BASE.to_string());
+    }
+
+    let mut chosen_meta: Option<Value> = None;
+    for base in candidate_bases {
+        let url = format!("{base}/meta/{media_type}/{id}.json");
+        let Ok(resp) = client
+            .get(&url)
+            .timeout(Duration::from_secs(7))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(m) = json.get("meta").filter(|v| v.is_object()) {
+            chosen_meta = Some(m.clone());
+            break;
+        }
+    }
+
+    let meta = chosen_meta.ok_or_else(|| "Không tải được thông tin phim.".to_string())?;
+    let lib = auth.library_item(id);
+
+    let mut name = clean_display_title(
+        meta.get("name").and_then(|v| v.as_str()).unwrap_or(id),
+        is_vi,
+    );
+    let poster = meta
+        .get("poster")
+        .and_then(|v| v.as_str())
+        .map(|u| scale_artwork(u, is_low_gpu, false));
+    let background = meta
+        .get("background")
+        .and_then(|v| v.as_str())
+        .map(|u| scale_artwork(u, is_low_gpu, true))
+        .or_else(|| poster.clone());
+    let logo = meta
+        .get("logo")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut description = strip_html(
+        meta.get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    if needs_translation(&name, app_lang) || needs_translation(&description, app_lang) {
+        let tr =
+            translate_lines_batch(client, &[name.clone(), description.clone()], app_lang).await;
+        if let Some(n) = tr.first().filter(|s| !s.trim().is_empty()) {
+            name = n.clone();
+        }
+        if let Some(d) = tr.get(1).filter(|s| !s.trim().is_empty()) {
+            description = d.clone();
+        }
+    }
+    let runtime = meta
+        .get("runtime")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string());
+    let runtime_minutes = runtime.as_deref().and_then(parse_runtime_minutes);
+
+    let mut episodes = Vec::new();
+    if let Some(videos) = meta.get("videos").and_then(|v| v.as_array()) {
+        for v in videos {
+            let vid = v
+                .get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let season = v.get("season").and_then(|x| x.as_i64()).unwrap_or(1) as i32;
+            let episode = v.get("episode").and_then(|x| x.as_i64()).unwrap_or(1) as i32;
+            if vid.is_empty() || season <= 0 {
+                continue;
+            }
+            let raw_title = v
+                .get("title")
+                .or_else(|| v.get("name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let title = if raw_title.trim().is_empty() {
+                episode_fallback_title(episode, app_lang)
+            } else {
+                to_nfc(raw_title.trim())
+            };
+            let is_cur = lib
+                .as_ref()
+                .and_then(|l| l.state.video_id.as_deref())
+                .is_some_and(|lv| lv == vid);
+            let progress_ratio = if is_cur {
+                let l = lib.as_ref().expect("checked");
+                if l.state.duration > 0 {
+                    (l.state.time_offset as f64 / l.state.duration as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            episodes.push(EpisodeInfo {
+                id: vid,
+                season,
+                episode,
+                title,
+                thumbnail: v
+                    .get("thumbnail")
+                    .and_then(|x| x.as_str())
+                    .map(|u| scale_artwork(u, is_low_gpu, false)),
+                overview: v
+                    .get("overview")
+                    .and_then(|x| x.as_str())
+                    .map(strip_html)
+                    .filter(|s| !s.is_empty()),
+                released: v
+                    .get("released")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.chars().take(10).collect()),
+                progress_ratio,
+                watched: progress_ratio >= 0.9,
+            });
+        }
+    }
+
+    if !episodes.is_empty() && norm_app_lang(app_lang) != "en" {
+        let titles: Vec<String> = episodes.iter().take(20).map(|e| e.title.clone()).collect();
+        let translated = translate_lines_batch(client, &titles, app_lang).await;
+        for (ep, tr_t) in episodes.iter_mut().take(20).zip(translated) {
+            if !tr_t.trim().is_empty() {
+                ep.title = tr_t;
+            }
+        }
+    }
+
+    let resume = lib.and_then(|l| {
+        if l.state.time_offset > 0 {
+            Some(ResumeState {
+                video_id: l.state.video_id.unwrap_or_else(|| id.to_string()),
+                time_offset: l.state.time_offset,
+                duration: l.state.duration,
+            })
+        } else {
+            None
+        }
+    });
+
+    let in_library = auth.is_in_library(id);
+
+    Ok(MetaDetail {
+        id: id.to_string(),
+        media_type: media_type.to_string(),
+        name,
+        poster,
+        background,
+        logo,
+        description,
+        imdb_rating: parse_rating(meta.get("imdbRating")),
+        release_info: meta
+            .get("releaseInfo")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string()),
+        runtime,
+        runtime_minutes,
+        genres: parse_genres(meta.get("genres").or_else(|| meta.get("genre")), app_lang),
+        cast: meta
+            .get("cast")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|s| to_nfc(s.trim()))
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        tmdb_id: meta
+            .get("moviedb_id")
+            .and_then(|v| {
+                v.as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(String::from))
+            })
+            .or_else(|| id.strip_prefix("tmdb:").map(String::from)),
+        imdb_id: meta
+            .get("imdb_id")
+            .or_else(|| meta.get("imdbId"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.starts_with("tt"))
+            .or_else(|| {
+                meta.get("behaviorHints")
+                    .and_then(|b| b.get("defaultVideoId"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.split(':').next())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.starts_with("tt"))
+            })
+            .or_else(|| {
+                if id.starts_with("tt") {
+                    Some(id.to_string())
+                } else {
+                    episodes
+                        .first()
+                        .and_then(|ep| ep.id.split(':').next())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| s.starts_with("tt"))
+                }
+            }),
+        episodes,
+        resume,
+        in_library,
+    })
+}
+
+pub async fn search_catalogs(
+    client: &reqwest::Client,
+    auth: &AuthCloud,
+    query: &str,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> HashMap<String, Vec<MetaCard>> {
+    let encoded: String = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect();
+    let addons = auth.addons();
+    let mut handles = Vec::new();
+    for addon in addons.into_iter().take(6) {
+        for cat in addon.manifest.catalogs {
+            let can_search = cat.extra.iter().any(|e| e.name == "search");
+            if !can_search {
+                continue;
+            }
+            let c = client.clone();
+            let turl = addon.transport_url.clone();
+            let mtype = cat.media_type.clone();
+            let cid = cat.id.clone();
+            let q = format!("search={encoded}");
+            let lang_owned = app_lang.to_string();
+            handles.push(tokio::spawn(async move {
+                let items =
+                    fetch_catalog_json(&c, &turl, &mtype, &cid, Some(&q), is_low_gpu, &lang_owned)
+                        .await;
+                (mtype, items)
+            }));
+        }
+    }
+    if handles.is_empty() {
+        for mtype in ["movie", "series"] {
+            let c = client.clone();
+            let q = format!("search={encoded}");
+            let mt = mtype.to_string();
+            let lang_owned = app_lang.to_string();
+            handles.push(tokio::spawn(async move {
+                let items = fetch_catalog_json(
+                    &c,
+                    CINEMETA_BASE,
+                    &mt,
+                    "top",
+                    Some(&q),
+                    is_low_gpu,
+                    &lang_owned,
+                )
+                .await;
+                (mt, items)
+            }));
+        }
+    }
+
+    let mut movies = Vec::new();
+    let mut series = Vec::new();
+    let mut seen = HashSet::new();
+    for h in handles {
+        let Ok((mtype, items)) = h.await else {
+            continue;
+        };
+        for item in items {
+            if !seen.insert(format!("{}:{}", item.media_type, item.id)) {
+                continue;
+            }
+            if mtype == "series" {
+                series.push(item);
+            } else {
+                movies.push(item);
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    out.insert("movies".to_string(), movies);
+    out.insert("series".to_string(), series);
+    out
+}
+
+pub async fn discover_catalog(
+    client: &reqwest::Client,
+    auth: &AuthCloud,
+    catalog_idx: usize,
+    genre: Option<&str>,
+    skip: usize,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Value {
+    let mut cats = Vec::new();
+    for addon in auth.addons() {
+        for cat in addon.manifest.catalogs {
+            if cat.extra.iter().any(|e| e.is_required == Some(true)) {
+                continue;
+            }
+            let genres = cat
+                .extra
+                .iter()
+                .find(|e| e.name == "genre")
+                .and_then(|e| e.options.clone())
+                .unwrap_or_default();
+            cats.push((
+                addon.transport_url.clone(),
+                cat.media_type.clone(),
+                cat.id.clone(),
+                translate_row_title_lang(
+                    &addon.manifest.name,
+                    cat.name.as_deref().unwrap_or(&cat.id),
+                    &cat.media_type,
+                    app_lang,
+                ),
+                genres,
+            ));
+        }
+    }
+    let cat_meta: Vec<Value> = cats
+        .iter()
+        .enumerate()
+        .map(|(i, (_, mt, _, title, genres))| {
+            let labels: Vec<String> = genres.iter().map(|g| genre_label(g, app_lang)).collect();
+            serde_json::json!({
+                "index": i,
+                "title": title,
+                "type": mt,
+                "genres": genres,
+                "genreLabels": labels,
+            })
+        })
+        .collect();
+
+    let mut items = if let Some((turl, mtype, cid, _, _)) = cats.get(catalog_idx) {
+        let mut extra_parts = Vec::new();
+        if let Some(g) = genre.filter(|s| {
+            let t = s.trim();
+            !t.is_empty() && !matches!(t, "Tất cả" | "All" | "전체" | "すべて" | "全部")
+        }) {
+            let enc: String = url::form_urlencoded::byte_serialize(g.as_bytes()).collect();
+            extra_parts.push(format!("genre={enc}"));
+        }
+        if skip > 0 {
+            extra_parts.push(format!("skip={skip}"));
+        }
+        let extra = if extra_parts.is_empty() {
+            None
+        } else {
+            Some(extra_parts.join("&"))
+        };
+        fetch_catalog_json(
+            client,
+            turl,
+            mtype,
+            cid,
+            extra.as_deref(),
+            is_low_gpu,
+            app_lang,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
+
+    if !items.is_empty() && norm_app_lang(app_lang) != "vi" {
+        let names: Vec<String> = items.iter().map(|c| c.name.clone()).collect();
+        let tr = translate_lines_batch(client, &names, app_lang).await;
+        for (card, new_n) in items.iter_mut().zip(tr) {
+            if !new_n.is_empty() {
+                card.name = new_n;
+            }
+        }
+    }
+
+    serde_json::json!({
+        "catalogs": cat_meta,
+        "items": items,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::LibraryState;
+
+    #[test]
+    fn test_build_continue_watching_deduplicates_and_sorts_latest() {
+        let items = vec![
+            LibraryItem {
+                id: "tt111".to_string(),
+                name: "Phim Cũ".to_string(),
+                media_type: "movie".to_string(),
+                poster: None,
+                year: Some("2024".to_string()),
+                removed: false,
+                temp: false,
+                state: LibraryState {
+                    last_watched: "2026-12-15T10:00:00.000Z".to_string(),
+                    time_offset: 120_000,
+                    duration: 3_600_000,
+                    video_id: Some("tt111".to_string()),
+                    ..Default::default()
+                },
+            },
+            LibraryItem {
+                id: "tt222".to_string(),
+                name: "Phim Mới - New Film".to_string(),
+                media_type: "series".to_string(),
+                poster: None,
+                year: Some("2026".to_string()),
+                removed: false,
+                temp: false,
+                state: LibraryState {
+                    last_watched: "2026-12-16T22:00:00.000Z".to_string(),
+                    time_offset: 900_000,
+                    duration: 1_800_000,
+                    video_id: Some("tt222:1:4".to_string()),
+                    ..Default::default()
+                },
+            },
+            LibraryItem {
+                id: "tt222".to_string(),
+                name: "Phim Mới".to_string(),
+                media_type: "series".to_string(),
+                poster: None,
+                year: None,
+                removed: false,
+                temp: false,
+                state: LibraryState {
+                    last_watched: "2026-12-16T20:00:00.000Z".to_string(),
+                    time_offset: 300_000,
+                    duration: 1_800_000,
+                    video_id: Some("tt222:1:3".to_string()),
+                    ..Default::default()
+                },
+            },
+        ];
+
+        let cw = build_continue_watching(&items, true, "vi");
+        assert_eq!(cw.len(), 2);
+        assert_eq!(cw[0].id, "tt222");
+        assert_eq!(cw[0].name, "Phim Mới");
+        assert_eq!(cw[0].episode_label.as_deref(), Some("Phần 1 · Tập 4"));
+        assert!((cw[0].progress_ratio.unwrap_or(0.0) - 0.5).abs() < 0.01);
+        assert_eq!(cw[1].id, "tt111");
+
+        let cw_en = build_continue_watching(&items, true, "en");
+        assert_eq!(cw_en[0].episode_label.as_deref(), Some("Season 1 · Ep 4"));
+    }
+
+    #[test]
+    fn test_build_continue_watching_advances_series_at_90_percent_and_hides_finished_movie() {
+        let items = vec![
+            LibraryItem {
+                id: "tt_movie_done".to_string(),
+                name: "Phim Lẻ Đã Xong".to_string(),
+                media_type: "movie".to_string(),
+                poster: None,
+                year: None,
+                removed: false,
+                temp: false,
+                state: LibraryState {
+                    last_watched: "2026-12-16T22:00:00.000Z".to_string(),
+                    time_offset: 5_500_000,
+                    duration: 6_000_000,
+                    video_id: Some("tt_movie_done".to_string()),
+                    ..Default::default()
+                },
+            },
+            LibraryItem {
+                id: "tt_series_done".to_string(),
+                name: "Phim Bộ Tập 3 Xong".to_string(),
+                media_type: "series".to_string(),
+                poster: None,
+                year: None,
+                removed: false,
+                temp: false,
+                state: LibraryState {
+                    last_watched: "2026-12-16T23:00:00.000Z".to_string(),
+                    time_offset: 1_850_000,
+                    duration: 2_000_000,
+                    video_id: Some("tt_series_done:1:3".to_string()),
+                    ..Default::default()
+                },
+            },
+        ];
+
+        let cw = build_continue_watching(&items, false, "vi");
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].id, "tt_series_done");
+        assert_eq!(cw[0].video_id.as_deref(), Some("tt_series_done:1:4"));
+        assert_eq!(
+            cw[0].episode_label.as_deref(),
+            Some("Tiếp theo: Phần 1 · Tập 4")
+        );
+        assert_eq!(cw[0].time_offset_ms, Some(0));
+    }
+
+    #[test]
+    fn test_parse_runtime_minutes_handles_hours_and_minutes() {
+        assert_eq!(parse_runtime_minutes("2h6min"), Some(126));
+        assert_eq!(parse_runtime_minutes("1h 45m"), Some(105));
+        assert_eq!(parse_runtime_minutes("2h"), Some(120));
+        assert_eq!(parse_runtime_minutes("52 min"), Some(52));
+    }
+}

@@ -1,0 +1,408 @@
+package vn.justindo.tv.ui
+
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import vn.justindo.tv.core.AppLang
+import vn.justindo.tv.core.GpuProfile
+import vn.justindo.tv.core.I18n
+import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.SubtitleStylePrefs
+
+object SettingsDialog {
+
+    private val SUB_SIZES = listOf(85, 100, 125, 150)
+    private val SUB_COLORS = listOf("#FFFFFF", "#FFD54F", "#FFEE58", "#80DEEA")
+    private val SUB_MODES = listOf("outline", "box", "shadow")
+    private val SUB_OFFSETS = listOf(5, 9, 14)
+
+    fun show(
+        context: Context,
+        scope: CoroutineScope,
+        email: String?,
+        onAddonsRefreshed: () -> Unit,
+        onLanguageChanged: () -> Unit,
+        onLoggedOut: () -> Unit
+    ) {
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val outer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(26), context.dp(22), context.dp(26), context.dp(22))
+            background = UiStyles.pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 14)
+        }
+        val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+        val title = TextView(context).apply {
+            text = I18n.settingsTitle
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        val metaInfo = TextView(context).apply {
+            text = "${I18n.settingsVersionLine("3.3.0")}\n${I18n.settingsAccount(email)}\n${I18n.settingsHardware(GpuProfile.lowGpu)}"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(UiColors.TEXT_SECONDARY)
+            setLineSpacing(0f, 1.28f)
+        }
+
+        root.addView(title)
+        root.addView(metaInfo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(6)
+            bottomMargin = context.dp(14)
+        })
+
+        // Nhóm Ngôn ngữ giao diện
+        val langHeading = TextView(context).apply {
+            text = I18n.settingsLangSection
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.ACCENT_RED)
+            letterSpacing = 0.06f
+        }
+        lateinit var langBtn: TextView
+        langBtn = UiStyles.createActionButton(context, I18n.settingsLangRow(I18n.current.nativeName), primary = false) {
+            showLanguagePicker(context) { chosen ->
+                if (chosen != I18n.current) {
+                    I18n.set(context, chosen)
+                    JustinCore.setLanguageSync(chosen.code)
+                    dialog.dismiss()
+                    onLanguageChanged()
+                }
+            }
+        }
+
+        // Nhóm tùy chỉnh Phụ đề
+        var subPrefs = SubtitleStylePrefs.load(context)
+        val subHeading = TextView(context).apply {
+            text = I18n.settingsSubSection
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.ACCENT_RED)
+            letterSpacing = 0.06f
+        }
+
+        val previewBox = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+            background = UiStyles.pillDrawable(context, Color.parseColor("#08080A"), UiColors.BORDER_SUBTLE, 1, 8)
+        }
+        val previewText = TextView(context).apply {
+            text = I18n.subPreviewSample
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        previewBox.addView(previewText)
+
+        fun updatePreview() {
+            val scale = subPrefs.sizePercent / 100f
+            previewText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * scale)
+            val color = runCatching { Color.parseColor(subPrefs.textColorHex) }.getOrDefault(Color.WHITE)
+            previewText.setTextColor(color)
+            when (subPrefs.styleMode) {
+                "box" -> {
+                    previewText.setBackgroundColor(Color.argb(184, 0, 0, 0))
+                    previewText.setPadding(context.dp(8), context.dp(3), context.dp(8), context.dp(3))
+                    previewText.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                }
+                "shadow" -> {
+                    previewText.setBackgroundColor(Color.TRANSPARENT)
+                    previewText.setPadding(0, 0, 0, 0)
+                    previewText.setShadowLayer(5f, 2f, 2f, Color.BLACK)
+                }
+                else -> {
+                    previewText.setBackgroundColor(Color.TRANSPARENT)
+                    previewText.setPadding(0, 0, 0, 0)
+                    previewText.setShadowLayer(3f, 0f, 0f, Color.BLACK)
+                }
+            }
+        }
+        updatePreview()
+
+        lateinit var defaultSubBtn: TextView
+        defaultSubBtn = UiStyles.createActionButton(context, I18n.subDefaultRow(I18n.effectiveSubDisplay(context)), primary = false) {
+            showDefaultSubPicker(context) { chosenCode ->
+                I18n.setPreferredSubSetting(context, chosenCode)
+                defaultSubBtn.text = I18n.subDefaultRow(I18n.effectiveSubDisplay(context))
+            }
+        }
+
+        lateinit var sizeBtn: TextView
+        lateinit var colorBtn: TextView
+        lateinit var modeBtn: TextView
+        lateinit var offsetBtn: TextView
+
+        sizeBtn = UiStyles.createActionButton(context, I18n.subSizeRow(subPrefs.sizePercent), primary = false) {
+            val idx = SUB_SIZES.indexOf(subPrefs.sizePercent).let { if (it < 0) 1 else (it + 1) % SUB_SIZES.size }
+            subPrefs = subPrefs.copy(sizePercent = SUB_SIZES[idx])
+            SubtitleStylePrefs.save(context, subPrefs)
+            sizeBtn.text = I18n.subSizeRow(subPrefs.sizePercent)
+            updatePreview()
+        }
+        colorBtn = UiStyles.createActionButton(context, I18n.subColorRow(subPrefs.textColorHex), primary = false) {
+            val idx = SUB_COLORS.indexOfFirst { it.equals(subPrefs.textColorHex, ignoreCase = true) }.let { if (it < 0) 0 else (it + 1) % SUB_COLORS.size }
+            subPrefs = subPrefs.copy(textColorHex = SUB_COLORS[idx])
+            SubtitleStylePrefs.save(context, subPrefs)
+            colorBtn.text = I18n.subColorRow(subPrefs.textColorHex)
+            updatePreview()
+        }
+        modeBtn = UiStyles.createActionButton(context, I18n.subModeRow(subPrefs.styleMode), primary = false) {
+            val idx = SUB_MODES.indexOf(subPrefs.styleMode).let { if (it < 0) 0 else (it + 1) % SUB_MODES.size }
+            subPrefs = subPrefs.copy(styleMode = SUB_MODES[idx])
+            SubtitleStylePrefs.save(context, subPrefs)
+            modeBtn.text = I18n.subModeRow(subPrefs.styleMode)
+            updatePreview()
+        }
+        offsetBtn = UiStyles.createActionButton(context, I18n.subOffsetRow(subPrefs.offsetPercent), primary = false) {
+            val idx = SUB_OFFSETS.indexOf(subPrefs.offsetPercent).let { if (it < 0) 0 else (it + 1) % SUB_OFFSETS.size }
+            subPrefs = subPrefs.copy(offsetPercent = SUB_OFFSETS[idx])
+            SubtitleStylePrefs.save(context, subPrefs)
+            offsetBtn.text = I18n.subOffsetRow(subPrefs.offsetPercent)
+        }
+
+        // Nhóm Hệ thống & Add-on
+        val sysHeading = TextView(context).apply {
+            text = I18n.settingsSysSection
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.ACCENT_RED)
+            letterSpacing = 0.06f
+        }
+
+        val justinPrefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+        var adBlockOn = justinPrefs.getBoolean("hlsAdBlock", true)
+        lateinit var adBlockBtn: TextView
+        adBlockBtn = UiStyles.createActionButton(context, I18n.adBlockRow(adBlockOn), primary = false) {
+            adBlockOn = !adBlockOn
+            justinPrefs.edit().putBoolean("hlsAdBlock", adBlockOn).apply()
+            adBlockBtn.text = I18n.adBlockRow(adBlockOn)
+        }
+
+        val pluginPrefs = context.getSharedPreferences("plugin-settings", Context.MODE_PRIVATE)
+        val dxbiJson = runCatching { JSONObject(pluginPrefs.getString("dxbi", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        var splashOn = dxbiJson.optBoolean("splash", true)
+        lateinit var splashBtn: TextView
+        splashBtn = UiStyles.createActionButton(context, I18n.introRow(splashOn), primary = false) {
+            splashOn = !splashOn
+            dxbiJson.put("splash", splashOn)
+            pluginPrefs.edit().putString("dxbi", dxbiJson.toString()).apply()
+            splashBtn.text = I18n.introRow(splashOn)
+        }
+
+        val manageAddonsBtn = UiStyles.createActionButton(context, I18n.manageAddonsBtn, primary = false) {
+            dialog.dismiss()
+            AddonsDialog.show(context, scope, onAddonsRefreshed)
+        }
+
+        lateinit var refreshBtn: TextView
+        refreshBtn = UiStyles.createActionButton(context, I18n.syncAddonsBtn, primary = false) {
+            refreshBtn.isEnabled = false
+            refreshBtn.text = I18n.syncingAddons
+            scope.launch {
+                val res = runCatching { JustinCore.refreshAddons() }
+                refreshBtn.isEnabled = true
+                refreshBtn.text = I18n.syncAddonsBtn
+                res.onSuccess { count ->
+                    Toast.makeText(context, I18n.syncedAddonsToast(count), Toast.LENGTH_SHORT).show()
+                    onAddonsRefreshed()
+                    dialog.dismiss()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: I18n.addonSyncError, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        val logoutBtn = UiStyles.createActionButton(context, I18n.logoutBtn, primary = false) {
+            scope.launch {
+                runCatching { JustinCore.logout() }
+                dialog.dismiss()
+                onLoggedOut()
+            }
+        }
+
+        val closeBtn = UiStyles.createActionButton(context, I18n.close, primary = true) {
+            dialog.dismiss()
+        }
+
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(8)
+        }
+        val headLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(4)
+            bottomMargin = context.dp(6)
+        }
+
+        root.addView(langHeading, headLp)
+        root.addView(langBtn, lp)
+
+        root.addView(subHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(8)
+            bottomMargin = context.dp(6)
+        })
+        root.addView(previewBox, lp)
+        root.addView(defaultSubBtn, lp)
+        root.addView(sizeBtn, lp)
+        root.addView(colorBtn, lp)
+        root.addView(modeBtn, lp)
+        root.addView(offsetBtn, lp)
+
+        root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(10)
+            bottomMargin = context.dp(6)
+        })
+        root.addView(manageAddonsBtn, lp)
+        root.addView(adBlockBtn, lp)
+        root.addView(splashBtn, lp)
+        root.addView(refreshBtn, lp)
+        root.addView(logoutBtn, lp)
+        root.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(6)
+        })
+
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            addView(root)
+        }
+        langBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                scroll.smoothScrollTo(0, 0)
+                return@setOnKeyListener true
+            }
+            false
+        }
+        closeBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                return@setOnKeyListener true
+            }
+            false
+        }
+        outer.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        dialog.setContentView(outer)
+        val maxH = (context.resources.displayMetrics.heightPixels * 0.86f).toInt()
+        dialog.window?.setLayout(context.dp(560), maxH)
+        dialog.window?.setGravity(Gravity.CENTER)
+        dialog.show()
+        langBtn.post { langBtn.requestFocus() }
+    }
+
+    private fun showLanguagePicker(context: Context, onPicked: (AppLang) -> Unit) {
+        val options = AppLang.entries.map { it.code to it.nativeName }
+        showOptionPicker(context, I18n.langPickerTitle, options, I18n.current.code) { code ->
+            onPicked(AppLang.fromCode(code))
+        }
+    }
+
+    private fun showDefaultSubPicker(context: Context, onPicked: (String) -> Unit) {
+        val current = I18n.getPreferredSubSetting(context)
+        val options = buildList {
+            add("auto" to I18n.subAutoAppLang(I18n.current.nativeName))
+            for (lang in AppLang.entries) add(lang.code to lang.nativeName)
+            add("off" to I18n.subDefaultOff)
+        }
+        showOptionPicker(context, I18n.subPickerTitle, options, current, onPicked)
+    }
+
+    private fun showOptionPicker(
+        context: Context,
+        titleText: String,
+        options: List<Pair<String, String>>,
+        selectedKey: String,
+        onPicked: (String) -> Unit
+    ) {
+        val picker = Dialog(context)
+        picker.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        picker.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(24), context.dp(20), context.dp(24), context.dp(20))
+            background = UiStyles.pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 14)
+        }
+
+        val title = TextView(context).apply {
+            text = titleText
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        box.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(12)
+        })
+
+        var activeView: View? = null
+        val rowViews = mutableListOf<TextView>()
+        for ((idx, pair) in options.withIndex()) {
+            val (key, label) = pair
+            val isSel = key == selectedKey
+            val display = if (isSel) {
+                SpannableString("✓  $label").apply {
+                    setSpan(ForegroundColorSpan(UiColors.ACCENT_RED), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            } else {
+                label
+            }
+            val btn = UiStyles.createActionButton(context, "", primary = false) {
+                picker.dismiss()
+                onPicked(key)
+            }.apply {
+                text = display
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }
+            btn.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (idx == 0 && keyCode == KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener true
+                    if (idx == options.size - 1 && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener true
+                }
+                false
+            }
+            if (isSel) activeView = btn
+            rowViews += btn
+            box.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(8)
+            })
+        }
+
+        val closeBtn = UiStyles.createActionButton(context, I18n.close, primary = true) { picker.dismiss() }
+        closeBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) true else false
+        }
+        rowViews.lastOrNull()?.setOnKeyListener(null)
+        box.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(4)
+        })
+
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            addView(box)
+        }
+        picker.setContentView(scroll)
+        val maxH = (context.resources.displayMetrics.heightPixels * 0.80f).toInt()
+        picker.window?.setLayout(context.dp(440), ViewGroup.LayoutParams.WRAP_CONTENT.coerceAtMost(maxH).let {
+            if (options.size > 6) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+        })
+        picker.window?.setGravity(Gravity.CENTER)
+        picker.show()
+        (activeView ?: rowViews.firstOrNull())?.post { (activeView ?: rowViews.firstOrNull())?.requestFocus() }
+    }
+}

@@ -1,0 +1,278 @@
+package vn.justindo.tv
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import vn.justindo.tv.core.HomeData
+import vn.justindo.tv.core.MetaDetail
+import vn.justindo.tv.core.StreamsResult
+import vn.justindo.tv.core.SubtitleItem
+
+class JustinJsonContractTest {
+
+    @Test
+    fun testHomeDataParsesSpotlightContinueTop10AndRows() {
+        val json = JSONObject(
+            """
+            {
+              "spotlight": [
+                {
+                  "id": "tt123",
+                  "type": "movie",
+                  "name": "Địa Đạo",
+                  "imdbRating": "8.4",
+                  "genres": ["Chiến tranh", "Chính kịch"]
+                }
+              ],
+              "continueWatching": [
+                {
+                  "id": "tt456",
+                  "type": "series",
+                  "name": "Khi Cuộc Đời Cho Bạn Quả Quýt",
+                  "videoId": "tt456:1:4",
+                  "episodeLabel": "Phần 1 · Tập 4",
+                  "progressRatio": 0.45,
+                  "timeOffsetMs": 900000,
+                  "durationMs": 2000000
+                }
+              ],
+              "top10Movies": [
+                { "id": "tt123", "type": "movie", "name": "Địa Đạo", "rank": 1 }
+              ],
+              "top10Series": [],
+              "rows": [
+                {
+                  "id": "kkphim:movie:phim-le",
+                  "title": "KKPhim · Phim lẻ mới",
+                  "kind": "poster",
+                  "items": [
+                    { "id": "kk1", "type": "movie", "name": "Phim Test" }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val data = HomeData.fromJson(json)
+        assertEquals(1, data.spotlight.size)
+        assertEquals("Địa Đạo", data.spotlight[0].name)
+        assertEquals(1, data.continueWatching.size)
+        assertEquals("tt456:1:4", data.continueWatching[0].videoId)
+        assertEquals(1, data.top10Movies[0].rank)
+        assertEquals(1, data.rows.size)
+    }
+
+    @Test
+    fun testMetaDetailParsesEpisodesAndResume() {
+        val json = JSONObject(
+            """
+            {
+              "id": "tt456",
+              "type": "series",
+              "name": "Test Series",
+              "description": "Mô tả",
+              "runtimeMinutes": 55,
+              "episodes": [
+                { "id": "tt456:1:1", "season": 1, "episode": 1, "title": "Tập 1", "watched": true, "progressRatio": 0.95 },
+                { "id": "tt456:1:2", "season": 1, "episode": 2, "title": "Tập 2", "watched": false, "progressRatio": 0.3 }
+              ],
+              "resume": { "videoId": "tt456:1:2", "timeOffset": 600000, "duration": 2000000 }
+            }
+            """.trimIndent()
+        )
+        val d = MetaDetail.fromJson(json)
+        assertEquals(2, d.episodes.size)
+        assertNotNull(d.resume)
+        assertEquals("tt456:1:2", d.resume?.videoId)
+        assertTrue(d.episodes[0].watched)
+    }
+
+    @Test
+    fun testStreamsResultAndSubtitlesContract() {
+        val sJson = JSONObject(
+            """
+            {
+              "quickPick": {
+                "id": "kk:0",
+                "provider": "KKPhim",
+                "title": "Vietsub · Test",
+                "subtitle": "KKPhim CDN · Máy chủ phát ngay",
+                "quality": "1080p",
+                "resolutionPx": 1080,
+                "url": "https://cdn.example/index.m3u8",
+                "isDirectCdn": true,
+                "isTorrent": false,
+                "seeds": 0
+              },
+              "streams": [
+                {
+                  "id": "tor:0",
+                  "provider": "Torrentio",
+                  "title": "1080p x264",
+                  "subtitle": "Torrentio · 45 người chia sẻ",
+                  "quality": "1080p",
+                  "resolutionPx": 1080,
+                  "infoHash": "0123456789abcdef0123456789abcdef01234567",
+                  "fileIdx": 0,
+                  "trackers": ["https://tracker.tamersunion.org:443/announce"],
+                  "isDirectCdn": false,
+                  "isTorrent": true,
+                  "seeds": 45
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val sr = StreamsResult.fromJson(sJson)
+        assertNotNull(sr.quickPick)
+        assertEquals("KKPhim", sr.quickPick?.provider)
+        assertEquals(1, sr.streams.size)
+        assertTrue(sr.streams[0].isTorrent)
+
+        val subsArr = JSONArray(
+            """
+            [
+              { "url": "https://sub.example/vi.srt", "lang": "vie", "label": "Tiếng Việt · SubDL", "source": "subdl", "start": true }
+            ]
+            """.trimIndent()
+        )
+        val subs = SubtitleItem.listFrom(subsArr)
+        assertEquals(1, subs.size)
+        assertTrue(subs[0].start)
+        assertEquals("vie", subs[0].lang)
+    }
+
+    @Test
+    fun testNullJsonFieldsNeverBecomeLiteralNullString() {
+        val cardJson = JSONObject(
+            """
+            {
+              "id": "tt999",
+              "type": "movie",
+              "name": "Phim Test",
+              "poster": null,
+              "background": "null",
+              "episodeLabel": null,
+              "releaseInfo": "2026-"
+            }
+            """.trimIndent()
+        )
+        val card = vn.justindo.tv.core.MetaCard.fromJson(cardJson)
+        assertEquals(null, card.poster)
+        assertEquals(null, card.background)
+        assertEquals(null, card.episodeLabel)
+        assertEquals("2026", card.releaseInfo)
+
+        val torJson = JSONObject(
+            """
+            {
+              "id": "tor:0",
+              "provider": "Torrentio",
+              "title": "1080p",
+              "subtitle": "Torrentio · 30 người chia sẻ",
+              "quality": "1080p",
+              "resolutionPx": 1080,
+              "url": null,
+              "infoHash": "0123456789abcdef0123456789abcdef01234567",
+              "badge": null,
+              "isTorrent": true,
+              "seeds": 30
+            }
+            """.trimIndent()
+        )
+        val st = vn.justindo.tv.core.StreamItem.fromJson(torJson)
+        assertEquals(null, st.url)
+        assertEquals(null, st.badge)
+        assertTrue(st.isTorrent && st.url.isNullOrBlank())
+    }
+
+    @Test
+    fun testSubtitleStylePrefsAndAddonSummaryContract() {
+        val style = vn.justindo.tv.core.SubtitleStylePrefs(
+            sizePercent = 125,
+            textColorHex = "#FFD54F",
+            styleMode = "box",
+            offsetPercent = 9,
+            bold = true
+        ).toPlayerJson()
+        assertEquals(125, style.getInt("size"))
+        assertEquals("#FFD54F", style.getString("text"))
+        assertEquals("#B8000000", style.getString("background"))
+        assertEquals(9, style.getInt("offset"))
+
+        val addons = vn.justindo.tv.core.AddonSummary.listFrom(
+            JSONArray("""[{"id":"org.stremio.kkphim","name":"KKPhim","version":"1.2.0","transportUrl":"https://kk.example/manifest.json","description":"Phim Việt","types":["movie","series"]}]""")
+        )
+        assertEquals(1, addons.size)
+        assertEquals("KKPhim", addons[0].name)
+        assertEquals(2, addons[0].types.size)
+    }
+
+    @Test
+    fun testAllFiveAppLanguagesAreCompleteAndDistinct() {
+        val homeTitles = mutableSetOf<String>()
+        val quickPlays = mutableSetOf<String>()
+        for (lang in vn.justindo.tv.core.AppLang.entries) {
+            vn.justindo.tv.core.I18n.current = lang
+            assertTrue(vn.justindo.tv.core.I18n.tabHome.isNotBlank())
+            assertTrue(vn.justindo.tv.core.I18n.quickPlay.isNotBlank())
+            assertTrue(vn.justindo.tv.core.I18n.settingsTitle.isNotBlank())
+            assertTrue(vn.justindo.tv.core.I18n.panelSubtitles.isNotBlank())
+            homeTitles.add(vn.justindo.tv.core.I18n.tabHome)
+            quickPlays.add(vn.justindo.tv.core.I18n.quickPlay)
+        }
+            assertEquals(5, homeTitles.size)
+        assertEquals(5, quickPlays.size)
+        vn.justindo.tv.core.I18n.current = vn.justindo.tv.core.AppLang.VI
+    }
+
+    @Test
+    fun testOpenSubtitlesHashAndStremioStreamSubtitleFields() {
+        val head = ByteArray(65536) { 0x01 }
+        val tail = ByteArray(65536) { 0x02 }
+        val hash = vn.justindo.tv.player.TorrentEngine.computeOpenSubtitlesHash(head, tail, 1_000_000L)
+        assertEquals(16, hash.length)
+        assertTrue(hash.all { it in '0'..'9' || it in 'a'..'f' })
+
+        val stJson = JSONObject(
+            """
+            {
+              "id": "tor:1",
+              "provider": "Torrentio",
+              "title": "The.Gorge.2025.2160p.WEB-DL-FLUX",
+              "subtitle": "Torrentio · 120 người chia sẻ",
+              "quality": "4K",
+              "resolutionPx": 2160,
+              "infoHash": "0123456789abcdef0123456789abcdef01234567",
+              "videoSize": 23461234567,
+              "sizeLabel": "21.85 GB",
+              "detailLine": "👤 120 · 💾 21.85 GB · ⚙️ 1337x · 🇻🇳 / 🇬🇧",
+              "hdrTags": "4k DV | HDR10+",
+              "hasEmbeddedSubHint": true,
+              "suppressAutoSub": false,
+              "isTorrent": true,
+              "seeds": 120
+            }
+            """.trimIndent()
+        )
+        val st = vn.justindo.tv.core.StreamItem.fromJson(stJson)
+        assertEquals(23461234567L, st.videoSize)
+        assertEquals("21.85 GB", st.sizeLabel)
+        assertEquals("4k DV | HDR10+", st.hdrTags)
+        assertTrue(st.hasEmbeddedSubHint)
+        assertEquals(false, st.suppressAutoSub)
+
+        val subs = SubtitleItem.listFrom(
+            JSONArray(
+                """[{"url":"https://s/a.srt","lang":"vie","label":"Tiếng Việt · ★ Khớp 100% · OpenSubtitles","source":"addon","start":true,"score":10250,"isHashMatch":true,"releaseHint":"FLUX"}]"""
+            )
+        )
+        assertEquals(1, subs.size)
+        assertTrue(subs[0].isHashMatch)
+        assertEquals(10250, subs[0].score)
+        assertEquals("FLUX", subs[0].releaseHint)
+    }
+}

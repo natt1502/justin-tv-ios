@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_canvas">#0B0B0D</color>
+    <color name="bg_surface">#16161B</color>
+    <color name="bg_elevated">#22222A</color>
+    <color name="accent_red">#E50914</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#B3B3BE</color>
+    <color name="imdb_gold">#F5C518</color>
+    <color name="background">#0B0B0D</color>
+    <color name="accent">#E50914</color>
+</resources>

@@ -1,0 +1,269 @@
+package vn.justindo.tv.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+object JustinCore {
+    init {
+        System.loadLibrary("justin_core")
+    }
+
+    @Volatile
+    private var initialized = false
+
+    external fun nativeInit(dataDir: String, isLowGpu: Boolean): String
+
+    external fun nativeCall(requestJson: String): String
+
+    fun ensureInit(dataDir: String, isLowGpu: Boolean) {
+        if (initialized) return
+        synchronized(this) {
+            if (!initialized) {
+                nativeInit(dataDir, isLowGpu)
+                initialized = true
+            }
+        }
+    }
+
+    suspend fun call(cmd: String, payload: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
+        val req = JSONObject().put("cmd", cmd).put("payload", payload)
+        val raw = nativeCall(req.toString())
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return@withContext JSONObject().put("ok", false)
+                .put("error", JSONObject().put("code", "PARSE").put("message", "Lỗi đọc JSON từ lõi Rust"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optJSONObject("error")
+            throw CoreException(
+                err?.optString("code", "ERR") ?: "ERR",
+                err?.optString("message", "Lỗi không xác định") ?: "Lỗi không xác định"
+            )
+        }
+        obj.optJSONObject("data") ?: JSONObject()
+    }
+
+    fun setLanguageSync(langCode: String) {
+        runCatching {
+            val req = JSONObject()
+                .put("cmd", "set_language")
+                .put("payload", JSONObject().put("lang", langCode))
+            nativeCall(req.toString())
+        }
+    }
+
+    suspend fun setLanguage(langCode: String) {
+        call("set_language", JSONObject().put("lang", langCode))
+    }
+
+    suspend fun authStatus(): AuthStatus {
+        val d = call("auth_status")
+        return AuthStatus(
+            loggedIn = d.optBoolean("loggedIn", false),
+            email = d.optNullableString("email"),
+            avatar = d.optNullableString("avatar")
+        )
+    }
+
+    suspend fun login(email: String, password: String): AuthStatus {
+        val d = call("auth_login", JSONObject().put("email", email).put("password", password))
+        return AuthStatus(
+            loggedIn = d.optBoolean("loggedIn", false),
+            email = d.optNullableString("email"),
+            avatar = d.optNullableString("avatar")
+        )
+    }
+
+    suspend fun logout() {
+        call("auth_logout")
+    }
+
+    suspend fun refreshAddons(): Int = call("addons_refresh").optInt("count", 0)
+
+    suspend fun listAddons(): List<AddonSummary> =
+        AddonSummary.listFrom(call("addons_list").optJSONArray("addons"))
+
+    suspend fun installAddon(manifestUrl: String): List<AddonSummary> =
+        AddonSummary.listFrom(
+            call("addons_install", JSONObject().put("manifestUrl", manifestUrl)).optJSONArray("addons")
+        )
+
+    suspend fun removeAddon(transportUrl: String): List<AddonSummary> =
+        AddonSummary.listFrom(
+            call("addons_remove", JSONObject().put("transportUrl", transportUrl)).optJSONArray("addons")
+        )
+
+    suspend fun toggleLibrary(
+        itemId: String,
+        type: String,
+        name: String,
+        poster: String,
+        year: String
+    ): Boolean = call(
+        "library_toggle",
+        JSONObject()
+            .put("itemId", itemId)
+            .put("type", type)
+            .put("name", name)
+            .put("poster", poster)
+            .put("year", year)
+    ).optBoolean("inLibrary", false)
+
+    suspend fun loadHome(): HomeData = HomeData.fromJson(call("home_load"))
+
+    suspend fun loadDetail(type: String, id: String): MetaDetail =
+        MetaDetail.fromJson(call("detail_load", JSONObject().put("type", type).put("id", id)))
+
+    suspend fun loadStreams(
+        type: String,
+        id: String,
+        videoId: String,
+        title: String,
+        tmdbId: String? = null,
+        imdbId: String? = null,
+        preferredGroup: String? = null
+    ): StreamsResult {
+        val p = JSONObject()
+            .put("type", type)
+            .put("id", id)
+            .put("videoId", videoId)
+            .put("title", title)
+        if (!tmdbId.isNullOrBlank()) p.put("tmdbId", tmdbId)
+        if (!imdbId.isNullOrBlank()) p.put("imdbId", imdbId)
+        if (!preferredGroup.isNullOrBlank()) p.put("preferredGroup", preferredGroup)
+        return StreamsResult.fromJson(call("streams_load", p))
+    }
+
+    fun cleanHlsSync(playlist: String, url: String): HlsCleanResult {
+        val req = JSONObject()
+            .put("cmd", "hls_clean")
+            .put("payload", JSONObject().put("playlist", playlist).put("url", url))
+        val raw = nativeCall(req.toString())
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        val data = obj?.optJSONObject("data")
+        return if (obj?.optBoolean("ok", false) == true && data != null) {
+            HlsCleanResult(
+                playlist = data.optString("playlist", playlist),
+                removedSegments = data.optInt("removedSegments", 0),
+                removedSeconds = data.optDouble("removedSeconds", 0.0)
+            )
+        } else {
+            HlsCleanResult(playlist, 0, 0.0)
+        }
+    }
+
+    suspend fun loadSubtitles(
+        type: String,
+        videoId: String,
+        imdbId: String? = null,
+        streamSubs: JSONArray = JSONArray(),
+        filename: String? = null,
+        videoSize: Long? = null,
+        videoHash: String? = null,
+        preferredSubLang: String? = null,
+        suppressAutoSub: Boolean = false
+    ): List<SubtitleItem> {
+        val payload = JSONObject()
+            .put("type", type)
+            .put("videoId", videoId)
+            .put("streamSubs", streamSubs)
+            .put("suppressAutoSub", suppressAutoSub)
+        if (!imdbId.isNullOrBlank()) payload.put("imdbId", imdbId)
+        if (!filename.isNullOrBlank()) payload.put("filename", filename)
+        if (videoSize != null && videoSize > 0) payload.put("videoSize", videoSize)
+        if (!videoHash.isNullOrBlank()) payload.put("videoHash", videoHash)
+        if (!preferredSubLang.isNullOrBlank()) payload.put("preferredSubLang", preferredSubLang)
+        val d = call("subtitles_load", payload)
+        return SubtitleItem.listFrom(d.optJSONArray("subtitles"))
+    }
+
+    suspend fun translateSubtitle(url: String, targetLang: String, outPath: String): String {
+        val payload = JSONObject()
+            .put("url", url)
+            .put("targetLang", targetLang)
+            .put("outPath", outPath)
+        val d = call("sub_translate", payload)
+        return d.optSafeString("path", outPath)
+    }
+
+    suspend fun search(query: String): SearchResult {
+        val d = call("search_query", JSONObject().put("query", query))
+        return SearchResult(
+            movies = MetaCard.listFrom(d.optJSONArray("movies")),
+            series = MetaCard.listFrom(d.optJSONArray("series"))
+        )
+    }
+
+    suspend fun loadDiscover(catalogIdx: Int, genre: String?, skip: Int): DiscoverResult {
+        val p = JSONObject()
+            .put("catalogIdx", catalogIdx)
+            .put("skip", skip)
+        if (!genre.isNullOrBlank()) p.put("genre", genre)
+        val d = call("discover_load", p)
+        return DiscoverResult(
+            catalogs = DiscoverCatalog.listFrom(d.optJSONArray("catalogs")),
+            items = MetaCard.listFrom(d.optJSONArray("items"))
+        )
+    }
+
+    suspend fun loadLibrary(type: String = ""): List<MetaCard> {
+        val d = call("library_load", JSONObject().put("type", type))
+        val arr = d.optJSONArray("items") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val st = it.optJSONObject("state") ?: JSONObject()
+                val dur = st.optLong("duration", 0L)
+                val off = st.optLong("timeOffset", 0L)
+                val ratio = if (dur > 0) (off.toDouble() / dur).coerceIn(0.0, 1.0) else 0.0
+                add(
+                    MetaCard(
+                        id = it.optSafeString("_id"),
+                        type = it.optSafeString("type", "movie"),
+                        name = it.optSafeString("name"),
+                        poster = it.optNullableString("poster"),
+                        background = null,
+                        description = null,
+                        imdbRating = null,
+                        releaseInfo = it.optNullableString("year"),
+                        runtime = null,
+                        genres = emptyList(),
+                        rank = null,
+                        videoId = st.optNullableString("videoId"),
+                        episodeLabel = null,
+                        progressRatio = if (ratio > 0.0) ratio else null,
+                        timeOffsetMs = off.takeIf { it > 0 },
+                        durationMs = dur.takeIf { it > 0 }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun saveProgress(
+        itemId: String,
+        type: String,
+        name: String,
+        poster: String,
+        videoId: String,
+        timeOffsetMs: Long,
+        durationMs: Long,
+        ended: Boolean
+    ): Boolean {
+        val d = call(
+            "library_save_progress",
+            JSONObject()
+                .put("itemId", itemId)
+                .put("type", type)
+                .put("name", name)
+                .put("poster", poster)
+                .put("videoId", videoId)
+                .put("timeOffset", timeOffsetMs)
+                .put("duration", durationMs)
+                .put("ended", ended)
+        )
+        return d.optBoolean("synced", false)
+    }
+}
+
+class CoreException(val code: String, override val message: String) : Exception(message)

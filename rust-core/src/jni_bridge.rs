@@ -1,0 +1,387 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
+
+use jni::objects::{JClass, JString};
+use jni::sys::{jboolean, jstring, JNI_TRUE};
+use jni::JNIEnv;
+use serde_json::{json, Value};
+
+use crate::auth_cloud::{AuthCloud, ProgressUpdate};
+use crate::catalog_home::{discover_catalog, load_detail, load_home, search_catalogs};
+use crate::hls_adblock::clean_playlist;
+use crate::i18n::norm_app_lang;
+use crate::models::{LibraryItem, RpcRequest, RpcResponse, StreamSubHint};
+use crate::stream_resolver::{resolve_streams, StreamQuery};
+use crate::subtitles::{fetch_subtitles, SubtitleQuery};
+use crate::translator::translate_subtitle_url_to_file;
+
+pub struct CoreRuntime {
+    pub rt: tokio::runtime::Runtime,
+    pub client: reqwest::Client,
+    pub auth: AuthCloud,
+    pub low_gpu: AtomicBool,
+    pub lang: RwLock<String>,
+}
+
+static RUNTIME: OnceLock<CoreRuntime> = OnceLock::new();
+
+pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static CoreRuntime, String> {
+    if let Some(rt) = RUNTIME.get() {
+        rt.low_gpu.store(is_low_gpu, Ordering::Relaxed);
+        return Ok(rt);
+    }
+    let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .map_err(|e| format!("tokio init failed: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(16))
+        .user_agent("Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Stremio/1.6.12 Chrome/120.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| format!("reqwest init failed: {e}"))?;
+
+    let auth = AuthCloud::new(data_dir, client.clone());
+    let core = CoreRuntime {
+        rt: tokio_rt,
+        client,
+        auth,
+        low_gpu: AtomicBool::new(is_low_gpu),
+        lang: RwLock::new("vi".to_string()),
+    };
+    let _ = RUNTIME.set(core);
+    Ok(RUNTIME.get().expect("runtime initialized"))
+}
+
+fn ok_json<T: serde::Serialize>(data: T) -> String {
+    serde_json::to_string(&RpcResponse::success(data))
+        .unwrap_or_else(|e| err_json("SERIALIZE_ERROR", &e.to_string()))
+}
+
+fn err_json(code: &str, message: &str) -> String {
+    serde_json::to_string(&RpcResponse::<Value>::err(code, message)).unwrap_or_else(|_| {
+        r#"{"ok":false,"error":{"code":"FATAL","message":"json error"}}"#.to_string()
+    })
+}
+
+pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
+    let req: RpcRequest = match serde_json::from_str(request_json) {
+        Ok(r) => r,
+        Err(e) => return err_json("BAD_REQUEST", &format!("JSON không hợp lệ: {e}")),
+    };
+    let is_low_gpu = core.low_gpu.load(Ordering::Relaxed);
+    let app_lang = core
+        .lang
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "vi".to_string());
+    let p = &req.payload;
+
+    match req.cmd.as_str() {
+        "set_language" => {
+            let raw = p.get("lang").and_then(|v| v.as_str()).unwrap_or("vi");
+            let norm = norm_app_lang(raw);
+            if let Ok(mut guard) = core.lang.write() {
+                *guard = norm.to_string();
+            }
+            ok_json(json!({ "lang": norm }))
+        }
+        "auth_status" => ok_json(core.auth.status()),
+        "auth_login" => {
+            let email = p.get("email").and_then(|v| v.as_str()).unwrap_or("");
+            let password = p.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            match core.rt.block_on(core.auth.login(email, password)) {
+                Ok(st) => ok_json(st),
+                Err(msg) => err_json("AUTH_FAILED", &msg),
+            }
+        }
+        "auth_logout" => ok_json(core.auth.logout()),
+        "addons_refresh" => match core.rt.block_on(core.auth.refresh_addons()) {
+            Ok(addons) => ok_json(json!({ "count": addons.len() })),
+            Err(msg) => err_json("ADDONS_ERROR", &msg),
+        },
+        "addons_list" => ok_json(json!({ "addons": core.auth.addon_summaries() })),
+        "addons_install" => {
+            let url = p.get("manifestUrl").and_then(|v| v.as_str()).unwrap_or("");
+            match core.rt.block_on(core.auth.install_addon(url)) {
+                Ok(addons) => ok_json(json!({ "addons": addons })),
+                Err(msg) => err_json("ADDON_INSTALL_ERROR", &msg),
+            }
+        }
+        "addons_remove" => {
+            let url = p.get("transportUrl").and_then(|v| v.as_str()).unwrap_or("");
+            match core.rt.block_on(core.auth.remove_addon(url)) {
+                Ok(addons) => ok_json(json!({ "addons": addons })),
+                Err(msg) => err_json("ADDON_REMOVE_ERROR", &msg),
+            }
+        }
+        "library_toggle" => {
+            let item_id = p.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let poster = p.get("poster").and_then(|v| v.as_str()).unwrap_or("");
+            let year = p.get("year").and_then(|v| v.as_str()).unwrap_or("");
+            if item_id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu itemId");
+            }
+            match core.rt.block_on(
+                core.auth
+                    .toggle_library(item_id, media_type, name, poster, year),
+            ) {
+                Ok(in_lib) => ok_json(json!({ "inLibrary": in_lib })),
+                Err(msg) => err_json("LIBRARY_ERROR", &msg),
+            }
+        }
+        "home_load" => {
+            let home = core
+                .rt
+                .block_on(load_home(&core.client, &core.auth, is_low_gpu, &app_lang));
+            ok_json(home)
+        }
+        "detail_load" => {
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu id phim");
+            }
+            match core.rt.block_on(load_detail(
+                &core.client,
+                &core.auth,
+                media_type,
+                id,
+                is_low_gpu,
+                &app_lang,
+            )) {
+                Ok(detail) => ok_json(detail),
+                Err(msg) => err_json("DETAIL_ERROR", &msg),
+            }
+        }
+        "streams_load" => {
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let video_id = p.get("videoId").and_then(|v| v.as_str()).unwrap_or(id);
+            let title_hint = p.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let tmdb_id = p.get("tmdbId").and_then(|v| v.as_str());
+            let imdb_id = p.get("imdbId").and_then(|v| v.as_str());
+            let pref = p.get("preferredGroup").and_then(|v| v.as_str());
+            let addons = core.auth.addons();
+            let q = StreamQuery {
+                media_type,
+                meta_id: id,
+                video_id,
+                title_hint,
+                tmdb_id,
+                imdb_id,
+                preferred_group: pref,
+                is_low_gpu,
+                app_lang: &app_lang,
+            };
+            let res = core.rt.block_on(resolve_streams(&core.client, &addons, &q));
+            ok_json(res)
+        }
+        "hls_clean" => {
+            let raw = p.get("playlist").and_then(|v| v.as_str()).unwrap_or("");
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            ok_json(clean_playlist(raw, url))
+        }
+        "subtitles_load" => {
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let video_id = p.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
+            let imdb_id = p.get("imdbId").and_then(|v| v.as_str());
+            let filename = p.get("filename").and_then(|v| v.as_str());
+            let video_size = p.get("videoSize").and_then(|v| v.as_u64());
+            let video_hash = p.get("videoHash").and_then(|v| v.as_str());
+            let preferred_sub_lang = p
+                .get("preferredSubLang")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&app_lang);
+            let suppress_auto_start = p
+                .get("suppressAutoSub")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let stream_subs: Vec<StreamSubHint> = p
+                .get("streamSubs")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let addons = core.auth.addons();
+            let q = SubtitleQuery {
+                media_type,
+                video_id,
+                imdb_id,
+                filename,
+                video_size,
+                video_hash,
+                stream_subs: &stream_subs,
+                preferred_sub_lang,
+                app_lang: &app_lang,
+                suppress_auto_start,
+            };
+            let subs = core.rt.block_on(fetch_subtitles(&core.client, &addons, &q));
+            ok_json(json!({ "subtitles": subs }))
+        }
+        "sub_translate" => {
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let target_lang = p
+                .get("targetLang")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&app_lang);
+            let out_path = p.get("outPath").and_then(|v| v.as_str()).unwrap_or("");
+            if url.trim().is_empty() || out_path.trim().is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu url hoặc outPath");
+            }
+            match core.rt.block_on(translate_subtitle_url_to_file(
+                &core.client,
+                url,
+                target_lang,
+                std::path::Path::new(out_path),
+            )) {
+                Ok(path) => ok_json(json!({ "path": path })),
+                Err(msg) => err_json("SUB_TRANSLATE_ERROR", &msg),
+            }
+        }
+        "search_query" => {
+            let query = p.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if query.trim().is_empty() {
+                return ok_json(json!({ "movies": [], "series": [] }));
+            }
+            let res = core.rt.block_on(search_catalogs(
+                &core.client,
+                &core.auth,
+                query,
+                is_low_gpu,
+                &app_lang,
+            ));
+            ok_json(res)
+        }
+        "discover_load" => {
+            let idx = p.get("catalogIdx").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let genre = p.get("genre").and_then(|v| v.as_str());
+            let skip = p.get("skip").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let res = core.rt.block_on(discover_catalog(
+                &core.client,
+                &core.auth,
+                idx,
+                genre,
+                skip,
+                is_low_gpu,
+                &app_lang,
+            ));
+            ok_json(res)
+        }
+        "library_load" => {
+            let _ = core.rt.block_on(core.auth.pull_library());
+            let filter_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let mut items: Vec<LibraryItem> = core
+                .auth
+                .library_snapshot()
+                .into_iter()
+                .filter(|it| {
+                    !it.removed && (filter_type.is_empty() || it.media_type == filter_type)
+                })
+                .collect();
+            items.sort_by(|a, b| b.state.last_watched.cmp(&a.state.last_watched));
+            ok_json(json!({ "items": items }))
+        }
+        "library_save_progress" => {
+            let item_id = p.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let poster = p.get("poster").and_then(|v| v.as_str()).unwrap_or("");
+            let video_id = p.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
+            let time_offset = p.get("timeOffset").and_then(|v| v.as_i64()).unwrap_or(0);
+            let duration = p.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
+            let ended = p.get("ended").and_then(|v| v.as_bool()).unwrap_or(false);
+            if item_id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu itemId");
+            }
+            let upd = ProgressUpdate {
+                item_id,
+                media_type,
+                name,
+                poster,
+                video_id,
+                time_offset,
+                duration,
+                ended,
+            };
+            match core.rt.block_on(core.auth.save_progress(upd)) {
+                Ok(synced) => ok_json(json!({ "synced": synced, "timeOffset": time_offset })),
+                Err(msg) => {
+                    ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg }))
+                }
+            }
+        }
+        other => err_json("UNKNOWN_CMD", &format!("Lệnh không hỗ trợ: {other}")),
+    }
+}
+
+fn to_jstring(env: &mut JNIEnv, s: String) -> jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_vn_justindo_tv_core_JustinCore_nativeInit<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data_dir: JString<'local>,
+    is_low_gpu: jboolean,
+) -> jstring {
+    let dir_str: String = env
+        .get_string(&data_dir)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let low = is_low_gpu == JNI_TRUE;
+        match init_runtime(PathBuf::from(dir_str), low) {
+            Ok(_) => ok_json(json!({ "initialized": true, "lowGpu": low })),
+            Err(e) => err_json("INIT_FAILED", &e),
+        }
+    }))
+    .unwrap_or_else(|_| err_json("PANIC", "nativeInit panicked"));
+    to_jstring(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_vn_justindo_tv_core_JustinCore_nativeCall<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    request_json: JString<'local>,
+) -> jstring {
+    let req_str: String = env
+        .get_string(&request_json)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(core) = RUNTIME.get() else {
+            return err_json("NOT_INITIALIZED", "JustinCore chưa được khởi tạo");
+        };
+        dispatch_json(core, &req_str)
+    }))
+    .unwrap_or_else(|_| err_json("PANIC", "nativeCall panicked"));
+    to_jstring(&mut env, res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dispatch_json_handles_invalid_and_unknown_cmds() {
+        let tmp = std::env::temp_dir().join("justin_core_test_rt");
+        let core = init_runtime(tmp, true).expect("init test runtime");
+        let bad = dispatch_json(core, "{not-json");
+        assert!(bad.contains("BAD_REQUEST"));
+
+        let unk = dispatch_json(core, r#"{"cmd":"nonexistent","payload":{}}"#);
+        assert!(unk.contains("UNKNOWN_CMD"));
+
+        let status = dispatch_json(core, r#"{"cmd":"auth_status","payload":{}}"#);
+        assert!(status.contains(r#""ok":true"#));
+    }
+}

@@ -1,0 +1,999 @@
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde_json::Value;
+
+use crate::i18n::{stream_best_badge, stream_instant_label, stream_seeds_label};
+use crate::models::{AddonEntry, StreamItem, StreamSubHint, StreamsResult};
+use crate::text_vi::{clean_display_title, fold_vi};
+
+static RE_RES: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\b(2160p|4k|1080p|720p|480p)\b").expect("res regex"));
+static RE_SEEDS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)(?:👤|seed(?:s|ers)?\s*:?)\s*(\d+)").expect("seeds regex"));
+static RE_EP_NUM: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:tap-|tập|tap|ep(?:isode)?)\s*0*(\d+)|^0*(\d+)$").expect("ep regex")
+});
+static RE_SIZE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)💾\s*([0-9.,]+\s*(?:TB|GB|MB))").expect("size regex"));
+static RE_TRACKER_SRC: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"⚙️\s*([^\n\r]+)").expect("tracker source regex"));
+
+const PHIMAPI_BASE: &str = "https://phimapi.com";
+const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+
+fn parse_resolution(text: &str) -> (String, i32) {
+    let low = text.to_ascii_lowercase();
+    if low.contains("2160p") || low.contains("4k") {
+        ("4K".to_string(), 2160)
+    } else if low.contains("1080p") {
+        ("1080p".to_string(), 1080)
+    } else if low.contains("720p") {
+        ("720p".to_string(), 720)
+    } else if low.contains("480p") {
+        ("480p".to_string(), 480)
+    } else {
+        ("HD".to_string(), 720)
+    }
+}
+
+fn parse_seeds(text: &str) -> i32 {
+    RE_SEEDS
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i32>().ok())
+        .unwrap_or(0)
+}
+
+pub fn norm_season_title(raw: &str) -> String {
+    let folded = fold_vi(raw);
+    folded
+        .replace("phan ", "season ")
+        .replace("mua ", "season ")
+        .trim()
+        .to_string()
+}
+
+pub fn title_mismatch_penalty(stream_title: &str, provider: &str, expected_title: &str) -> i32 {
+    let prov = provider.to_ascii_lowercase();
+    if prov.contains("kkphim") || prov.contains("torrentio") || expected_title.trim().is_empty() {
+        return 0;
+    }
+    let exp_fold = fold_vi(&clean_display_title(expected_title, true));
+    let exp_tokens: Vec<&str> = exp_fold
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .collect();
+    if exp_tokens.is_empty() {
+        return 0;
+    }
+    let st_fold = fold_vi(stream_title);
+    let hits = exp_tokens.iter().filter(|w| st_fold.contains(**w)).count();
+    if hits == 0 {
+        -4500
+    } else {
+        0
+    }
+}
+
+pub fn score_stream(item: &StreamItem, is_low_gpu: bool) -> i32 {
+    let mut score = 0i32;
+    if item.is_direct_cdn {
+        score += 5000;
+        let low = format!("{} {}", item.title, item.subtitle).to_ascii_lowercase();
+        if low.contains("vietsub") {
+            score += 400;
+        } else if low.contains("thuyết minh") || low.contains("thuyet minh") {
+            score += 250;
+        } else if low.contains("lồng tiếng") || low.contains("long tieng") {
+            score += 200;
+        }
+    } else if item.is_torrent {
+        if item.seeds == 0 {
+            score -= 2000;
+        } else {
+            score += item.seeds.min(400) * 6;
+        }
+        if item.has_embedded_sub_hint {
+            score += 180;
+        }
+    } else if item.url.is_some() {
+        score += 3000;
+    }
+
+    // Trên TV ES 2.0 (Mali-470), giới hạn Quick-Play ưu tiên 1080p để giải mã mượt tuyệt đối
+    if is_low_gpu && item.resolution_px > 1080 {
+        score -= 1800;
+    } else {
+        match item.resolution_px {
+            2160 => score += 320,
+            1080 => score += 260,
+            720 => score += 140,
+            _ => {}
+        }
+    }
+    score
+}
+
+fn stream_resource_info(addon: &AddonEntry, media_type: &str) -> Option<Option<Vec<String>>> {
+    for r in &addon.manifest.resources {
+        match r {
+            Value::String(s) if s == "stream" => {
+                let type_ok = addon.manifest.types.is_empty()
+                    || addon.manifest.types.iter().any(|t| t == media_type);
+                if type_ok {
+                    return Some(addon.manifest.id_prefixes.clone());
+                }
+            }
+            Value::Object(map) if map.get("name").and_then(|v| v.as_str()) == Some("stream") => {
+                let types_ok = match map.get("types").and_then(|v| v.as_array()) {
+                    Some(arr) if !arr.is_empty() => arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .any(|t| t == media_type),
+                    _ => {
+                        addon.manifest.types.is_empty()
+                            || addon.manifest.types.iter().any(|t| t == media_type)
+                    }
+                };
+                if types_ok {
+                    let prefixes = map
+                        .get("idPrefixes")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect::<Vec<String>>()
+                        })
+                        .or_else(|| addon.manifest.id_prefixes.clone());
+                    return Some(prefixes);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_addon_stream(
+    addon_name: &str,
+    v: &Value,
+    idx: usize,
+    is_low_gpu: bool,
+    app_lang: &str,
+) -> Option<StreamItem> {
+    let url = v
+        .get("url")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let info_hash = v
+        .get("infoHash")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if url.is_none() && info_hash.is_none() {
+        return None;
+    }
+    if v.get("externalUrl").and_then(|x| x.as_str()).is_some() && url.is_none() {
+        return None;
+    }
+
+    let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or(addon_name);
+    let raw_desc = v
+        .get("description")
+        .or_else(|| v.get("title"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let combined = format!("{raw_name}\n{raw_desc}");
+    let (quality, resolution_px) = if let Some(cap) = RE_RES.captures(&combined) {
+        parse_resolution(&cap[1])
+    } else {
+        parse_resolution(&combined)
+    };
+    let is_torrent = info_hash.is_some() && url.is_none();
+    let is_direct_cdn = url.is_some()
+        && (addon_name.to_ascii_lowercase().contains("kkphim")
+            || raw_name.to_ascii_lowercase().contains("kkphim")
+            || url
+                .as_deref()
+                .is_some_and(|u| u.contains("phim") || u.ends_with(".m3u8")));
+    let seeds = if is_torrent {
+        parse_seeds(&combined)
+    } else {
+        0
+    };
+
+    let file_idx = v.get("fileIdx").and_then(|x| x.as_i64()).map(|n| n as i32);
+
+    let mut trackers = Vec::new();
+    for key in ["announce", "sources"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            for t in arr {
+                if let Some(s) = t.as_str() {
+                    let cleaned = s.strip_prefix("tracker:").unwrap_or(s).trim();
+                    if cleaned.starts_with("http://")
+                        || cleaned.starts_with("https://")
+                        || cleaned.starts_with("udp://")
+                        || cleaned.starts_with("wss://")
+                    {
+                        trackers.push(cleaned.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let hints = v.get("behaviorHints");
+    let filename = hints
+        .and_then(|h| h.get("filename"))
+        .and_then(|x| x.as_str())
+        .map(String::from);
+    let video_size = hints
+        .and_then(|h| h.get("videoSize"))
+        .and_then(|x| x.as_u64())
+        .filter(|&n| n > 0);
+    let binge_group = hints
+        .and_then(|h| h.get("bingeGroup"))
+        .and_then(|x| x.as_str())
+        .map(String::from);
+
+    let mut headers = HashMap::new();
+    if let Some(req_headers) = hints
+        .and_then(|h| h.get("proxyHeaders"))
+        .and_then(|p| p.get("request"))
+        .and_then(|r| r.as_object())
+    {
+        for (k, val) in req_headers {
+            if let Some(s) = val.as_str() {
+                headers.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+
+    let mut stream_subs = Vec::new();
+    if let Some(subs) = v.get("subtitles").and_then(|x| x.as_array()) {
+        for sub in subs {
+            if let Some(su) = sub.get("url").and_then(|x| x.as_str()) {
+                stream_subs.push(StreamSubHint {
+                    url: su.to_string(),
+                    lang: sub
+                        .get("lang")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("vie")
+                        .to_string(),
+                    id: sub.get("id").and_then(|x| x.as_str()).map(String::from),
+                });
+            }
+        }
+    }
+
+    let title_line = raw_desc
+        .lines()
+        .next()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| raw_name.trim())
+        .to_string();
+
+    let extra_lines: Vec<&str> = raw_desc
+        .lines()
+        .skip(1)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let detail_line = if extra_lines.is_empty() {
+        None
+    } else {
+        Some(extra_lines.join("  ·  "))
+    };
+    let size_label = RE_SIZE
+        .captures(&combined)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string());
+    let hdr_tags = raw_name
+        .lines()
+        .skip(1)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let hdr_tags = if hdr_tags.is_empty() {
+        None
+    } else {
+        Some(hdr_tags)
+    };
+    let low_all = combined.to_ascii_lowercase();
+    let has_embedded_sub_hint = combined.contains("🇻🇳")
+        || (is_direct_cdn && low_all.contains("vietsub"))
+        || low_all.contains("nf.web-dl")
+        || low_all.contains("atvp.web-dl")
+        || low_all.contains("dsnp.web-dl")
+        || low_all.contains("amzn.web-dl")
+        || low_all.contains("multi");
+    let suppress_auto_sub = is_direct_cdn
+        && stream_subs.is_empty()
+        && (low_all.contains("vietsub")
+            || low_all.contains("thuyết minh")
+            || low_all.contains("thuyet minh")
+            || low_all.contains("lồng tiếng")
+            || low_all.contains("long tieng"));
+
+    let subtitle = if is_direct_cdn {
+        stream_instant_label(addon_name, app_lang)
+    } else if is_torrent {
+        let mut parts = vec![stream_seeds_label(addon_name, seeds, app_lang)];
+        if let Some(sz) = size_label.as_deref() {
+            parts.push(sz.to_string());
+        }
+        if let Some(src) = RE_TRACKER_SRC.captures(&combined).and_then(|c| c.get(1)) {
+            let src_clean = src.as_str().trim();
+            if !src_clean.is_empty() {
+                parts.push(src_clean.to_string());
+            }
+        }
+        parts.join(" · ")
+    } else {
+        addon_name.to_string()
+    };
+
+    let mut item = StreamItem {
+        id: format!("{addon_name}:{idx}"),
+        provider: addon_name.to_string(),
+        title: title_line,
+        subtitle,
+        quality,
+        resolution_px,
+        url,
+        info_hash,
+        file_idx,
+        trackers,
+        filename,
+        video_size,
+        size_label,
+        detail_line,
+        hdr_tags,
+        has_embedded_sub_hint,
+        suppress_auto_sub,
+        headers,
+        is_direct_cdn,
+        is_torrent,
+        seeds,
+        binge_group,
+        badge: None,
+        score: 0,
+        stream_subs,
+    };
+    item.score = score_stream(&item, is_low_gpu);
+    Some(item)
+}
+
+fn match_episode_num(ep_obj: &Value, target_ep: i32) -> bool {
+    let slug = ep_obj
+        .get("slug")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if let Some(cap) = RE_EP_NUM.captures(slug) {
+        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+            if m.as_str().parse::<i32>().ok() == Some(target_ep) {
+                return true;
+            }
+        }
+    }
+    let name = ep_obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if let Some(cap) = RE_EP_NUM.captures(name) {
+        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+            if m.as_str().parse::<i32>().ok() == Some(target_ep) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn resolve_phimapi_direct(
+    client: &reqwest::Client,
+    q: &StreamQuery<'_>,
+    stream_vid: &str,
+) -> Vec<StreamItem> {
+    let media_type = q.media_type;
+    let meta_id = q.meta_id;
+    let video_id = stream_vid;
+    let title_hint = q.title_hint;
+    let tmdb_id = q.tmdb_id;
+    let is_low_gpu = q.is_low_gpu;
+    let app_lang = q.app_lang;
+    let mut detail_json: Option<Value> = None;
+
+    // 1) Thử tra theo TMDB ID nếu có
+    if let Some(tid) = tmdb_id.filter(|s| !s.is_empty()) {
+        let kind = if media_type == "series" {
+            "tv"
+        } else {
+            "movie"
+        };
+        let url = format!("{PHIMAPI_BASE}/tmdb/{kind}/{tid}");
+        if let Ok(resp) = client
+            .get(&url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        {
+            if let Ok(j) = resp.json::<Value>().await {
+                if j.get("movie").is_some() && j.get("episodes").is_some() {
+                    detail_json = Some(j);
+                }
+            }
+        }
+    }
+
+    // 2) Thử tìm kiếm theo tên nếu chưa khớp TMDB
+    if detail_json.is_none() && !title_hint.trim().is_empty() {
+        let clean = clean_display_title(title_hint, true);
+        let q: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
+        let search_url = format!("{PHIMAPI_BASE}/v1/api/tim-kiem?keyword={q}&limit=6");
+        if let Ok(resp) = client
+            .get(&search_url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        {
+            if let Ok(j) = resp.json::<Value>().await {
+                if let Some(items) = j
+                    .get("data")
+                    .and_then(|d| d.get("items"))
+                    .and_then(|x| x.as_array())
+                {
+                    let target_fold = norm_season_title(&clean);
+                    let matched = items
+                        .iter()
+                        .find(|it| {
+                            let n = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let on = it.get("origin_name").and_then(|v| v.as_str()).unwrap_or("");
+                            norm_season_title(n) == target_fold
+                                || norm_season_title(on) == target_fold
+                        })
+                        .or_else(|| items.first());
+                    if let Some(slug) = matched.and_then(|m| m.get("slug")).and_then(|v| v.as_str())
+                    {
+                        let durl = format!("{PHIMAPI_BASE}/phim/{slug}");
+                        if let Ok(dresp) = client
+                            .get(&durl)
+                            .timeout(Duration::from_secs(4))
+                            .send()
+                            .await
+                        {
+                            if let Ok(dj) = dresp.json::<Value>().await {
+                                if dj.get("movie").is_some() && dj.get("episodes").is_some() {
+                                    detail_json = Some(dj);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(detail) = detail_json else {
+        return Vec::new();
+    };
+    let Some(servers) = detail.get("episodes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let ep_num: i32 = video_id
+        .rsplit(':')
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(1);
+    let movie_name = clean_display_title(
+        detail
+            .get("movie")
+            .and_then(|m| m.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(title_hint),
+        true,
+    );
+    let slug = detail
+        .get("movie")
+        .and_then(|m| m.get("slug"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(meta_id);
+
+    let mut out = Vec::new();
+    for (s_idx, srv) in servers.iter().enumerate() {
+        let srv_name = srv
+            .get("server_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Vietsub");
+        let low = srv_name.to_ascii_lowercase();
+        let kind = if low.contains("lồng tiếng") {
+            "Lồng Tiếng"
+        } else if low.contains("thuyết minh") {
+            "Thuyết Minh"
+        } else {
+            "Vietsub"
+        };
+        let Some(list) = srv.get("server_data").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let ep_opt = if media_type == "movie" {
+            list.iter().find(|e| {
+                e.get("link_m3u8")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|u| !u.is_empty())
+            })
+        } else {
+            list.iter().find(|e| match_episode_num(e, ep_num))
+        };
+        let Some(ep) = ep_opt else {
+            continue;
+        };
+        let Some(m3u8) = ep
+            .get("link_m3u8")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let title = if media_type == "series" {
+            format!("{kind} · {movie_name} · Tập {ep_num}")
+        } else {
+            format!("{kind} · {movie_name}")
+        };
+        let kk_detail = match crate::i18n::norm_app_lang(app_lang) {
+            "en" => "⚡ Instant CDN · Ad-Free · 0ms Synced",
+            "ko" => "⚡ 즉시 재생 · 광고 없음 · 0ms 싱크",
+            "ja" => "⚡ 即時再生 · 広告なし · 0ms 同期",
+            "zh" => "⚡ 高速直连 · 无广告 · 0ms 同步",
+            _ => "⚡ Phát ngay · Không quảng cáo · 0ms khớp hình",
+        };
+        let mut st = StreamItem {
+            id: format!("kkphim-direct:{s_idx}"),
+            provider: "KKPhim".to_string(),
+            title,
+            subtitle: stream_instant_label("KKPhim CDN", app_lang),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            url: Some(m3u8),
+            info_hash: None,
+            file_idx: None,
+            trackers: Vec::new(),
+            filename: None,
+            video_size: None,
+            size_label: None,
+            detail_line: Some(kk_detail.to_string()),
+            hdr_tags: Some("1080p · HLS".to_string()),
+            has_embedded_sub_hint: kind == "Vietsub",
+            suppress_auto_sub: true,
+            headers: HashMap::new(),
+            is_direct_cdn: true,
+            is_torrent: false,
+            seeds: 0,
+            binge_group: Some(format!("kkphim-{slug}-{kind}")),
+            badge: None,
+            score: 0,
+            stream_subs: Vec::new(),
+        };
+        st.score = score_stream(&st, is_low_gpu);
+        out.push(st);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StreamQuery<'a> {
+    pub media_type: &'a str,
+    pub meta_id: &'a str,
+    pub video_id: &'a str,
+    pub title_hint: &'a str,
+    pub tmdb_id: Option<&'a str>,
+    pub imdb_id: Option<&'a str>,
+    pub preferred_group: Option<&'a str>,
+    pub is_low_gpu: bool,
+    pub app_lang: &'a str,
+}
+
+pub fn build_imdb_video_id(video_id: &str, imdb_id: Option<&str>) -> Option<String> {
+    let tt = imdb_id.map(str::trim).filter(|s| s.starts_with("tt"))?;
+    if video_id.starts_with("tt") {
+        return Some(video_id.to_string());
+    }
+    let parts: Vec<&str> = video_id.split(':').collect();
+    if video_id.starts_with("tmdb:") && parts.len() >= 4 {
+        return Some(format!("{}:{}:{}", tt, parts[2], parts[3]));
+    }
+    if parts.len() >= 3 && !video_id.starts_with("tmdb:") {
+        return Some(format!("{}:{}:{}", tt, parts[1], parts[2]));
+    }
+    Some(tt.to_string())
+}
+
+fn pick_addon_video_id(
+    addon: &AddonEntry,
+    prefixes_opt: Option<&[String]>,
+    stream_vid: &str,
+    imdb_vid: Option<&str>,
+) -> Option<String> {
+    if let Some(prefixes) = prefixes_opt {
+        if !prefixes.is_empty() {
+            if prefixes.iter().any(|p| stream_vid.starts_with(p.as_str())) {
+                return Some(stream_vid.to_string());
+            }
+            if let Some(tt_vid) = imdb_vid {
+                if prefixes.iter().any(|p| tt_vid.starts_with(p.as_str())) {
+                    return Some(tt_vid.to_string());
+                }
+            }
+            return None;
+        }
+    }
+    if let Some(tt_vid) = imdb_vid {
+        if !stream_vid.starts_with("tt") {
+            let h = format!("{} {}", addon.manifest.id, addon.manifest.name).to_ascii_lowercase();
+            if !h.contains("kkphim") && !h.contains("phimapi") {
+                return Some(tt_vid.to_string());
+            }
+        }
+    }
+    Some(stream_vid.to_string())
+}
+
+async fn lookup_cinemeta_imdb_id(
+    client: &reqwest::Client,
+    media_type: &str,
+    title_hint: &str,
+) -> Option<String> {
+    let primary = clean_display_title(title_hint, false);
+    let fallback = clean_display_title(title_hint, true);
+    let query = if !primary.is_empty() {
+        primary
+    } else {
+        fallback
+    };
+    if query.trim().is_empty() {
+        return None;
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect();
+    let url = format!("{CINEMETA_BASE}/catalog/{media_type}/top/search={encoded}.json");
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?;
+    let json: Value = resp.json().await.ok()?;
+    let metas = json.get("metas").and_then(|v| v.as_array())?;
+    let target_fold = fold_vi(&query);
+    if target_fold.is_empty() {
+        return None;
+    }
+    let exact = metas.iter().find(|m| {
+        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        id.starts_with("tt") && fold_vi(name) == target_fold
+    });
+    let matched = exact.or_else(|| {
+        metas.iter().find(|m| {
+            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nf = fold_vi(name);
+            id.starts_with("tt")
+                && !nf.is_empty()
+                && (nf.contains(&target_fold) || target_fold.contains(&nf))
+        })
+    });
+    matched
+        .and_then(|m| m.get("id").and_then(|v| v.as_str()))
+        .map(String::from)
+}
+
+pub async fn resolve_streams(
+    client: &reqwest::Client,
+    addons: &[AddonEntry],
+    q: &StreamQuery<'_>,
+) -> StreamsResult {
+    let stream_vid = if q.video_id.is_empty() {
+        q.meta_id
+    } else {
+        q.video_id
+    };
+    let mut imdb_vid = build_imdb_video_id(stream_vid, q.imdb_id);
+    if imdb_vid.is_none() && !stream_vid.starts_with("tt") && !q.title_hint.trim().is_empty() {
+        if let Some(found_tt) = lookup_cinemeta_imdb_id(client, q.media_type, q.title_hint).await {
+            imdb_vid = build_imdb_video_id(stream_vid, Some(&found_tt));
+        }
+    }
+    let mut handles = Vec::new();
+    for addon in addons {
+        let Some(prefixes_opt) = stream_resource_info(addon, q.media_type) else {
+            continue;
+        };
+        let Some(target_vid) = pick_addon_video_id(
+            addon,
+            prefixes_opt.as_deref(),
+            stream_vid,
+            imdb_vid.as_deref(),
+        ) else {
+            continue;
+        };
+        let base = addon
+            .transport_url
+            .trim_end_matches("/manifest.json")
+            .trim_end_matches('/');
+        let encoded_vid = target_vid.replace(':', "%3A");
+        let url = format!("{base}/stream/{}/{encoded_vid}.json", q.media_type);
+        let name = addon.manifest.name.clone();
+        let c = client.clone();
+        let low = q.is_low_gpu;
+        let lang_owned = q.app_lang.to_string();
+        handles.push(tokio::spawn(async move {
+            let mut items = Vec::new();
+            let Ok(resp) = c.get(&url).timeout(Duration::from_secs(14)).send().await else {
+                return items;
+            };
+            let Ok(json) = resp.json::<Value>().await else {
+                return items;
+            };
+            if let Some(arr) = json.get("streams").and_then(|v| v.as_array()) {
+                for (i, st) in arr.iter().enumerate() {
+                    if let Some(parsed) = parse_addon_stream(&name, st, i, low, &lang_owned) {
+                        items.push(parsed);
+                    }
+                }
+            }
+            items
+        }));
+    }
+
+    let direct_fut = resolve_phimapi_direct(client, q, stream_vid);
+
+    let mut all = direct_fut.await;
+    for h in handles {
+        if let Ok(mut list) = h.await {
+            all.append(&mut list);
+        }
+    }
+
+    // Khử trùng lặp theo URL hoặc infoHash:fileIdx
+    let mut seen = HashSet::new();
+    all.retain(|st| {
+        let key = if let Some(u) = &st.url {
+            format!("u:{u}")
+        } else {
+            format!(
+                "t:{}:{}",
+                st.info_hash.as_deref().unwrap_or(""),
+                st.file_idx.unwrap_or(-1)
+            )
+        };
+        seen.insert(key)
+    });
+
+    // Phạt mạnh các addon bên thứ 3 trả nhầm phim khác tên (chỉ áp cho HTTP stream không dùng IMDb)
+    if !q.title_hint.trim().is_empty() {
+        for st in &mut all {
+            if !st.is_torrent {
+                st.score += title_mismatch_penalty(&st.title, &st.provider, q.title_hint);
+            }
+        }
+    }
+
+    // Nếu đang đổi tập từ nguồn cũ, ưu tiên khớp cùng bingeGroup hoặc provider
+    if let Some(pref) = q.preferred_group.filter(|s| !s.is_empty()) {
+        for st in &mut all {
+            if st.binge_group.as_deref() == Some(pref) || st.provider.eq_ignore_ascii_case(pref) {
+                st.score += 10_000;
+            }
+        }
+    }
+
+    all.sort_by_key(|a| std::cmp::Reverse(a.score));
+
+    if let Some(first) = all.first_mut() {
+        if first.is_direct_cdn || first.seeds >= 15 {
+            first.badge = Some(stream_best_badge(q.app_lang).to_string());
+        }
+    }
+    let quick_pick = all.first().cloned();
+    StreamsResult {
+        quick_pick,
+        streams: all,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_norm_season_title_matches_mua_and_phan() {
+        assert_eq!(
+            norm_season_title("Trò Chơi Con Mực Mùa 2"),
+            norm_season_title("Trò Chơi Con Mực (Phần 2)")
+        );
+    }
+
+    #[test]
+    fn test_score_stream_prefers_1080p_on_low_gpu_and_direct_cdn() {
+        let cdn_1080 = StreamItem {
+            id: "kk:1".to_string(),
+            provider: "KKPhim".to_string(),
+            title: "Vietsub 1080p".to_string(),
+            subtitle: "KKPhim".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            url: Some("https://cdn.example/a.m3u8".to_string()),
+            is_direct_cdn: true,
+            ..Default::default()
+        };
+        let tor_4k = StreamItem {
+            id: "tor:1".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "4K HDR".to_string(),
+            subtitle: "Torrentio".to_string(),
+            quality: "4K".to_string(),
+            resolution_px: 2160,
+            info_hash: Some("deadbeef".to_string()),
+            is_torrent: true,
+            seeds: 80,
+            ..Default::default()
+        };
+        let tor_1080 = StreamItem {
+            id: "tor:2".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "1080p".to_string(),
+            subtitle: "Torrentio".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            info_hash: Some("cafebabe".to_string()),
+            is_torrent: true,
+            seeds: 80,
+            ..Default::default()
+        };
+        assert!(score_stream(&cdn_1080, true) > score_stream(&tor_1080, true));
+        assert!(score_stream(&tor_1080, true) > score_stream(&tor_4k, true));
+        assert!(score_stream(&tor_4k, false) > score_stream(&tor_1080, false));
+    }
+
+    #[test]
+    fn test_build_imdb_video_id_maps_tmdb_movie_and_series() {
+        assert_eq!(
+            build_imdb_video_id("tmdb:12345", Some("tt9876543")).as_deref(),
+            Some("tt9876543")
+        );
+        assert_eq!(
+            build_imdb_video_id("tmdb:12345:2:7", Some("tt9876543")).as_deref(),
+            Some("tt9876543:2:7")
+        );
+        assert_eq!(
+            build_imdb_video_id("tt1111111:1:3", Some("tt9876543")).as_deref(),
+            Some("tt1111111:1:3")
+        );
+    }
+
+    #[test]
+    fn test_title_mismatch_penalty_demotes_wrong_movie_from_third_party_addon() {
+        let p = title_mismatch_penalty(
+            "[1080p FHD] Cuộc Gọi Khẩn Cấp 9-1-1 (Phần 10) · Tập 01",
+            "K20 - Anime",
+            "Tantara: Chậm Mà Mãnh Liệt",
+        );
+        assert!(p <= -4000);
+        let ok = title_mismatch_penalty(
+            "Vietsub · Tantara: Chậm Mà Mãnh Liệt · Tập 1",
+            "K20 - Anime",
+            "Tantara: Chậm Mà Mãnh Liệt",
+        );
+        assert_eq!(ok, 0);
+    }
+
+    #[test]
+    fn test_parse_addon_stream_extracts_stremio_metadata_and_size() {
+        let raw = serde_json::json!({
+            "name": "Torrentio\n4k DV | HDR10+",
+            "title": "The.Gorge.2025.2160p.ATVP.WEB-DL.H265-FLUX\n👤 101 💾 21.85 GB ⚙️ 1337x\n🇻🇳 / 🇬🇧",
+            "infoHash": "7ecd29882656b18742277fa5206492be7d741391",
+            "fileIdx": 0,
+            "behaviorHints": {
+                "filename": "The.Gorge.2025.2160p.ATVP.WEB-DL.H265-FLUX.mkv",
+                "videoSize": 23461234567_u64,
+                "bingeGroup": "torrentio|4k|WEB-DL"
+            }
+        });
+        let st = parse_addon_stream("Torrentio", &raw, 0, false, "vi").expect("parsed");
+        assert_eq!(
+            st.filename.as_deref(),
+            Some("The.Gorge.2025.2160p.ATVP.WEB-DL.H265-FLUX.mkv")
+        );
+        assert_eq!(st.video_size, Some(23461234567));
+        assert_eq!(st.size_label.as_deref(), Some("21.85 GB"));
+        assert_eq!(st.hdr_tags.as_deref(), Some("4k DV | HDR10+"));
+        assert!(st.detail_line.as_deref().unwrap_or("").contains("1337x"));
+        assert!(st.has_embedded_sub_hint);
+        assert!(!st.suppress_auto_sub);
+    }
+
+    #[test]
+    fn test_stream_resource_info_reads_nested_torrentio_id_prefixes() {
+        let addon: AddonEntry = serde_json::from_value(serde_json::json!({
+            "transportUrl": "https://torrentio.strem.fun/manifest.json",
+            "manifest": {
+                "id": "com.stremio.torrentio.addon",
+                "name": "Torrentio",
+                "resources": [
+                    {
+                        "name": "stream",
+                        "types": ["movie", "series", "anime"],
+                        "idPrefixes": ["tt", "kitsu"]
+                    }
+                ],
+                "types": ["movie", "series"]
+            }
+        }))
+        .expect("parse torrentio manifest");
+
+        let prefixes = stream_resource_info(&addon, "series").expect("supports series stream");
+        let picked = pick_addon_video_id(
+            &addon,
+            prefixes.as_deref(),
+            "tmdb:12345:1:2",
+            Some("tt9876543:1:2"),
+        );
+        assert_eq!(picked.as_deref(), Some("tt9876543:1:2"));
+    }
+
+    #[test]
+    fn test_parse_addon_stream_strips_dht_entries_and_extracts_size() {
+        let raw = serde_json::json!({
+            "name": "Torrentio\n4k HDR",
+            "title": "Inception 2010 PROPER Bluray 2160p\n👤 312 💾 8.91 GB ⚙️ 1337x",
+            "infoHash": "2849211f150e966ef7924f43aec22727a644e10d",
+            "fileIdx": 0,
+            "behaviorHints": {
+                "filename": "Inception.2010.mkv",
+                "videoSize": 9567039488_u64
+            },
+            "sources": [
+                "dht:2849211f150e966ef7924f43aec22727a644e10d",
+                "tracker:udp://tracker.opentrackr.org:1337/announce",
+                "tracker:https://tracker.tamersunion.org:443/announce"
+            ]
+        });
+        let item = parse_addon_stream("Torrentio", &raw, 0, false, "vi").expect("parsed");
+        assert_eq!(item.trackers.len(), 2);
+        assert!(item.trackers.iter().all(|t| !t.starts_with("dht:")));
+        assert!(item.subtitle.contains("8.91 GB"));
+        assert!(item.subtitle.contains("1337x"));
+        assert_eq!(item.video_size, Some(9567039488_u64));
+    }
+
+    #[test]
+    fn test_torrent_stream_with_english_title_not_penalized_for_vietnamese_movie_name() {
+        let tor = StreamItem {
+            id: "tor:0".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "The.Gorge.2025.1080p.ATVP.WEB-DL-FLUX".to_string(),
+            subtitle: "Torrentio".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            info_hash: Some("a229a25abcf40440dd97e7ec30a3d29194433148".to_string()),
+            is_torrent: true,
+            seeds: 150,
+            ..Default::default()
+        };
+        let mut s = score_stream(&tor, false);
+        if !tor.is_torrent {
+            s += title_mismatch_penalty(&tor.title, &tor.provider, "Hẻm Núi Tử Thần");
+        }
+        assert!(s > 0);
+    }
+}

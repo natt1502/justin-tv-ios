@@ -1,0 +1,25 @@
+# Rust build artifacts
+rust-core/target/
+android-tv/app/src/main/jniLibs/
+**/*.rs.bk
+
+# Android & Gradle build artifacts
+android-tv/.gradle/
+android-tv/build/
+android-tv/app/build/
+android-tv/.idea/
+android-tv/local.properties
+android-tv/keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+*.ap_
+
+# Secrets & temp files
+.env
+.env.*
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

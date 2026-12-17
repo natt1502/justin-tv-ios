@@ -1,0 +1,371 @@
+package vn.justindo.tv.core
+
+import android.content.Context
+
+enum class AppLang(
+    val code: String,
+    val nativeName: String,
+    val speechLocale: String,
+    val subIso: String
+) {
+    VI("vi", "Tiếng Việt", "vi-VN", "vie"),
+    EN("en", "English", "en-US", "eng"),
+    KO("ko", "한국어", "ko-KR", "kor"),
+    JA("ja", "日本語", "ja-JP", "jpn"),
+    ZH("zh", "中文", "zh-CN", "zho");
+
+    companion object {
+        fun fromCode(raw: String?): AppLang {
+            val low = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { low.startsWith(it.code) } ?: VI
+        }
+    }
+}
+
+object I18n {
+    private const val PREF_FILE = "justin_prefs"
+    private const val PREF_KEY = "app_lang"
+    private const val PREF_SUB_KEY = "pref_sub_lang"
+
+    @Volatile
+    var current: AppLang = AppLang.VI
+
+    fun init(context: Context): AppLang {
+        val code = context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getString(PREF_KEY, AppLang.VI.code)
+        current = AppLang.fromCode(code)
+        return current
+    }
+
+    fun set(context: Context, lang: AppLang) {
+        current = lang
+        context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_KEY, lang.code)
+            .apply()
+    }
+
+    fun getPreferredSubSetting(context: Context): String =
+        context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getString(PREF_SUB_KEY, "auto") ?: "auto"
+
+    fun setPreferredSubSetting(context: Context, code: String) {
+        context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_SUB_KEY, code)
+            .apply()
+    }
+
+    fun effectiveSubIso(context: Context): String {
+        val raw = getPreferredSubSetting(context)
+        if (raw == "off") return "off"
+        if (raw == "auto") return current.subIso
+        return AppLang.fromCode(raw).subIso
+    }
+
+    fun effectiveSubDisplay(context: Context): String {
+        return when (val raw = getPreferredSubSetting(context)) {
+            "auto" -> subAutoAppLang(current.nativeName)
+            "off" -> subDefaultOff
+            else -> AppLang.fromCode(raw).nativeName
+        }
+    }
+
+    fun nextLanguage(): AppLang {
+        val list = AppLang.entries
+        return list[(list.indexOf(current) + 1) % list.size]
+    }
+
+    private fun pick(vi: String, en: String, ko: String, ja: String, zh: String): String =
+        when (current) {
+            AppLang.VI -> vi
+            AppLang.EN -> en
+            AppLang.KO -> ko
+            AppLang.JA -> ja
+            AppLang.ZH -> zh
+        }
+
+    // Navigation & Global
+    val tabHome get() = pick("Trang Chủ", "Home", "홈", "ホーム", "首页")
+    val tabDiscover get() = pick("Khám Phá", "Discover", "탐색", "見つける", "发现")
+    val tabLibrary get() = pick("Thư Viện", "Library", "보관함", "ライブラリ", "媒体库")
+    val tabSearch get() = pick("Tìm Kiếm", "Search", "검색", "検索", "搜索")
+    val tabSettings get() = pick("⚙ Cài Đặt", "⚙ Settings", "⚙ 설정", "⚙ 設定", "⚙ 设置")
+    val pressBackAgainToExit get() = pick("Bấm Quay lại lần nữa để thoát", "Press Back again to exit", "종료하려면 뒤로 버튼을 한 번 더 누르세요", "もう一度戻るを押すと終了します", "再按一次返回键退出")
+    val voicePrompt get() = pick("Nói tên phim bạn muốn tìm…", "Speak a movie or series title…", "찾고 싶은 작품 제목을 말하세요…", "検索したい作品名を話してください…", "请说出您想查找的影视名称…")
+    val voiceNotSupported get() = pick("Thiết bị không có dịch vụ tìm kiếm giọng nói.", "Voice search is unavailable on this device.", "이 기기에서는 음성 검색을 지원하지 않습니다.", "この端末では音声検索を利用できません。", "此设备不支持语音搜索。")
+
+    // Login
+    val loginSubtitle get() = pick(
+        "Đăng nhập tài khoản Stremio để đồng bộ Add-on & phút xem trên mọi TV",
+        "Sign in with your Stremio account to sync Add-ons & watch progress across TVs",
+        "Stremio 계정으로 로그인하여 모든 TV에서 애드온과 시청 기록을 동기화하세요",
+        "Stremioアカウントでログインし、すべてのTVでアドオンと視聴履歴を同期します",
+        "登录您的 Stremio 账号，在所有电视间同步插件与观看进度"
+    )
+    val loginEmailHint get() = pick("Email tài khoản Stremio", "Stremio email", "Stremio 이메일", "Stremioメールアドレス", "Stremio 邮箱")
+    val loginPassHint get() = pick("Mật khẩu", "Password", "비밀번호", "パスワード", "密码")
+    val loginSubmit get() = pick("Đăng nhập Stremio", "Sign in to Stremio", "Stremio 로그인", "Stremioにログイン", "登录 Stremio")
+    val loginTip get() = pick(
+        "Mẹo TV: Dùng phím OK để mở bàn phím ảo trên từng ô nhập liệu",
+        "TV Tip: Press OK to open the on-screen keyboard on any input field",
+        "TV 팁: 입력 칸에서 확인(OK)을 누르면 화상 키보드가 열립니다",
+        "TVヒント：入力欄で決定(OK)を押すとキーボードが開きます",
+        "电视提示：在输入框按确定(OK)键即可打开屏幕键盘"
+    )
+    val loginEmptyError get() = pick("Vui lòng nhập đầy đủ Email và Mật khẩu.", "Please enter both email and password.", "이메일과 비밀번호를 모두 입력하세요.", "メールアドレスとパスワードを入力してください。", "请输入完整的邮箱和密码。")
+    val loginSessionError get() = pick("Không xác thực được phiên đăng nhập.", "Could not verify login session.", "로그인 세션을 확인할 수 없습니다.", "ログインセッションを確認できませんでした。", "无法验证登录会话。")
+    val loginFailedError get() = pick("Đăng nhập thất bại. Vui lòng thử lại.", "Sign in failed. Please try again.", "로그인에 실패했습니다. 다시 시도하세요.", "ログインに失敗しました。もう一度お試しください。", "登录失败，请重试。")
+
+    // Home
+    val loadingHome get() = pick("Đang tải phim từ Stremio & KKPhim…", "Loading movies & series…", "작품 목록을 불러오는 중…", "作品を読み込み中…", "正在加载影视内容…")
+    val retry get() = pick("↻ Thử lại", "↻ Retry", "↻ 다시 시도", "↻ 再試行", "↻ 重试")
+    val homeLoadError get() = pick("Không tải được danh sách phim.", "Failed to load home catalog.", "목록을 불러올 수 없습니다.", "ホームを読み込めませんでした。", "无法加载首页片单。")
+    fun spotlightKicker(rank: Int) = pick(
+        "JUSTIN DO · TOP #$rank THỊNH HÀNH HÔM NAY",
+        "JUSTIN DO · TOP #$rank TRENDING TODAY",
+        "JUSTIN DO · 오늘의 인기 #$rank",
+        "JUSTIN DO · 今日の人気 #$rank",
+        "JUSTIN DO · 今日热门 #$rank"
+    )
+    val quickPlay get() = pick("▶  Phát nhanh", "▶  Quick Play", "▶  빠른 재생", "▶  すぐ再生", "▶  快速播放")
+    val details get() = pick("ⓘ  Chi tiết", "ⓘ  Details", "ⓘ  상세 정보", "ⓘ  詳細", "ⓘ  详情")
+    val movieType get() = pick("Phim lẻ", "Movie", "영화", "映画", "电影")
+    val seriesType get() = pick("Phim bộ", "Series", "시리즈", "シリーズ", "剧集")
+    val continueWatching get() = pick("Tiếp tục xem", "Continue Watching", "이어서 시청", "視聴を続ける", "继续观看")
+    val top10Movies get() = pick("TOP 10 Phim lẻ tại Việt Nam hôm nay", "TOP 10 Movies Today", "오늘의 TOP 10 영화", "今日のTOP 10 映画", "今日 TOP 10 电影")
+    val top10Series get() = pick("TOP 10 Phim bộ tại Việt Nam hôm nay", "TOP 10 Series Today", "오늘의 TOP 10 시리즈", "今日のTOP 10 シリーズ", "今日 TOP 10 剧集")
+    val myList get() = pick("Danh sách của tôi", "My List", "내가 찜한 콘텐츠", "マイリスト", "我的片单")
+
+    // Detail
+    val addToList get() = pick("+ Danh sách", "+ My List", "+ 찜하기", "+ マイリスト", "+ 加入片单")
+    val savedInList get() = pick("✓ Đã lưu", "✓ In My List", "✓ 찜 완료", "✓ 追加済み", "✓ 已收藏")
+    val addedToListToast get() = pick("Đã thêm vào Danh sách của tôi", "Added to My List", "내 목록에 추가되었습니다", "マイリストに追加しました", "已添加到我的片单")
+    val removedFromListToast get() = pick("Đã xóa khỏi Danh sách của tôi", "Removed from My List", "내 목록에서 삭제되었습니다", "マイリストから削除しました", "已从我的片单移除")
+    val reloadStreams get() = pick("↻ Tải lại nguồn", "↻ Reload", "↻ 소스 새로고침", "↻ 再読み込み", "↻ 刷新片源")
+    val back get() = pick("← Trở về", "← Back", "← 뒤로", "← 戻る", "← 返回")
+    val castPrefix get() = pick("Diễn viên: ", "Cast: ", "출연: ", "出演: ", "主演：")
+    fun endsAt(hhmm: String) = pick("Kết thúc lúc $hhmm", "Ends at $hhmm", "$hhmm 종료", "$hhmm 終了", "预计 $hhmm 结束")
+    fun seasonLabel(n: Int) = pick("Mùa $n", "Season $n", "시즌 $n", "シーズン$n", "第${n}季")
+    fun seasonEpisodesHeader(s: Int, count: Int) = pick("Mùa $s · $count tập", "Season $s · $count episodes", "시즌 $s · ${count}화", "シーズン$s・全${count}話", "第${s}季 · 共${count}集")
+    val episodesHeader get() = pick("Danh sách tập", "Episodes", "에피소드", "エピソード", "剧集列表")
+    val streamsHeader get() = pick("Nguồn phát", "Streams", "재생 소스", "ストリーム", "播放源")
+    val streamsEmpty get() = pick("Chưa có nguồn phát cho tập này.", "No streams found for this title.", "재생 가능한 소스가 없습니다.", "再生ソースが見つかりません。", "暂无可用播放源。")
+    val loadingStreamsToast get() = pick("Đang tải nguồn phát, vui lòng đợi giây lát…", "Loading streams, please wait…", "소스를 불러오는 중입니다…", "ソースを読み込み中です…", "正在加载播放源，请稍候…")
+    val opening get() = pick("Đang mở…", "Opening…", "여는 중…", "開いています…", "正在打开…")
+    val watched get() = pick("Đã xem", "Watched", "시청 완료", "視聴済み", "已观看")
+    fun watchingPct(pct: Int) = pick("Đang xem $pct%", "Watching $pct%", "${pct}% 시청 중", "${pct}% 視聴中", "已看 $pct%")
+    val missingMovieInfo get() = pick("Thiếu thông tin phim.", "Missing title information.", "작품 정보가 없습니다.", "作品情報が不足しています。", "缺少影视信息。")
+    val detailLoadError get() = pick("Không tải được chi tiết phim.", "Failed to load details.", "상세 정보를 불러올 수 없습니다.", "詳細を読み込めませんでした。", "无法加载详情。")
+    val playerOpenError get() = pick("Không mở được trình phát.", "Could not open player.", "플레이어를 열 수 없습니다.", "プレーヤーを開けません。", "无法打开播放器。")
+    fun episodeShort(ep: Int) = pick("Tập $ep", "Ep $ep", "${ep}화", "第${ep}話", "第${ep}集")
+    fun seasonEpFull(s: Int, e: Int, title: String): String {
+        val base = pick("Phần $s · Tập $e", "S$s · E$e", "시즌 $s · ${e}화", "S$s・第${e}話", "第${s}季 · 第${e}集")
+        return if (title.isBlank()) base else "$base · $title"
+    }
+
+    // Discover, Library, Search
+    val all get() = pick("Tất cả", "All", "전체", "すべて", "全部")
+    val discoverEmpty get() = pick("Chưa có phim trong danh mục này.", "No titles in this catalog.", "이 목록에 작품이 없습니다.", "このカタログに作品がありません。", "该分类下暂无内容。")
+    val syncCloud get() = pick("↻ Đồng bộ Cloud", "↻ Sync Cloud", "↻ 클라우드 동기화", "↻ クラウド同期", "↻ 同步云端")
+    val libraryEmpty get() = pick("Thư viện Stremio của bạn đang trống.", "Your Stremio library is empty.", "Stremio 보관함이 비어 있습니다.", "ライブラリは空です。", "您的 Stremio 媒体库为空。")
+    val librarySyncError get() = pick("Không đồng bộ được thư viện từ Cloud.", "Could not sync library from Cloud.", "클라우드 보관함 동기화에 실패했습니다.", "クラウドと同期できませんでした。", "无法从云端同步媒体库。")
+    val searchHint get() = pick("Nhập tên phim, diễn viên…", "Search movies, series, cast…", "작품, 배우 검색…", "作品名・俳優を検索…", "输入片名、演员…")
+    val searchButton get() = pick("Tìm", "Search", "검색", "検索", "搜索")
+    val voiceButton get() = pick("🎤 Giọng nói", "🎤 Voice", "🎤 음성", "🎤 音声", "🎤 语音")
+    val searchIdlePrompt get() = pick("Nhập từ khóa hoặc bấm 🎤 Tìm giọng nói", "Type a keyword or press 🎤 Voice Search", "검색어를 입력하거나 🎤 음성 검색을 누르세요", "キーワード入力または 🎤 音声検索を押してください", "输入关键词或按 🎤 语音搜索")
+    val searchMovies get() = pick("Phim lẻ", "Movies", "영화", "映画", "电影")
+    val searchSeries get() = pick("Phim bộ", "Series", "시리즈", "シリーズ", "剧集")
+    fun searchEmpty(q: String) = pick("Không tìm thấy kết quả phù hợp cho \"$q\".", "No results found for \"$q\".", "\"$q\"에 대한 검색 결과가 없습니다.", "「$q」の結果が見つかりません。", "未找到“$q”的相关结果。")
+    val searchError get() = pick("Lỗi tìm kiếm.", "Search failed.", "검색 오류.", "検索エラー。", "搜索出错。")
+
+    // Settings & Add-ons
+    val settingsTitle get() = pick("Cài đặt Justin TV Rust", "Justin TV Rust Settings", "Justin TV Rust 설정", "Justin TV Rust 設定", "Justin TV Rust 设置")
+    fun settingsVersionLine(ver: String) = pick("Phiên bản v$ver · Lõi Rust JNI (0% WebView)", "Version v$ver · Rust JNI Core (0% WebView)", "버전 v$ver · Rust JNI 코어 (WebView 0%)", "バージョン v$ver · Rust JNIコア (WebView 0%)", "版本 v$ver · Rust JNI 内核 (0% WebView)")
+    val notLoggedIn get() = pick("Chưa đăng nhập", "Not signed in", "로그인 안 됨", "未ログイン", "未登录")
+    fun settingsAccount(email: String?) = pick("Tài khoản: ${email ?: notLoggedIn}", "Account: ${email ?: notLoggedIn}", "계정: ${email ?: notLoggedIn}", "アカウント: ${email ?: notLoggedIn}", "账号：${email ?: notLoggedIn}")
+    fun settingsHardware(lowGpu: Boolean) = if (lowGpu) {
+        pick(
+            "Phần cứng: Ultra-Lite OpenGL ES 2.0 (RGB_565 · Tiết kiệm RAM TV)",
+            "Hardware: Ultra-Lite OpenGL ES 2.0 (RGB_565 · TV RAM Saver)",
+            "하드웨어: Ultra-Lite OpenGL ES 2.0 (RGB_565 · RAM 절약)",
+            "ハードウェア: Ultra-Lite OpenGL ES 2.0 (RGB_565 · 省メモリ)",
+            "硬件配置：Ultra-Lite OpenGL ES 2.0 (RGB_565 · 省内存)"
+        )
+    } else {
+        pick(
+            "Phần cứng: Full HD OpenGL ES 3.2 (ARGB_8888 · Hiệu ứng mượt)",
+            "Hardware: Full HD OpenGL ES 3.2 (ARGB_8888 · Smooth Effects)",
+            "하드웨어: Full HD OpenGL ES 3.2 (ARGB_8888 · 부드러운 효과)",
+            "ハードウェア: Full HD OpenGL ES 3.2 (ARGB_8888 · 高画質)",
+            "硬件配置：Full HD OpenGL ES 3.2 (ARGB_8888 · 流畅特效)"
+        )
+    }
+    val settingsLangSection get() = pick("NGÔN NGỮ GIAO DIỆN", "APP LANGUAGE", "앱 언어", "アプリ言語", "界面语言")
+    fun settingsLangRow(name: String) = pick("🌐 Ngôn ngữ: $name  ▸", "🌐 Language: $name  ▸", "🌐 언어: $name  ▸", "🌐 言語: $name  ▸", "🌐 语言：$name  ▸")
+    val langPickerTitle get() = pick("Chọn ngôn ngữ giao diện", "Choose App Language", "앱 언어 선택", "表示言語を選択", "选择界面语言")
+    val subPickerTitle get() = pick("Chọn phụ đề mặc định", "Default Subtitle Language", "기본 자막 언어 선택", "デフォルト字幕言語", "选择默认字幕语言")
+    fun subDefaultRow(name: String) = pick("💬 Phụ đề mặc định: $name  ▸", "💬 Default Subtitles: $name  ▸", "💬 기본 자막: $name  ▸", "💬 既定の字幕: $name  ▸", "💬 默认字幕：$name  ▸")
+    fun subAutoAppLang(appName: String) = pick("Theo ngôn ngữ app ($appName)", "Match App ($appName)", "앱 언어와 동일 ($appName)", "アプリに合わせる ($appName)", "跟随界面语言 ($appName)")
+    val subDefaultOff get() = pick("Tắt mặc định", "Off by default", "기본 끄기", "デフォルトでオフ", "默认关闭")
+    val subPreviewSample get() = pick("Xem thử: \"Phụ đề hiển thị sắc nét như rạp chiếu phim\"", "Preview: \"Crystal-clear cinema subtitles\"", "미리보기: \"영화관처럼 선명한 자막\"", "プレビュー：「映画館のように鮮明な字幕」", "预览：“影院级清晰字幕显示效果”")
+    val allProviders get() = pick("Tất cả", "All", "전체", "すべて", "全部")
+    val streamSubReadyTag get() = pick("✓ Sub Việt sẵn", "✓ Sub Ready", "✓ 자막 내장", "✓ 字幕対応", "✓ 内置字幕")
+    fun aiTranslateSubBtn(langName: String) = pick("✨ AI Dịch sub chuẩn nhịp (0ms) → $langName", "✨ AI Sync Translate Sub → $langName", "✨ AI 정밀 자막 번역 (0ms) → $langName", "✨ AI 同期字幕翻訳 (0ms) → $langName", "✨ AI 零延迟翻译字幕 → $langName")
+    val aiTranslatingSub get() = pick("Đang dịch phụ đề chuẩn nhịp 0ms…", "Translating zero-delay subtitles…", "0ms 정밀 자막 번역 중…", "0ms 同期字幕を翻訳中…", "正在翻译零延迟字幕…")
+    val aiTranslatedReady get() = pick("✓ Đã nạp phụ đề chuẩn 0ms!", "✓ Synced subtitle loaded!", "✓ 0ms 번역 자막 적용 완료!", "✓ 同期字幕を読み込みました！", "✓ 零延迟字幕加载成功！")
+    val hashMatchedToast get() = pick("✓ Đã khớp phụ đề chuẩn 100% (0ms)", "✓ Exact 0ms subtitle matched!", "✓ 100% 정밀 싱크 자막 일치!", "✓ 100% 完全一致字幕を適用！", "✓ 已匹配 100% 精准零延迟字幕！")
+    val settingsSubSection get() = pick("HIỂN THỊ PHỤ ĐỀ", "SUBTITLE APPEARANCE", "자막 표시 설정", "字幕表示設定", "字幕外观设置")
+    fun subSizeRow(pct: Int): String {
+        val tag = when (pct) {
+            85 -> pick("Nhỏ (85%)", "Small (85%)", "작게 (85%)", "小 (85%)", "小 (85%)")
+            125 -> pick("Lớn (125%)", "Large (125%)", "크게 (125%)", "大 (125%)", "大 (125%)")
+            150 -> pick("Rất lớn (150%)", "Extra Large (150%)", "아주 크게 (150%)", "特大 (150%)", "超大 (150%)")
+            else -> pick("Vừa (100%)", "Medium (100%)", "보통 (100%)", "標準 (100%)", "标准 (100%)")
+        }
+        return pick("Cỡ chữ phụ đề: $tag", "Subtitle Size: $tag", "자막 크기: $tag", "字幕サイズ: $tag", "字幕大小：$tag")
+    }
+    fun subColorRow(hex: String): String {
+        val cname = when (hex.uppercase()) {
+            "#FFD54F" -> pick("Vàng đậm", "Amber Gold", "진한 노랑", "ゴールド", "琥珀黄")
+            "#FFEE58" -> pick("Vàng chanh", "Bright Yellow", "밝은 노랑", "イエロー", "亮黄色")
+            "#80DEEA" -> pick("Xanh ngọc", "Cyan", "시안", "シアン", "青色")
+            else -> pick("Trắng", "White", "흰색", "白", "白色")
+        }
+        return pick("Màu chữ phụ đề: $cname", "Subtitle Color: $cname", "자막 색상: $cname", "字幕カラー: $cname", "字幕颜色：$cname")
+    }
+    fun subModeRow(mode: String): String {
+        val mname = when (mode) {
+            "box" -> pick("Hộp nền đen mờ", "Dark Box", "어두운 배경 박스", "黒背景ボックス", "半透明黑底框")
+            "shadow" -> pick("Đổ bóng nhẹ", "Drop Shadow", "그림자", "ドロップシャドウ", "轻微阴影")
+            else -> pick("Viền đen sắc nét", "Crisp Outline", "선명한 외곽선", "くっきり縁取り", "清晰黑描边")
+        }
+        return pick("Kiểu nền phụ đề: $mname", "Subtitle Style: $mname", "자막 배경: $mname", "字幕スタイル: $mname", "字幕背景：$mname")
+    }
+    fun subOffsetRow(off: Int): String {
+        val oname = when {
+            off >= 14 -> pick("Cao ($off%)", "High ($off%)", "높게 ($off%)", "高め ($off%)", "靠上 ($off%)")
+            off >= 9 -> pick("Vừa ($off%)", "Medium ($off%)", "중간 ($off%)", "中央寄り ($off%)", "适中 ($off%)")
+            else -> pick("Thấp ($off%)", "Low ($off%)", "낮게 ($off%)", "低め ($off%)", "靠下 ($off%)")
+        }
+        return pick("Vị trí phụ đề: $oname", "Subtitle Position: $oname", "자막 위치: $oname", "字幕位置: $oname", "字幕位置：$oname")
+    }
+    val settingsSysSection get() = pick("HỆ THỐNG & ADD-ON", "SYSTEM & ADD-ONS", "시스템 및 애드온", "システムとアドオン", "系统与插件")
+    val manageAddonsBtn get() = pick("🧩 Quản lý Add-on (Cài / Gỡ trên TV)", "🧩 Manage Add-ons (Install / Remove)", "🧩 애드온 관리 (설치 / 제거)", "🧩 アドオン管理 (追加 / 削除)", "🧩 插件管理 (安装 / 卸载)")
+    fun adBlockRow(on: Boolean) = if (on) {
+        pick("✓ Tự động cắt quảng cáo HLS (.m3u8): BẬT", "✓ HLS Ad-Blocker (.m3u8): ON", "✓ HLS 광고 차단 (.m3u8): 켜짐", "✓ HLS 広告ブロック (.m3u8): オン", "✓ HLS 广告拦截 (.m3u8)：开启")
+    } else {
+        pick("Tự động cắt quảng cáo HLS (.m3u8): TẮT", "HLS Ad-Blocker (.m3u8): OFF", "HLS 광고 차단 (.m3u8): 꺼짐", "HLS 広告ブロック (.m3u8): オフ", "HLS 广告拦截 (.m3u8)：关闭")
+    }
+    fun introRow(on: Boolean) = if (on) {
+        pick("✓ Hiệu ứng Intro 38 Dãy Đèn: BẬT", "✓ 38-Ribbon Cinema Intro: ON", "✓ 38 라이트 리본 인트로: 켜짐", "✓ 38本ライトリボンイントロ: オン", "✓ 38道光带影院片头：开启")
+    } else {
+        pick("Hiệu ứng Intro 38 Dãy Đèn: TẮT", "38-Ribbon Cinema Intro: OFF", "38 라이트 리본 인트로: 꺼짐", "38本ライトリボンイントロ: オフ", "38道光带影院片头：关闭")
+    }
+    val syncAddonsBtn get() = pick("↻ Đồng bộ lại Add-on từ Stremio Cloud", "↻ Sync Add-ons from Stremio Cloud", "↻ Stremio 클라우드에서 애드온 동기화", "↻ Stremioクラウドからアドオン同期", "↻ 从 Stremio 云端同步插件")
+    val syncingAddons get() = pick("Đang đồng bộ Add-on…", "Syncing Add-ons…", "애드온 동기화 중…", "アドオンを同期中…", "正在同步插件…")
+    fun syncedAddonsToast(count: Int) = pick("Đã đồng bộ $count Add-on từ Stremio Cloud", "Synced $count Add-ons from Stremio Cloud", "Stremio 클라우드에서 애드온 ${count}개 동기화 완료", "Stremioクラウドから${count}件のアドオンを同期しました", "已从 Stremio 云端同步 $count 个插件")
+    val addonSyncError get() = pick("Lỗi đồng bộ Add-on", "Add-on sync failed", "애드온 동기화 실패", "アドオンの同期に失敗しました", "同步插件失败")
+    val logoutBtn get() = pick("Đăng xuất tài khoản", "Sign Out", "로그아웃", "ログアウト", "退出登录")
+    val close get() = pick("Đóng", "Close", "닫기", "閉じる", "关闭")
+
+    // AddonsDialog
+    val addonsTitle get() = pick("Quản lý Add-on Stremio Cloud", "Stremio Cloud Add-ons", "Stremio 클라우드 애드온 관리", "Stremio クラウド アドオン管理", "Stremio 云端插件管理")
+    val addonsUrlHint get() = pick("Dán link manifest.json hoặc stremio://…", "Paste manifest.json or stremio:// URL…", "manifest.json 또는 stremio:// 링크 붙여넣기…", "manifest.json または stremio:// URL を入力…", "粘贴 manifest.json 或 stremio:// 链接…")
+    val addonsInstallBtn get() = pick("+ Cài", "+ Install", "+ 설치", "+ 追加", "+ 安装")
+    val addonsPresetsLabel get() = pick("Cài nhanh Add-on đề xuất (1 bấm):", "Quick Install Recommended (1-click):", "추천 애드온 빠른 설치:", "おすすめアドオン（ワンクリック追加）:", "一键快速安装推荐插件：")
+    val addonsInstalledLabel get() = pick("Danh sách Add-on đang cài trên tài khoản:", "Installed Add-ons on your account:", "계정에 설치된 애드온 목록:", "アカウントにインストール済みのアドオン:", "账号已安装的插件列表：")
+    val addonsEmpty get() = pick("Chưa có Add-on nào trên tài khoản.", "No Add-ons installed yet.", "설치된 애드온이 없습니다.", "インストール済みのアドオンはありません。", "账号暂未安装任何插件。")
+    val addonsDefaultTag get() = pick("Mặc định", "Core", "기본", "標準", "默认")
+    val addonsRemoveBtn get() = pick("Gỡ", "Remove", "삭제", "削除", "卸载")
+    val addonsCoreWarn get() = pick("Cinemeta là Add-on lõi không nên gỡ.", "Cinemeta is a core Add-on and should stay enabled.", "Cinemeta는 핵심 애드온이므로 삭제할 수 없습니다.", "Cinemetaはコアアドオンのため削除できません。", "Cinemeta 为核心插件，不建议卸载。")
+    fun addonsRemovedToast(name: String) = pick("Đã gỡ $name", "Removed $name", "$name 삭제됨", "$name を削除しました", "已卸载 $name")
+    fun addonsInstalledToast(count: Int) = pick("Đã cài Add-on thành công ($count Add-on)", "Add-on installed ($count total)", "애드온 설치 완료 (총 ${count}개)", "アドオンを追加しました（合計${count}件）", "插件安装成功（共 $count 个）")
+    val addonsLoadError get() = pick("Không tải được danh sách Add-on", "Failed to load Add-ons", "애드온 목록을 불러올 수 없습니다", "アドオン一覧を読み込めませんでした", "无法加载插件列表")
+
+    // Player & Controls
+    val skipIntro get() = pick("Bỏ qua giới thiệu", "Skip Intro", "오프닝 건너뛰기", "イントロをスキップ", "跳过片头")
+    val skipRecap get() = pick("Bỏ qua tóm tắt", "Skip Recap", "줄거리 건너뛰기", "あらすじをスキップ", "跳过前情")
+    val skipCredits get() = pick("Bỏ qua danh đề", "Skip Credits", "엔딩 건너뛰기", "クレジットをスキップ", "跳过片尾")
+    val upNextHeading get() = pick("Tập tiếp theo", "Up Next", "다음 화", "次のエピソード", "下一集")
+    val upNextPlayNow get() = pick("Phát ngay", "Play Now", "바로 재생", "すぐ再生", "立即播放")
+    val upNextKeepCredits get() = pick("Xem credit", "Watch Credits", "크레딧 보기", "クレジットを見る", "观看片尾")
+    fun playerEndsAt(time: String) = pick(" · Kết thúc lúc $time", " · Ends at $time", " · $time 종료", " · $time 終了", " · 预计 $time 结束")
+    val panelSubtitles get() = pick("Phụ đề", "Subtitles", "자막", "字幕", "字幕")
+    val panelAudio get() = pick("Âm thanh", "Audio", "오디오", "音声", "音轨")
+    val panelSpeed get() = pick("Tốc độ phát", "Playback Speed", "재생 속도", "再生速度", "播放速度")
+    val panelPictureSound get() = pick("Hình ảnh & Âm thanh", "Picture & Sound", "화면 및 음향", "映像と音声", "画面与音效")
+    val panelStats get() = pick("Thông số phát", "Stream Stats", "재생 정보", "再生統計", "播放信息")
+    val panelEpisodes get() = pick("Danh sách tập", "Episodes", "에피소드 목록", "エピソード一覧", "剧集列表")
+    fun panelEpisodesWithSource(src: String) = pick("Chọn tập · $src", "Episodes · $src", "에피소드 · $src", "エピソード · $src", "选集 · $src")
+    val panelSelectSeason get() = pick("Chọn mùa phim", "Select Season", "시즌 선택", "シーズン選択", "选择季度")
+    val subDelayHeading get() = pick("Chỉnh lệch phụ đề", "Subtitle Sync", "자막 싱크 조절", "字幕タイミング調整", "字幕同步微调")
+    val subShiftEarly1s get() = pick("-1.0 s (Sớm hơn 1 giây)", "-1.0 s (Earlier)", "-1.0초 (빠르게)", "-1.0秒 (早く)", "-1.0 秒（提前）")
+    val subShiftEarly25 get() = pick("-0.25 s (Sớm hơn 0.25 giây)", "-0.25 s (Earlier)", "-0.25초 (빠르게)", "-0.25秒 (早く)", "-0.25 秒（提前）")
+    val subShiftReset get() = pick("Đặt lại 0 s", "Reset 0 s", "0초로 초기화", "0秒にリセット", "重置 0 秒")
+    val subShiftLate25 get() = pick("+0.25 s (Trễ hơn 0.25 giây)", "+0.25 s (Later)", "+0.25초 (느리게)", "+0.25秒 (遅く)", "+0.25 秒（延后）")
+    val subShiftLate1s get() = pick("+1.0 s (Trễ hơn 1 giây)", "+1.0 s (Later)", "+1.0초 (느리게)", "+1.0秒 (遅く)", "+1.0 秒（延后）")
+    val subListHeading get() = pick("Danh sách phụ đề", "Subtitle Tracks", "자막 목록", "字幕トラック", "字幕列表")
+    val subOff get() = pick("Tắt", "Off", "끄기", "オフ", "关闭")
+    val subEmbeddedTag get() = pick(" · Sẵn trong phim", " · Embedded", " · 내장 자막", " · 内蔵字幕", " · 内置字幕")
+    val subExternalTag get() = pick(" · Rời", " · Add-on", " · 외부 자막", " · 外部字幕", " · 外挂字幕")
+    val speedNormal get() = pick("Bình thường", "Normal", "보통", "標準", "正常")
+    val aspectHeading get() = pick("Khung hình", "Aspect Ratio", "화면 비율", "画面比率", "画面比例")
+    val aspectFit get() = pick("Vừa màn hình", "Fit Screen", "화면에 맞춤", "画面に合わせる", "适应屏幕")
+    val aspectZoom get() = pick("Cắt đầy (Zoom)", "Zoom Fill", "확대 채우기", "ズーム", "裁剪铺满")
+    val aspectFill get() = pick("Kéo giãn", "Stretch", "화면 늘리기", "引き伸ばし", "拉伸铺满")
+    val zoomHeading get() = pick("Phóng to", "Picture Zoom", "화면 확대", "拡大", "画面缩放")
+    val zoomOff get() = pick("Tắt", "Off", "끄기", "オフ", "关闭")
+    val zoomRemoveBars get() = pick("Xóa viền đen", "Remove Black Bars", "레터박스 제거", "黒帯を削除", "去除黑边")
+    val audioHeading get() = pick("Âm thanh", "Sound Mode", "사운드 모드", "サウンドモード", "音效模式")
+    val soundNormal get() = pick("Bình thường", "Normal", "일반", "標準", "标准")
+    val soundDialogue get() = pick("Tăng lời thoại", "Dialogue Boost", "대사 선명", "セリフ強調", "人声增强")
+    val soundNight get() = pick("Chế độ ban đêm", "Night Mode", "야간 모드", "ナイトモード", "夜间模式")
+    val noOtherAudio get() = pick("Không có kênh âm thanh khác", "No other audio tracks", "다른 오디오 트랙이 없습니다", "他の音声トラックはありません", "没有其他音轨")
+    val unsupportedTag get() = pick(" · không hỗ trợ", " · unsupported", " · 지원되지 않음", " · 非対応", " · 不支持")
+    val seasonSpecial get() = pick("Ngoại truyện", "Specials", "스페셜", "スペシャル", "特别篇")
+    fun changeSeasonRow(label: String, total: Int) = pick(
+        "Đổi mùa phim ($label / $total mùa) ▸",
+        "Change Season ($label / $total) ▸",
+        "시즌 변경 ($label / $total) ▸",
+        "シーズン変更 ($label / $total) ▸",
+        "切换季度 ($label / $total) ▸"
+    )
+    fun seasonCountLabel(s: Int, count: Int) = if (s == 0) {
+        pick("Ngoại truyện ($count tập)", "Specials ($count eps)", "스페셜 (${count}화)", "スペシャル (${count}話)", "特别篇 ($count 集)")
+    } else {
+        pick("Mùa $s ($count tập)", "Season $s ($count eps)", "시즌 $s (${count}화)", "シーズン$s (${count}話)", "第${s}季 ($count 集)")
+    }
+    val statsFrame get() = pick("Khung hình", "Resolution", "해상도", "解像度", "分辨率")
+    val statsVideo get() = pick("Hình ảnh", "Video", "비디오", "映像", "视频")
+    val statsAudio get() = pick("Âm thanh", "Audio", "오디오", "音声", "音频")
+    val statsBitrate get() = pick("Tốc độ bit", "Bitrate", "비트레이트", "ビットレート", "码率")
+    fun statsBuffered(sec: Float) = pick("Đã đệm  %.0f giây".format(sec), "Buffered  %.0f s".format(sec), "버퍼  %.0f초".format(sec), "バッファ  %.0f秒".format(sec), "已缓冲  %.0f 秒".format(sec))
+
+    // Torrent & Errors
+    val torrentConnecting get() = pick("Đang kết nối nguồn phát…", "Connecting to peers…", "피어 연결 중…", "ピアに接続中…", "正在连接节点…")
+    fun torrentPeers(peers: Int, rateMb: Double, weak: Boolean): String {
+        val base = pick(
+            "$peers nguồn chia sẻ · ${"%.1f".format(rateMb)} MB/s",
+            "$peers peers · ${"%.1f".format(rateMb)} MB/s",
+            "피어 ${peers}개 · ${"%.1f".format(rateMb)} MB/s",
+            "${peers} ピア · ${"%.1f".format(rateMb)} MB/s",
+            "$peers 个节点 · ${"%.1f".format(rateMb)} MB/s"
+        )
+        return if (weak) {
+            base + pick(" (nguồn yếu — bấm ← đổi nguồn nhanh hơn)", " (slow — press ← for faster stream)", " (느림 — ← 눌러 다른 소스 선택)", " (低速 — ←で別ソースへ)", "（较慢 — 按 ← 换更快片源）")
+        } else {
+            base
+        }
+    }
+    val torrentNoSeeders get() = pick("Nguồn này hiện không có người chia sẻ. Bấm ← để chọn nguồn khác.", "No seeders available. Press ← to pick another stream.", "시더가 없습니다. ← 키를 눌러 다른 소스를 선택하세요.", "シードがありません。← で別のソースを選択してください。", "当前资源无做种节点，请按 ← 选择其他片源。")
+    fun torrentLowStorage(mb: Long) = pick("Bộ nhớ trống không đủ tải nguồn này ($mb MB). Hãy chọn 1080p nhẹ hơn.", "Insufficient free storage ($mb MB). Pick a smaller 1080p stream.", "저장 공간이 부족합니다 ($mb MB). 더 작은 소스를 선택하세요.", "空き容量が不足しています ($mb MB)。軽いソースを選択してください。", "设备存储空间不足（$mb MB），请选择更小的片源。")
+    val torrentInitError get() = pick("Không thể khởi động luồng tải này.", "Could not start torrent stream.", "토렌트 스트림을 시작할 수 없습니다.", "トレントを開始できませんでした。", "无法启动该种子流。")
+    val torrentOpenError get() = pick("Không thể mở luồng phát này.", "Could not open stream.", "스트림을 열 수 없습니다.", "ストリームを開けません。", "无法打开该播放流。")
+    val errBadHttp get() = pick("máy chủ nguồn từ chối kết nối", "source server refused connection", "서버 연결 거부됨", "サーバー接続が拒否されました", "片源服务器拒绝连接")
+    val errNetwork get() = pick("kết nối mạng bị gián đoạn hoặc nguồn quá chậm", "network interrupted or source too slow", "네트워크 중단 또는 소스 지연", "通信エラーまたはソース低速", "网络中断或片源过慢")
+    val errCodec get() = pick("thiết bị không giải mã được định dạng hình/âm thanh này", "unsupported video/audio codec on this device", "기기에서 지원하지 않는 코덱", "この端末で再生できないコーデック", "设备不支持此音视频编码格式")
+    val errContainer get() = pick("định dạng tệp không được hỗ trợ", "unsupported file format", "지원되지 않는 파일 형식", "非対応のファイル形式", "不支持的文件格式")
+    val nextEpisodeUnavailable get() = pick("Nguồn đang xem chưa có tập này.", "This source does not have the next episode.", "현재 소스에 다음 에피소드가 없습니다.", "このソースに次の話がありません。", "当前片源暂无此集。")
+    val streamNoUrl get() = pick("Nguồn phát không có địa chỉ URL.", "Stream has no playable URL.", "재생 가능한 URL이 없습니다.", "再生URLがありません。", "片源缺少播放地址。")
+}
