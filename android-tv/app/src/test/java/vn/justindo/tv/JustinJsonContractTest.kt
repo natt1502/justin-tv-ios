@@ -389,8 +389,30 @@ class JustinJsonContractTest {
         assertEquals("ja", OfflineSubtitleTranslator.normalizeLangCode("jpn"))
         assertEquals("zh", OfflineSubtitleTranslator.normalizeLangCode("zh"))
         assertEquals("zh", OfflineSubtitleTranslator.normalizeLangCode("zho"))
+        assertEquals("ko", OfflineSubtitleTranslator.normalizeLangCode("Korean · ★ Khớp 100%"))
+        assertEquals("zh", OfflineSubtitleTranslator.normalizeLangCode("Chinese (Simplified)"))
+        assertEquals("ja", OfflineSubtitleTranslator.normalizeLangCode("Tiếng Nhật"))
         assertNull(OfflineSubtitleTranslator.normalizeLangCode("und"))
         assertNull(OfflineSubtitleTranslator.normalizeLangCode(null))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("안녕하세요"))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("こんにちは"))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("你好世界"))
+        assertEquals(false, OfflineSubtitleTranslator.containsNonLatinScript("Hello world"))
+    }
+
+    @Test
+    fun testSubtitleStyleArgbHexPreservesAlphaByte() {
+        val boxJson = vn.justindo.tv.core.SubtitleStylePrefs(styleMode = "box").toPlayerJson()
+        val bgHex = boxJson.getString("background").removePrefix("#")
+        assertEquals(8, bgHex.length)
+        val parsedBg = bgHex.toLong(16).toInt()
+        assertEquals(0xB8, (parsedBg ushr 24) and 0xFF)
+
+        val outlineJson = vn.justindo.tv.core.SubtitleStylePrefs(styleMode = "outline").toPlayerJson()
+        val outlineHex = outlineJson.getString("outline").removePrefix("#")
+        assertEquals(8, outlineHex.length)
+        val parsedOutline = outlineHex.toLong(16).toInt()
+        assertEquals(0xFF, (parsedOutline ushr 24) and 0xFF)
     }
 
     @Test

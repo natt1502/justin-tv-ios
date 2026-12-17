@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use crate::models::{
     AddonEntry, AddonManifest, AddonSummary, LibraryItem, LibraryState, SessionData,
@@ -45,10 +48,51 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
-    let tmp = path.with_extension("tmp");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("write tmp failed: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename failed: {e}"));
+    }
     Ok(())
+}
+
+fn cloud_library_change(item: &LibraryItem) -> Value {
+    let mut v = serde_json::to_value(item).unwrap_or_else(|_| json!({}));
+    if let Some(state_obj) = v.get_mut("state").and_then(|s| s.as_object_mut()) {
+        if let Some(vid) = state_obj.get("videoId").cloned() {
+            state_obj.insert("video_id".to_string(), vid);
+        }
+    }
+    v
+}
+
+fn is_newer_ts(candidate: &str, baseline: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if baseline.is_empty() {
+        return true;
+    }
+    match (
+        DateTime::parse_from_rfc3339(candidate),
+        DateTime::parse_from_rfc3339(baseline),
+    ) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => candidate > baseline,
+    }
+}
+
+fn cloud_response_error(val: &Value) -> Option<String> {
+    let err = val.get("error").filter(|v| !v.is_null())?;
+    Some(
+        err.get("message")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Stremio Cloud trả về lỗi.")
+            .to_string(),
+    )
 }
 
 pub fn addon_tier(addon: &AddonEntry) -> u8 {
@@ -217,7 +261,7 @@ impl AuthCloud {
             .await
             .map_err(|e| format!("Lỗi đọc phản hồi đăng nhập: {e}"))?;
 
-        if let Some(err) = val.get("error") {
+        if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
             let msg = err
                 .get("message")
                 .and_then(|v| v.as_str())
@@ -376,9 +420,9 @@ impl AuthCloud {
 
         let mut guard = self.library.write().expect("library write");
         for item in &items {
-            // Giữ bản mới hơn nếu máy vừa xem mà Cloud chưa kịp trả về
+            // Giữ bản mới hơn nếu máy vừa xem hoặc vừa sửa mà Cloud chưa kịp trả về
             if let Some(existing) = guard.get(&item.id) {
-                if existing.state.last_watched > item.state.last_watched {
+                if is_newer_ts(&existing.state.last_watched, &item.state.last_watched) {
                     continue;
                 }
             }
@@ -444,7 +488,7 @@ impl AuthCloud {
             "type": "DatastorePut",
             "authKey": auth_key,
             "collection": "libraryItem",
-            "changes": [updated],
+            "changes": [cloud_library_change(&updated)],
         });
         let resp = self
             .client
@@ -454,7 +498,11 @@ impl AuthCloud {
             .send()
             .await
             .map_err(|e| format!("datastorePut error: {e}"))?;
-        Ok(resp.status().is_success())
+        if !resp.status().is_success() {
+            return Ok(false);
+        }
+        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok(cloud_response_error(&val).is_none())
     }
 
     pub async fn toggle_library(
@@ -499,9 +547,7 @@ impl AuthCloud {
             }
             item.removed = !target_in;
             item.temp = false;
-            if item.state.last_watched.is_empty() {
-                item.state.last_watched = now_iso;
-            }
+            item.state.last_watched = now_iso;
             guard.insert(item_id.to_string(), item.clone());
             self.persist_library(&guard);
             (item, target_in)
@@ -512,7 +558,7 @@ impl AuthCloud {
                 "type": "DatastorePut",
                 "authKey": auth_key,
                 "collection": "libraryItem",
-                "changes": [updated],
+                "changes": [cloud_library_change(&updated)],
             });
             let _ = self
                 .client
@@ -526,11 +572,13 @@ impl AuthCloud {
     }
 
     pub async fn dismiss_continue_watching(&self, item_id: &str) -> Result<bool, String> {
+        let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let updated = {
             let mut guard = self.library.write().expect("library write");
             let Some(mut item) = guard.get(item_id).cloned() else {
                 return Ok(false);
             };
+            item.state.last_watched = now_iso;
             item.state.time_offset = 0;
             item.state.duration = 0;
             item.state.video_id = None;
@@ -544,7 +592,7 @@ impl AuthCloud {
                 "type": "DatastorePut",
                 "authKey": auth_key,
                 "collection": "libraryItem",
-                "changes": [updated],
+                "changes": [cloud_library_change(&updated)],
             });
             let _ = self
                 .client
@@ -582,12 +630,9 @@ impl AuthCloud {
             item.state.flagged_watched = 1;
             item.state.times_watched = item.state.times_watched.max(1);
             item.state.last_watched = now_iso;
-            if item.state.duration > 0 {
-                item.state.time_offset = item.state.duration;
-            } else {
-                item.state.time_offset = 0;
-                item.state.video_id = None;
-            }
+            item.state.time_offset = 0;
+            item.state.duration = 0;
+            item.state.video_id = None;
             guard.insert(item_id.to_string(), item.clone());
             self.persist_library(&guard);
             item
@@ -598,7 +643,7 @@ impl AuthCloud {
                 "type": "DatastorePut",
                 "authKey": auth_key,
                 "collection": "libraryItem",
-                "changes": [updated],
+                "changes": [cloud_library_change(&updated)],
             });
             let _ = self
                 .client
@@ -634,6 +679,10 @@ impl AuthCloud {
                 resp.status()
             ));
         }
+        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        if let Some(msg) = cloud_response_error(&val) {
+            return Err(msg);
+        }
         Ok(())
     }
 
@@ -645,7 +694,12 @@ impl AuthCloud {
         if let Some(rest) = url.strip_prefix("stremio://") {
             url = format!("https://{rest}");
         }
-        if !url.ends_with("/manifest.json") {
+        if !url
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .ends_with("/manifest.json")
+        {
             url = format!("{}/manifest.json", url.trim_end_matches('/'));
         }
 
@@ -782,12 +836,45 @@ mod tests {
         assert!(after_dismiss.state.video_id.is_none());
 
         let marked = rt
-            .block_on(auth.mark_watched("tt888", "movie", "Dismiss Film"))
+            .block_on(auth.mark_watched("tt888", "series", "Dismiss Film"))
             .expect("mark watched");
         assert!(marked);
         let after_mark = auth.library_item("tt888").expect("exists");
         assert_eq!(after_mark.state.flagged_watched, 1);
         assert!(after_mark.state.times_watched >= 1);
+        assert_eq!(after_mark.state.time_offset, 0);
+        assert!(after_mark.state.video_id.is_none());
+
+        let cloud_item: LibraryItem = serde_json::from_value(serde_json::json!({
+            "_id": "tt999",
+            "name": "Cloud Series",
+            "type": "series",
+            "year": 2024,
+            "state": {
+                "lastWatched": "2026-12-16T10:00:00Z",
+                "timeOffset": 1234.6,
+                "duration": 3600000.2,
+                "video_id": "tt999:1:3"
+            }
+        }))
+        .expect("parse flexible cloud item");
+        assert_eq!(cloud_item.year.as_deref(), Some("2024"));
+        assert_eq!(cloud_item.state.time_offset, 1235);
+        assert_eq!(cloud_item.state.duration, 3600000);
+        assert_eq!(cloud_item.state.video_id.as_deref(), Some("tt999:1:3"));
+
+        let wire = cloud_library_change(&cloud_item);
+        assert_eq!(wire["state"]["video_id"].as_str(), Some("tt999:1:3"));
+        assert_eq!(wire["state"]["videoId"].as_str(), Some("tt999:1:3"));
+
+        assert!(is_newer_ts(
+            "2026-12-16T10:00:00.500Z",
+            "2026-12-16T10:00:00Z"
+        ));
+        assert!(!is_newer_ts(
+            "2026-12-16T10:00:00Z",
+            "2026-12-16T10:00:00.500Z"
+        ));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

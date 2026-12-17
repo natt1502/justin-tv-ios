@@ -19,6 +19,8 @@ import androidx.media3.ui.PlayerView
 class PictureZoom(private val playerView: PlayerView) {
     private val frame: View get() = playerView.findViewById(androidx.media3.ui.R.id.exo_content_frame)
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var released = false
     var mode = "off"
         private set
 
@@ -32,26 +34,34 @@ class PictureZoom(private val playerView: PlayerView) {
         if (zoom == "auto") measure(0)
     }
 
-    fun release() = handler.removeCallbacksAndMessages(null)
+    fun release() {
+        released = true
+        handler.removeCallbacksAndMessages(null)
+    }
 
     private fun apply(scale: Float, x: Float, y: Float) {
         frame.animate().scaleX(scale).scaleY(scale).translationX(x).translationY(y).setDuration(220).start()
     }
 
     private fun measure(attempt: Int) {
-        if (mode != "auto" || attempt > 8 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (released || mode != "auto" || attempt > 8 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val surface = playerView.videoSurfaceView as? SurfaceView ?: return
         val bitmap = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
         try {
             PixelCopy.request(surface, bitmap, { result ->
+                if (released) {
+                    bitmap.recycle()
+                    return@request
+                }
                 val bars = if (result == PixelCopy.SUCCESS) bars(bitmap) else null
                 bitmap.recycle()
+                if (released) return@request
                 if (bars == null) handler.postDelayed({ measure(attempt + 1) }, 2000)
                 else fill(bars[0], bars[1], bars[2], bars[3])
             }, handler)
         } catch (_: IllegalArgumentException) {
             bitmap.recycle()
-            handler.postDelayed({ measure(attempt + 1) }, 2000) // no picture yet
+            if (!released) handler.postDelayed({ measure(attempt + 1) }, 2000) // no picture yet
         }
     }
 

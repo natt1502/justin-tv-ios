@@ -1,5 +1,6 @@
 package vn.justindo.tv.ui
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
@@ -240,6 +241,7 @@ object SettingsDialog {
             clearOfflineBtn.isEnabled = false
             scope.launch {
                 val deleted = OfflineSubtitleTranslator.clearDownloadedModels()
+                if (!dialog.isShowing) return@launch
                 clearOfflineBtn.isEnabled = true
                 Toast.makeText(context, I18n.offlineAiSubClearedToast(deleted), Toast.LENGTH_SHORT).show()
             }
@@ -302,8 +304,12 @@ object SettingsDialog {
             otaBtn.text = I18n.otaChecking
             scope.launch {
                 val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
-                otaBtn.isEnabled = true
-                otaBtn.text = "⬆ ${I18n.otaCheckTitle}"
+                val act = context as? Activity
+                if (act != null && (act.isFinishing || act.isDestroyed)) return@launch
+                if (dialog.isShowing) {
+                    otaBtn.isEnabled = true
+                    otaBtn.text = "⬆ ${I18n.otaCheckTitle}"
+                }
                 res.onSuccess { info ->
                     if (info != null) {
                         AppUpdater.showUpdateDialog(context, scope, info)

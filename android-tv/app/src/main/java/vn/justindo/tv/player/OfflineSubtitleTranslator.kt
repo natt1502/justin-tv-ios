@@ -24,8 +24,14 @@ class OfflineSubtitleTranslator {
     private val translators = ConcurrentHashMap<String, Translator>()
     private val readyModels = ConcurrentHashMap<String, Boolean>()
     private val downloadingModels = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var closed = false
 
     fun prefetch(sourceLang: String?, targetLang: String, onComplete: (() -> Unit)? = null) {
+        if (closed) {
+            onComplete?.invoke()
+            return
+        }
         val dst = normalizeLangCode(targetLang) ?: run { onComplete?.invoke(); return }
         val src = normalizeLangCode(sourceLang) ?: TranslateLanguage.ENGLISH
         if (src == dst) {
@@ -42,15 +48,26 @@ class OfflineSubtitleTranslator {
             return
         }
         val translator = getOrCreateTranslator(key, src, dst)
+        if (closed) {
+            downloadingModels.remove(key)
+            runCatching { translator.close() }
+            onComplete?.invoke()
+            return
+        }
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
-                readyModels[key] = true
                 downloadingModels.remove(key)
-                Log.i(TAG, "ML Kit model ready: $key")
+                if (closed) {
+                    runCatching { translator.close() }
+                } else {
+                    readyModels[key] = true
+                    Log.i(TAG, "ML Kit model ready: $key")
+                }
                 onComplete?.invoke()
             }
             .addOnFailureListener { err ->
                 downloadingModels.remove(key)
+                if (closed) runCatching { translator.close() }
                 Log.d(TAG, "ML Kit model download failed ($key): ${err.message}")
                 onComplete?.invoke()
             }
@@ -58,11 +75,16 @@ class OfflineSubtitleTranslator {
 
     suspend fun translate(text: String, sourceLang: String?, targetLang: String): String? =
         withContext(Dispatchers.IO) {
+            if (closed) return@withContext null
             val trimmed = text.trim()
             if (trimmed.isEmpty()) return@withContext null
 
             val dst = normalizeLangCode(targetLang) ?: return@withContext null
-            val src = normalizeLangCode(sourceLang) ?: TranslateLanguage.ENGLISH
+            val parsedSrc = normalizeLangCode(sourceLang)
+            if (parsedSrc == null && containsNonLatinScript(trimmed)) {
+                return@withContext null
+            }
+            val src = parsedSrc ?: TranslateLanguage.ENGLISH
             if (src == dst) return@withContext null
 
             val key = "$src->$dst"
@@ -70,8 +92,10 @@ class OfflineSubtitleTranslator {
                 prefetch(src, dst)
                 return@withContext null
             }
+            if (closed) return@withContext null
 
             val translator = getOrCreateTranslator(key, src, dst)
+            if (closed) return@withContext null
             runCatching {
                 Tasks.await(translator.translate(trimmed), CUE_TRANSLATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     ?.trim()
@@ -92,6 +116,7 @@ class OfflineSubtitleTranslator {
         }
 
     fun close() {
+        closed = true
         for (t in translators.values) {
             runCatching { t.close() }
         }
@@ -130,27 +155,62 @@ class OfflineSubtitleTranslator {
             }.getOrDefault(0)
         }
 
-        fun normalizeLangCode(raw: String?): String? {
-            val norm = raw?.trim()?.lowercase()?.replace('_', '-') ?: return null
-            if (norm.isEmpty() || norm == "und" || norm == "unknown") return null
+        fun containsNonLatinScript(text: String): Boolean = text.any { ch ->
+            ch.code > 0x024F && (
+                ch in '\u3040'..'\u30FF' || // Hiragana & Katakana
+                    ch in '\u4E00'..'\u9FFF' || // CJK
+                    ch in '\uAC00'..'\uD7AF' || // Hangul
+                    ch in '\u0400'..'\u04FF' || // Cyrillic
+                    ch in '\u0600'..'\u06FF' || // Arabic
+                    ch in '\u0E00'..'\u0E7F'    // Thai
+                )
+        }
 
-            val base = norm.substringBefore('-')
-            return when (base) {
-                "vi", "vie", "vietnamese" -> TranslateLanguage.VIETNAMESE
-                "en", "eng", "english" -> TranslateLanguage.ENGLISH
-                "ko", "kor", "korean" -> TranslateLanguage.KOREAN
-                "ja", "jpn", "japanese" -> TranslateLanguage.JAPANESE
-                "zh", "zho", "chi", "cmn", "chinese" -> TranslateLanguage.CHINESE
-                "fr", "fra", "fre", "french" -> TranslateLanguage.FRENCH
-                "es", "spa", "spanish" -> TranslateLanguage.SPANISH
-                "de", "deu", "ger", "german" -> TranslateLanguage.GERMAN
-                "th", "tha", "thai" -> TranslateLanguage.THAI
+        fun normalizeLangCode(raw: String?): String? {
+            val trimmed = raw?.trim()?.lowercase()?.replace('_', '-') ?: return null
+            val norm = trimmed
+                .substringBefore('·')
+                .substringBefore('(')
+                .substringBefore('[')
+                .substringBefore(',')
+                .trim()
+            if (norm.isEmpty() || norm == "und" || norm == "unknown" || norm == "auto") return null
+
+            return when (norm) {
+                "vi", "vie", "vietnamese", "tiếng việt" -> TranslateLanguage.VIETNAMESE
+                "en", "eng", "english", "tiếng anh" -> TranslateLanguage.ENGLISH
+                "ko", "kor", "korean", "한국어", "tiếng hàn" -> TranslateLanguage.KOREAN
+                "ja", "jpn", "japanese", "日本語", "tiếng nhật" -> TranslateLanguage.JAPANESE
+                "zh", "zho", "chi", "cmn", "chinese", "中文", "tiếng trung" -> TranslateLanguage.CHINESE
+                "fr", "fra", "fre", "french", "tiếng pháp" -> TranslateLanguage.FRENCH
+                "es", "spa", "spanish", "tiếng tây ban nha" -> TranslateLanguage.SPANISH
+                "de", "deu", "ger", "german", "tiếng đức" -> TranslateLanguage.GERMAN
+                "th", "tha", "thai", "tiếng thái" -> TranslateLanguage.THAI
                 "id", "ind", "indonesian" -> TranslateLanguage.INDONESIAN
-                "ru", "rus", "russian" -> TranslateLanguage.RUSSIAN
+                "ru", "rus", "russian", "tiếng nga" -> TranslateLanguage.RUSSIAN
                 "pt", "por", "portuguese" -> TranslateLanguage.PORTUGUESE
                 "it", "ita", "italian" -> TranslateLanguage.ITALIAN
                 "ar", "ara", "arabic" -> TranslateLanguage.ARABIC
-                else -> TranslateLanguage.fromLanguageTag(base)
+                else -> {
+                    val base = norm.substringBefore('-')
+                    when (base) {
+                        "vi", "vie" -> TranslateLanguage.VIETNAMESE
+                        "en", "eng" -> TranslateLanguage.ENGLISH
+                        "ko", "kor" -> TranslateLanguage.KOREAN
+                        "ja", "jpn" -> TranslateLanguage.JAPANESE
+                        "zh", "zho", "chi", "cmn" -> TranslateLanguage.CHINESE
+                        "fr", "fra", "fre" -> TranslateLanguage.FRENCH
+                        "es", "spa" -> TranslateLanguage.SPANISH
+                        "de", "deu", "ger" -> TranslateLanguage.GERMAN
+                        "th", "tha" -> TranslateLanguage.THAI
+                        "id", "ind" -> TranslateLanguage.INDONESIAN
+                        "ru", "rus" -> TranslateLanguage.RUSSIAN
+                        "pt", "por" -> TranslateLanguage.PORTUGUESE
+                        "it", "ita" -> TranslateLanguage.ITALIAN
+                        "ar", "ara" -> TranslateLanguage.ARABIC
+                        else -> TranslateLanguage.fromLanguageTag(base)
+                    }
+                }
             }
         }
     }

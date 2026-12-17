@@ -31,8 +31,7 @@ object JustinCore {
         val req = JSONObject().put("cmd", cmd).put("payload", payload)
         val raw = nativeCall(req.toString())
         val obj = runCatching { JSONObject(raw) }.getOrNull()
-            ?: return@withContext JSONObject().put("ok", false)
-                .put("error", JSONObject().put("code", "PARSE").put("message", "Lỗi đọc JSON từ lõi Rust"))
+            ?: throw CoreException("PARSE", "Lỗi đọc JSON từ lõi Rust")
         if (!obj.optBoolean("ok", false)) {
             val err = obj.optJSONObject("error")
             throw CoreException(

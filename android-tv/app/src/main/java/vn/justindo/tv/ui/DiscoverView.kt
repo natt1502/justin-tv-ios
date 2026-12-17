@@ -16,8 +16,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.DiscoverCatalog
 import vn.justindo.tv.core.I18n
@@ -67,6 +69,7 @@ class DiscoverView(
     private var loading = false
     private var canLoadMore = true
     private var initialized = false
+    private var fetchJob: Job? = null
     private val adapter = GridAdapter()
 
     init {
@@ -112,6 +115,33 @@ class DiscoverView(
         }
     }
 
+    fun reset() {
+        fetchJob?.cancel()
+        fetchJob = null
+        loading = false
+        initialized = false
+        catalogs = emptyList()
+        selectedCatIdx = 0
+        selectedGenre = null
+        canLoadMore = true
+        items.clear()
+        adapter.notifyDataSetChanged()
+        catRow.removeAllViews()
+        genreRow.removeAllViews()
+        spinner.visibility = View.GONE
+        emptyText.visibility = View.GONE
+        prefetcher.clearSession()
+    }
+
+    fun resetAndReload() {
+        val wasInit = initialized
+        reset()
+        if (wasInit || visibility == View.VISIBLE) {
+            initialized = true
+            fetch(reset = true)
+        }
+    }
+
     fun focusFirstControl(): Boolean {
         val target = (0 until catRow.childCount).map { catRow.getChildAt(it) }
             .firstOrNull { it.tag as? Boolean == true }
@@ -146,7 +176,8 @@ class DiscoverView(
     }
 
     private fun fetch(reset: Boolean) {
-        if (loading) return
+        if (!reset && loading) return
+        if (reset) fetchJob?.cancel()
         loading = true
         if (reset) {
             items.clear()
@@ -156,7 +187,7 @@ class DiscoverView(
             emptyText.visibility = View.GONE
         }
         val skip = if (reset) 0 else items.size
-        scope.launch {
+        fetchJob = scope.launch {
             val res = runCatching { JustinCore.loadDiscover(selectedCatIdx, selectedGenre, skip) }
             loading = false
             spinner.visibility = View.GONE
@@ -335,7 +366,10 @@ class DiscoverView(
             boundPos = pos
             nameView.text = c.name
             val art = c.poster ?: c.background
-            if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)
+            if (!art.isNullOrBlank()) img.load(art) else {
+                img.dispose()
+                img.setImageDrawable(null)
+            }
         }
     }
 }

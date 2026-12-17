@@ -17,20 +17,24 @@ class DisplayFrameRate(
 ) {
     private var originalModeId: Int = 0
     private var appliedFps: Float = 0f
+    private var appliedSurfaceHash: Int = 0
 
     fun applyForVideo(frameRate: Float, surface: Surface?) {
         if (!enabled) return
         if (frameRate <= 1f || frameRate > 125f) return
-        if (abs(frameRate - appliedFps) < 0.05f) return
-        appliedFps = frameRate
+        val surfValid = surface != null && surface.isValid
+        val surfHash = if (surfValid) System.identityHashCode(surface) else 0
+        if (abs(frameRate - appliedFps) < 0.05f && (!surfValid || surfHash == appliedSurfaceHash)) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surface != null && surface.isValid) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surfValid && surface != null) {
             runCatching {
                 surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                appliedSurfaceHash = surfHash
             }.onFailure { err ->
                 Log.d(TAG, "setFrameRate skipped: ${err.message}")
             }
         }
+        appliedFps = frameRate
 
         runCatching {
             val display = currentDisplay() ?: return@runCatching

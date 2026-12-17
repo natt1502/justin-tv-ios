@@ -20,8 +20,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.HomeData
@@ -91,6 +93,8 @@ class HomeView(
     private var appliedSignature = ""
     private var loadedOnce = false
     private var isFetching = false
+    private var fetchJob: Job? = null
+    private var animationsActive = true
     private var lastTranslucent = true
 
     val isReady: Boolean get() = loadedOnce
@@ -135,8 +139,11 @@ class HomeView(
     }
 
     fun load(force: Boolean = false, quiet: Boolean = false) {
-        if (isFetching) return
-        if (loadedOnce && !force) return
+        if (!force && (isFetching || loadedOnce)) return
+        if (force && isFetching) {
+            fetchJob?.cancel()
+            isFetching = false
+        }
         isFetching = true
         if (force && !quiet) {
             appliedSignature = ""
@@ -147,7 +154,7 @@ class HomeView(
             loadingBox.visibility = View.VISIBLE
             errorBox.visibility = View.GONE
         }
-        scope.launch {
+        fetchJob = scope.launch {
             if (tryCacheFirst) {
                 val cached = runCatching { JustinCore.loadHomeCached() }.getOrNull()
                 if (cached != null) {
@@ -170,7 +177,14 @@ class HomeView(
         }
     }
 
+    fun setAnimationsActive(active: Boolean) {
+        animationsActive = active
+        val spot = recycler.findViewHolderForAdapterPosition(0) as? SpotlightHolder ?: return
+        if (active) spot.startAutoRotate() else spot.stopAutoRotate()
+    }
+
     override fun onDetachedFromWindow() {
+        setAnimationsActive(false)
         prefetcher.cancel()
         super.onDetachedFromWindow()
     }
@@ -249,6 +263,9 @@ class HomeView(
             for (r in data.rows) {
                 if (r.items.isNotEmpty()) add(Section.PosterRow(r.title, r.items))
             }
+        }
+        if (sections.size != list.size) {
+            lastCardPosBySection.clear()
         }
         sections = list
         val firstLoad = !loadedOnce
@@ -349,7 +366,7 @@ class HomeView(
         private val rotateHandler = Handler(Looper.getMainLooper())
         private val rotateTask = object : Runnable {
             override fun run() {
-                if (!GpuProfile.lowGpu && items.size > 1 && root.isAttachedToWindow) {
+                if (animationsActive && !GpuProfile.lowGpu && items.size > 1 && root.isAttachedToWindow && visibility == View.VISIBLE) {
                     index = (index + 1) % items.size
                     paintSlide()
                     rotateHandler.postDelayed(this, 9000L)
@@ -463,8 +480,12 @@ class HomeView(
             items = list
             if (index >= items.size) index = 0
             paintSlide()
+            startAutoRotate()
+        }
+
+        fun startAutoRotate() {
             stopAutoRotate()
-            if (!GpuProfile.lowGpu && items.size > 1) {
+            if (animationsActive && !GpuProfile.lowGpu && items.size > 1) {
                 rotateHandler.postDelayed(rotateTask, 9000L)
             }
         }
@@ -698,12 +719,12 @@ class HomeView(
                     I18n.actionMenuDismissCw -> scope.launch {
                         runCatching { JustinCore.dismissContinueWatching(card.id) }
                         WatchNext.remove(context, card.id)
-                        load(force = true)
+                        load(force = true, quiet = true)
                     }
                     I18n.actionMenuMarkWatched -> scope.launch {
                         runCatching { JustinCore.markWatched(card.id, card.type, card.name) }
                         WatchNext.remove(context, card.id)
-                        load(force = true)
+                        load(force = true, quiet = true)
                     }
                 }
             }
@@ -729,6 +750,7 @@ class HomeView(
             if (!url.isNullOrBlank()) {
                 img.load(url)
             } else {
+                img.dispose()
                 img.setImageDrawable(null)
             }
             if (!card.episodeLabel.isNullOrBlank()) {

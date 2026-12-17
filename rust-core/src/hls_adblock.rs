@@ -227,26 +227,33 @@ pub fn clean_playlist(raw: &str, playlist_url: &str) -> CleanHlsResult {
         .any(|s| s.key_line.to_ascii_uppercase().contains("METHOD=AES-128"));
 
     let mut drop_block = vec![false; blocks.len()];
-    for (b_idx, blk) in blocks.iter().enumerate() {
-        let blk_secs: f64 = blk.iter().map(|&i| segments[i].duration).sum();
-        let any_ad_name = blk.iter().any(|&i| segments[i].ad_named);
-        let all_method_none = blk.iter().all(|&i| segments[i].method_none);
-        let foreign_dir = !main_dir.is_empty()
-            && blk
-                .iter()
-                .all(|&i| !segments[i].dir_prefix.is_empty() && segments[i].dir_prefix != main_dir);
+    let single_block = blocks.len() <= 1;
+    if !single_block {
+        for (b_idx, blk) in blocks.iter().enumerate() {
+            let blk_secs: f64 = blk.iter().map(|&i| segments[i].duration).sum();
+            let any_ad_name = blk.iter().any(|&i| segments[i].ad_named);
+            let all_method_none = blk.iter().all(|&i| segments[i].method_none);
+            let foreign_dir = !main_dir.is_empty()
+                && blk.iter().all(|&i| {
+                    !segments[i].dir_prefix.is_empty() && segments[i].dir_prefix != main_dir
+                });
 
-        if any_ad_name
-            || (has_aes_movie && all_method_none && blk.len() <= 8)
-            || (foreign_dir && blk.len() <= 5 && blk_secs <= 32.0)
-        {
-            drop_block[b_idx] = true;
+            if any_ad_name
+                || (has_aes_movie && all_method_none && blk.len() <= 8)
+                || (foreign_dir && blk.len() <= 5 && blk_secs <= 32.0)
+            {
+                drop_block[b_idx] = true;
+            }
         }
     }
 
     let mut removed_segments = 0usize;
     let mut removed_seconds = 0.0f64;
+    let mut kept_segments = 0usize;
     let mut out_lines = header_lines;
+    if drop_block.first().copied().unwrap_or(false) {
+        out_lines.retain(|l| !l.starts_with("#EXT-X-KEY:") && !l.starts_with("#EXT-X-MAP:"));
+    }
     let mut emitted_key = out_lines
         .iter()
         .rev()
@@ -280,6 +287,12 @@ pub fn clean_playlist(raw: &str, playlist_url: &str) -> CleanHlsResult {
 
         for &i in blk {
             let seg = &segments[i];
+            if single_block && seg.ad_named {
+                removed_segments += 1;
+                removed_seconds += seg.duration;
+                continue;
+            }
+            kept_segments += 1;
             if !seg.key_line.is_empty() && seg.key_line != emitted_key {
                 let has_key_in_meta = seg.meta_lines.iter().any(|l| l.starts_with("#EXT-X-KEY:"));
                 if !has_key_in_meta {
@@ -317,6 +330,14 @@ pub fn clean_playlist(raw: &str, playlist_url: &str) -> CleanHlsResult {
             });
         }
         last_kept_block = Some(b_idx);
+    }
+
+    if kept_segments == 0 {
+        return CleanHlsResult {
+            playlist: raw.to_string(),
+            removed_segments: 0,
+            removed_seconds: 0.0,
+        };
     }
 
     out_lines.extend(footer_lines);
@@ -372,5 +393,46 @@ mod tests {
             .playlist
             .contains(r#"#EXT-X-MAP:URI="https://cdn.example.com/init.mp4""#));
         assert!(res.playlist.contains("seg_12.ts"));
+    }
+
+    #[test]
+    fn test_clean_playlist_single_block_keeps_movie_and_drops_preroll_ad_key() {
+        let mut single_lines = vec!["#EXTM3U".to_string(), "#EXT-X-TARGETDURATION:6".to_string()];
+        for i in 0..5 {
+            single_lines.push("#EXTINF:6.0,".to_string());
+            single_lines.push(format!("https://cdn.example.com/movie/seg_{i}.ts"));
+        }
+        single_lines.push("#EXTINF:5.0,".to_string());
+        single_lines.push("https://cdn.example.com/convertv7/ad_1.ts".to_string());
+        single_lines.push("#EXTINF:6.0,".to_string());
+        single_lines.push("https://cdn.example.com/movie/seg_5.ts".to_string());
+        single_lines.push("#EXT-X-ENDLIST".to_string());
+        let res = clean_playlist(
+            &single_lines.join("\n"),
+            "https://cdn.example.com/index.m3u8",
+        );
+        assert_eq!(res.removed_segments, 1);
+        assert!(res.playlist.contains("seg_0.ts"));
+        assert!(res.playlist.contains("seg_5.ts"));
+        assert!(!res.playlist.contains("convertv7/ad_1.ts"));
+
+        let mut pre_lines = vec![
+            "#EXTM3U".to_string(),
+            "#EXT-X-KEY:METHOD=NONE".to_string(),
+            "#EXTINF:5.0,".to_string(),
+            "https://cdn.example.com/ads/pre_1.ts".to_string(),
+            "#EXT-X-DISCONTINUITY".to_string(),
+            r#"#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/real.key""#.to_string(),
+        ];
+        for i in 0..6 {
+            pre_lines.push("#EXTINF:6.0,".to_string());
+            pre_lines.push(format!("https://cdn.example.com/movie/m_{i}.ts"));
+        }
+        pre_lines.push("#EXT-X-ENDLIST".to_string());
+        let res2 = clean_playlist(&pre_lines.join("\n"), "https://cdn.example.com/index.m3u8");
+        assert_eq!(res2.removed_segments, 1);
+        assert!(!res2.playlist.contains("METHOD=NONE"));
+        assert!(res2.playlist.contains("real.key"));
+        assert!(res2.playlist.contains("m_0.ts"));
     }
 }

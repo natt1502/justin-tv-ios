@@ -2,6 +2,7 @@ package vn.justindo.tv.player
 
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -171,25 +172,29 @@ object PlayerLauncher {
         tmdbId: String?,
         imdbId: String? = null,
         preferredGroup: String?
-    ): Result<Unit> = coroutineScope {
-        val detailDeferred = async { JustinCore.loadDetail(metaType, metaId) }
-        val streamsDeferred = async {
-            JustinCore.loadStreams(
-                type = metaType,
-                id = metaId,
-                videoId = targetVideoId,
-                title = title,
-                tmdbId = tmdbId,
-                imdbId = imdbId,
-                preferredGroup = preferredGroup
-            )
+    ): Result<Unit> = runCatching {
+        coroutineScope {
+            val detailDeferred = async { JustinCore.loadDetail(metaType, metaId) }
+            val streamsDeferred = async {
+                JustinCore.loadStreams(
+                    type = metaType,
+                    id = metaId,
+                    videoId = targetVideoId,
+                    title = title,
+                    tmdbId = tmdbId,
+                    imdbId = imdbId,
+                    preferredGroup = preferredGroup
+                )
+            }
+            val detail = detailDeferred.await()
+            val streams = streamsDeferred.await()
+            val picked = streams.quickPick ?: streams.streams.firstOrNull()
+                ?: throw IllegalStateException(I18n.nextEpisodeUnavailable)
+            val ep = detail.episodes.find { it.id == targetVideoId }
+            val sub = if (ep != null) I18n.seasonEpFull(ep.season, ep.episode, ep.title) else ""
+            launch(context, detail, picked, targetVideoId, sub, 0L, detail.episodes).getOrThrow()
         }
-        val detail = detailDeferred.await()
-        val streams = streamsDeferred.await()
-        val picked = streams.quickPick ?: streams.streams.firstOrNull()
-            ?: return@coroutineScope Result.failure(IllegalStateException(I18n.nextEpisodeUnavailable))
-        val ep = detail.episodes.find { it.id == targetVideoId }
-        val sub = if (ep != null) I18n.seasonEpFull(ep.season, ep.episode, ep.title) else ""
-        launch(context, detail, picked, targetVideoId, sub, 0L, detail.episodes)
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
     }
 }

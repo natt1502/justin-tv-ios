@@ -43,8 +43,8 @@ class SoundMode : BaseAudioProcessor() {
     }
 
     @Volatile var mode = MODES[0]
-        set(value) { field = value; retune = true }
-    @Volatile private var retune = true
+    private var tunedMode: Mode? = null
+    private var tunedRate: Int = 0
 
     private class Biquad {
         var b0 = 1f; var b1 = 0f; var b2 = 0f; var a1 = 0f; var a2 = 0f
@@ -74,14 +74,30 @@ class SoundMode : BaseAudioProcessor() {
         peak.size(input.channelCount)
         attack = exp(-1.0 / (input.sampleRate * 0.005)).toFloat()
         release = exp(-1.0 / (input.sampleRate * 0.12)).toFloat()
-        retune = true
+        tunedMode = null
+        tunedRate = 0
         return input
     }
 
-    private fun tune(rate: Int) {
-        retune = false
+    override fun onFlush() {
+        super.onFlush()
+        envelope = 0f
+        shelf.z1.fill(0f)
+        shelf.z2.fill(0f)
+        peak.z1.fill(0f)
+        peak.z2.fill(0f)
+    }
+
+    override fun onReset() {
+        super.onReset()
+        envelope = 0f
+        tunedMode = null
+        tunedRate = 0
+    }
+
+    private fun tune(rate: Int, m: Mode) {
         // Low shelf at 200 Hz and a peak at 2.5 kHz (RBJ's cookbook)
-        val lowGain = 10.0.pow(mode.low / 40.0)
+        val lowGain = 10.0.pow(m.low / 40.0)
         var w = 2 * PI * 200 / rate
         var alpha = sin(w) / 2 * sqrt(2.0)
         val root = 2 * sqrt(lowGain) * alpha
@@ -93,7 +109,7 @@ class SoundMode : BaseAudioProcessor() {
             -2 * ((lowGain - 1) + (lowGain + 1) * cos(w)),
             (lowGain + 1) + (lowGain - 1) * cos(w) - root,
         )
-        val peakGain = 10.0.pow(mode.presence / 40.0)
+        val peakGain = 10.0.pow(m.presence / 40.0)
         w = 2 * PI * 2500 / rate
         alpha = sin(w) / 2
         peak.set(1 + alpha * peakGain, -2 * cos(w), 1 - alpha * peakGain, 1 + alpha / peakGain, -2 * cos(w), 1 - alpha / peakGain)
@@ -108,7 +124,11 @@ class SoundMode : BaseAudioProcessor() {
             out.flip()
             return
         }
-        if (retune) tune(inputAudioFormat.sampleRate)
+        if (m !== tunedMode || inputAudioFormat.sampleRate != tunedRate) {
+            tune(inputAudioFormat.sampleRate, m)
+            tunedMode = m
+            tunedRate = inputAudioFormat.sampleRate
+        }
         val channels = inputAudioFormat.channelCount
         val frame = FloatArray(channels)
         val samples = input.order(ByteOrder.nativeOrder())

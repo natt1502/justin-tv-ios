@@ -75,14 +75,8 @@ pub fn episode_fallback_title(ep: i32, app_lang: &str) -> String {
     }
 }
 
-pub fn genre_label(raw: &str, app_lang: &str) -> String {
-    let trimmed = to_nfc(raw.trim());
-    if trimmed.is_empty() {
-        return trimmed;
-    }
-    let lang = norm_app_lang(app_lang);
-    let folded = fold_vi(&trimmed);
-    let canonical = match folded.as_str() {
+fn match_genre_canonical(key: &str) -> Option<&'static str> {
+    match key {
         "action" | "phim hanh dong" | "hanh dong" | "액션" | "アクション" | "动作" => {
             Some("action")
         }
@@ -155,13 +149,24 @@ pub fn genre_label(raw: &str, app_lang: &str) -> String {
         "biography" | "tieu su" => Some("biography"),
         "sport" | "sports" | "the thao" => Some("sport"),
         _ => {
-            if folded.contains("sci fi") || folded.contains("khoa hoc vien tuong") {
+            if key.contains("sci fi") || key.contains("khoa hoc vien tuong") {
                 Some("scifi")
             } else {
                 None
             }
         }
-    };
+    }
+}
+
+pub fn genre_label(raw: &str, app_lang: &str) -> String {
+    let trimmed = to_nfc(raw.trim());
+    if trimmed.is_empty() {
+        return trimmed;
+    }
+    let lang = norm_app_lang(app_lang);
+    let low_trimmed = trimmed.to_lowercase();
+    let folded = fold_vi(&trimmed);
+    let canonical = match_genre_canonical(&low_trimmed).or_else(|| match_genre_canonical(&folded));
 
     let Some(key) = canonical else {
         return trimmed;
@@ -619,5 +624,8 @@ mod tests {
         );
         assert_eq!(genre_label("Phim Miền Tây", "zh"), "西部");
         assert_eq!(genre_label("Phim Nhạc", "en"), "Music");
+        assert_eq!(genre_label("액션", "vi"), "Hành động");
+        assert_eq!(genre_label("アクション", "en"), "Action");
+        assert_eq!(genre_label("动作", "vi"), "Hành động");
     }
 }

@@ -67,6 +67,8 @@ object TorrentEngine {
     private lateinit var dir: File
     private lateinit var metaDir: File
     private val worker = Executors.newSingleThreadExecutor()
+    private val fetchExecutor = Executors.newFixedThreadPool(2)
+    private val stateLock = Any()
 
     /** The torrent being played */
     private class Active(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val file: Int, val path: File) {
@@ -181,12 +183,21 @@ object TorrentEngine {
     fun open(context: Context, infoHash: String, fileIdx: Int, trackers: List<String>, nameHint: String): String {
         ensure(context)
         val hash = infoHash.lowercase()
-        val current = active
-        if (current == null || current.hash != hash) {
+        val needsStart = synchronized(stateLock) {
+            val current = active
+            if (current != null && current.hash == hash && !current.closed) {
+                false
+            } else {
+                true
+            }
+        }
+        if (needsStart) {
             close()
-            opening = hash
-            failure = null
-            worker.execute { start(hash, fileIdx, trackers, nameHint) }
+            synchronized(stateLock) {
+                opening = hash
+                failure = null
+            }
+            fetchExecutor.execute { start(hash, fileIdx, trackers, nameHint) }
         }
         return "http://127.0.0.1:${server!!.listeningPort}/t/$hash"
     }
@@ -194,6 +205,7 @@ object TorrentEngine {
     private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String) {
         val s = session ?: return
         try {
+            if (synchronized(stateLock) { opening != hash }) return
             val allTrackers = sanitizeTrackers(trackers)
             val magnet = buildString {
                 append("magnet:?xt=urn:btih:").append(hash)
@@ -212,9 +224,11 @@ object TorrentEngine {
                     old?.forEach { it.delete() }
                 }
             }
-            if (opening != hash) return
+            if (synchronized(stateLock) { opening != hash }) return
             if (bytes == null) {
-                failure = I18n.torrentNoSeeders
+                synchronized(stateLock) {
+                    if (opening == hash) failure = I18n.torrentNoSeeders
+                }
                 return
             }
             val info = TorrentInfo.bdecode(bytes)
@@ -223,13 +237,19 @@ object TorrentEngine {
             val avail = runCatching { android.os.StatFs(dir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
             val needed = minOf(files.fileSize(pick), 512L * 1024L * 1024L) + 180L * 1024L * 1024L
             if (avail < needed) {
-                failure = I18n.torrentLowStorage(needed / 1048576)
+                synchronized(stateLock) {
+                    if (opening == hash) failure = I18n.torrentLowStorage(needed / 1048576)
+                }
                 return
             }
+            if (synchronized(stateLock) { opening != hash }) return
             // only the file being watched is downloaded
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
             s.download(info, dir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            val handle = s.find(Sha1Hash.parseHex(hash)) ?: run { failure = I18n.torrentInitError; return }
+            val handle = s.find(Sha1Hash.parseHex(hash)) ?: run {
+                synchronized(stateLock) { if (opening == hash) failure = I18n.torrentInitError }
+                return
+            }
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
             // the torrent's details don't carry the trackers: give them back, and ask them for peers now
             for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
@@ -249,12 +269,25 @@ object TorrentEngine {
                 handle.setPieceDeadline(p, 400)
             }
             a.unlockWindow(a.firstPiece)
-            if (opening != hash) { s.remove(handle, SessionHandle.DELETE_FILES); return }
-            active = a
+            val accepted = synchronized(stateLock) {
+                if (opening != hash) {
+                    false
+                } else {
+                    active = a
+                    true
+                }
+            }
+            if (!accepted) {
+                a.closed = true
+                try { s.remove(handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
+                return
+            }
             Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB), dhtNodes=${s.dhtNodes()}")
         } catch (e: Exception) {
             Log.w(TAG, "couldn't open $hash", e)
-            failure = I18n.torrentOpenError
+            synchronized(stateLock) {
+                if (opening == hash) failure = I18n.torrentOpenError
+            }
         }
     }
 
@@ -269,10 +302,13 @@ object TorrentEngine {
 
     /** Stops the download and deletes it */
     fun close() {
-        opening = null
-        val a = active ?: return
-        active = null
-        a.closed = true
+        val a = synchronized(stateLock) {
+            opening = null
+            val prev = active
+            active = null
+            prev?.closed = true
+            prev
+        } ?: return
         try { session?.remove(a.handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
         worker.execute { if (active == null) runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } } }
         Log.i(TAG, "closed ${a.hash}")
@@ -318,9 +354,17 @@ object TorrentEngine {
     fun videoHashInfo(): VideoHashInfo? {
         val a = active ?: return null
         if (a.closed || a.size < 131_072L || !a.path.exists()) return null
-        val firstPiece = (a.offset / a.pieceLength).toInt()
-        val lastPiece = ((a.offset + a.size - 1) / a.pieceLength).toInt()
-        if (!a.handle.havePiece(firstPiece) || !a.handle.havePiece(lastPiece)) return null
+        val pLen = a.pieceLength.toLong().coerceAtLeast(1L)
+        val headStartPiece = (a.offset / pLen).toInt()
+        val headEndPiece = ((a.offset + 65_536L - 1L) / pLen).toInt()
+        val tailStartPiece = ((a.offset + a.size - 65_536L) / pLen).toInt()
+        val tailEndPiece = ((a.offset + a.size - 1L) / pLen).toInt()
+        for (p in headStartPiece..headEndPiece) {
+            if (!a.handle.havePiece(p)) return null
+        }
+        for (p in tailStartPiece..tailEndPiece) {
+            if (!a.handle.havePiece(p)) return null
+        }
         return runCatching {
             val head = ByteArray(65_536)
             val tail = ByteArray(65_536)

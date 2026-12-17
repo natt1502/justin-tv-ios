@@ -109,7 +109,16 @@ class LoginView(
         emailInput.post { emailInput.requestFocus() }
     }
 
+    fun reset() {
+        emailInput.setText("")
+        passInput.setText("")
+        setLoading(false)
+        statusText.text = ""
+        statusText.visibility = View.GONE
+    }
+
     private fun submit() {
+        if (!loginBtn.isEnabled) return
         val email = emailInput.text?.toString()?.trim().orEmpty()
         val pass = passInput.text?.toString().orEmpty()
         if (email.isEmpty() || pass.isEmpty()) {

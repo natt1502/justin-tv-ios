@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
+
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -51,9 +54,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
-    let tmp = path.with_extension("tmp");
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("write tmp: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename tmp: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename tmp: {e}"));
+    }
     Ok(())
 }
 
@@ -187,6 +194,9 @@ impl DiskCache {
         if let Ok(entries) = fs::read_dir(&self.cache_dir) {
             for ent in entries.flatten() {
                 let p = ent.path();
+                if p.file_name().is_some_and(|n| n == "translations.json") {
+                    continue;
+                }
                 if p.extension().is_some_and(|e| e == "json" || e == "tmp") {
                     let _ = fs::remove_file(p);
                 }

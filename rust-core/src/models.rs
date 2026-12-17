@@ -336,22 +336,57 @@ pub struct SubtitleItem {
     pub release_hint: Option<String>,
 }
 
+fn deserialize_i64_flexible<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| n.as_f64().map(|f| f.round() as i64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+fn deserialize_opt_string_or_num<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryState {
     #[serde(default)]
     pub last_watched: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_i64_flexible")]
     pub time_offset: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_i64_flexible")]
     pub duration: i64,
-    #[serde(default)]
+    #[serde(default, alias = "video_id")]
     pub video_id: Option<String>,
     #[serde(default)]
     pub flagged_watched: i32,
     #[serde(default)]
     pub times_watched: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_i64_flexible")]
     pub overall_time_watched: i64,
 }
 
@@ -366,7 +401,7 @@ pub struct LibraryItem {
     pub media_type: String,
     #[serde(default)]
     pub poster: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string_or_num")]
     pub year: Option<String>,
     #[serde(default)]
     pub removed: bool,

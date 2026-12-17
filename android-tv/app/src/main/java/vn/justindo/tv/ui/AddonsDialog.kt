@@ -18,6 +18,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.AddonSummary
 import vn.justindo.tv.core.I18n
@@ -41,6 +43,9 @@ object AddonsDialog {
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        val dialogJob = SupervisorJob(scope.coroutineContext[Job])
+        val dialogScope = CoroutineScope(scope.coroutineContext + dialogJob)
+        dialog.setOnDismissListener { dialogJob.cancel() }
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -68,10 +73,19 @@ object AddonsDialog {
         }
         val urlInput = UiStyles.createTvInput(context, I18n.addonsUrlHint)
         lateinit var installBtn: TextView
+        val presetChips = mutableListOf<TextView>()
+        var isBusy = false
         val spinner = ProgressBar(context).apply { visibility = View.GONE }
         val listBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
-        fun renderList(addons: List<AddonSummary>) {
+        fun setBusy(busy: Boolean) {
+            isBusy = busy
+            spinner.visibility = if (busy) View.VISIBLE else View.GONE
+            installBtn.isEnabled = !busy
+            presetChips.forEach { it.isEnabled = !busy }
+        }
+
+        fun renderList(addons: List<AddonSummary>, focusRowIdx: Int = -1) {
             listBox.removeAllViews()
             if (addons.isEmpty()) {
                 val empty = TextView(context).apply {
@@ -81,9 +95,11 @@ object AddonsDialog {
                     setPadding(0, context.dp(12), 0, context.dp(12))
                 }
                 listBox.addView(empty)
+                if (focusRowIdx >= 0) urlInput.post { urlInput.requestFocus() }
                 return
             }
-            for (ad in addons) {
+            val removeBtns = ArrayList<TextView>(addons.size)
+            for ((idx, ad) in addons.withIndex()) {
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -120,19 +136,22 @@ object AddonsDialog {
                         Toast.makeText(context, I18n.addonsCoreWarn, Toast.LENGTH_SHORT).show()
                         return@createChipButton
                     }
-                    spinner.visibility = View.VISIBLE
-                    scope.launch {
+                    if (isBusy) return@createChipButton
+                    setBusy(true)
+                    dialogScope.launch {
                         val res = runCatching { JustinCore.removeAddon(ad.transportUrl) }
-                        spinner.visibility = View.GONE
+                        if (!dialog.isShowing) return@launch
+                        setBusy(false)
                         res.onSuccess { updated ->
                             Toast.makeText(context, I18n.addonsRemovedToast(ad.name), Toast.LENGTH_SHORT).show()
-                            renderList(updated)
+                            renderList(updated, focusRowIdx = idx)
                             onChanged()
                         }.onFailure { err ->
                             Toast.makeText(context, err.message ?: I18n.addonsLoadError, Toast.LENGTH_LONG).show()
                         }
                     }
                 }
+                removeBtns.add(removeBtn)
                 row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = context.dp(10)
                 })
@@ -141,20 +160,24 @@ object AddonsDialog {
                     bottomMargin = context.dp(8)
                 })
             }
+            if (focusRowIdx >= 0 && removeBtns.isNotEmpty()) {
+                val targetBtn = removeBtns[focusRowIdx.coerceIn(0, removeBtns.lastIndex)]
+                targetBtn.post { targetBtn.requestFocus() }
+            }
         }
 
         fun doInstall(manifestUrl: String) {
+            if (isBusy) return
             val trimmed = manifestUrl.trim()
             if (trimmed.isEmpty()) {
                 Toast.makeText(context, I18n.addonsUrlHint, Toast.LENGTH_SHORT).show()
                 return
             }
-            spinner.visibility = View.VISIBLE
-            installBtn.isEnabled = false
-            scope.launch {
+            setBusy(true)
+            dialogScope.launch {
                 val res = runCatching { JustinCore.installAddon(trimmed) }
-                spinner.visibility = View.GONE
-                installBtn.isEnabled = true
+                if (!dialog.isShowing) return@launch
+                setBusy(false)
                 res.onSuccess { updated ->
                     urlInput.setText("")
                     Toast.makeText(context, I18n.addonsInstalledToast(updated.size), Toast.LENGTH_SHORT).show()
@@ -182,6 +205,7 @@ object AddonsDialog {
         val presetRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         for ((name, url) in PRESET_ADDONS) {
             val chip = UiStyles.createChipButton(context, "+ $name", false) { doInstall(url) }
+            presetChips.add(chip)
             presetRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = context.dp(8)
             })
@@ -227,8 +251,9 @@ object AddonsDialog {
         closeBtn.post { closeBtn.requestFocus() }
 
         spinner.visibility = View.VISIBLE
-        scope.launch {
+        dialogScope.launch {
             val res = runCatching { JustinCore.listAddons() }
+            if (!dialog.isShowing) return@launch
             spinner.visibility = View.GONE
             res.onSuccess { renderList(it) }
                 .onFailure { Toast.makeText(context, it.message ?: I18n.addonsLoadError, Toast.LENGTH_SHORT).show() }

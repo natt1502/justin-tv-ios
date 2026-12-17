@@ -1,5 +1,6 @@
 package vn.justindo.tv.core
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
@@ -15,9 +16,11 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,6 +28,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import vn.justindo.tv.JustinApp
 import vn.justindo.tv.player.DohOkHttpDns
 import vn.justindo.tv.ui.UiColors
 import vn.justindo.tv.ui.UiStyles
@@ -46,6 +50,7 @@ object AppUpdater {
     private const val ASSET_NAME = "justin-tv-rust.apk"
     private const val CHECK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
     private const val PREF_LAST_CHECK = "ota_last_check_ms"
+    private const val PREF_PENDING_APK = "ota_pending_apk_path"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -152,6 +157,8 @@ object AppUpdater {
     }
 
     fun showUpdateDialog(context: Context, scope: CoroutineScope, info: UpdateInfo) {
+        val act = context as? Activity
+        if (act != null && (act.isFinishing || act.isDestroyed)) return
         val sizeMb = if (info.sizeBytes > 0L) " (${"%.1f".format(info.sizeBytes / 1_048_576.0)} MB)" else ""
         val message = buildString {
             append("Justin TV Rust v").append(info.version).append(sizeMb)
@@ -180,6 +187,9 @@ object AppUpdater {
             setTextColor(UiColors.TEXT_SECONDARY)
             setLineSpacing(0f, 1.3f)
         }
+        val msgScroll = ScrollView(context).apply {
+            addView(msgView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         val installBtn = UiStyles.createActionButton(context, I18n.otaDownloadInstall, primary = true) {
             dialog.dismiss()
             downloadAndInstall(context, scope, info)
@@ -196,12 +206,21 @@ object AppUpdater {
             false
         }
 
+        val maxMsgHeight = (context.resources.displayMetrics.heightPixels * 0.36f).toInt().coerceAtLeast(context.dp(120))
         root.addView(titleView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(10)
         })
-        root.addView(msgView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        root.addView(msgScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(18)
+            height = minOf(maxMsgHeight, ViewGroup.LayoutParams.WRAP_CONTENT).let {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
         })
+        msgView.post {
+            if (msgScroll.height > maxMsgHeight) {
+                msgScroll.layoutParams = (msgScroll.layoutParams as LinearLayout.LayoutParams).apply { height = maxMsgHeight }
+            }
+        }
         root.addView(installBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(8)
         })
@@ -215,12 +234,28 @@ object AppUpdater {
         installBtn.post { installBtn.requestFocus() }
     }
 
+    fun resumePendingInstallIfReady(context: Context) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+        val pendingPath = prefs.getString(PREF_PENDING_APK, null) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appCtx.packageManager.canRequestPackageInstalls()) {
+            return
+        }
+        prefs.edit().remove(PREF_PENDING_APK).apply()
+        val file = File(pendingPath)
+        if (file.exists() && file.length() > 1_000_000L) {
+            installApk(appCtx, file)
+        }
+    }
+
     private fun downloadAndInstall(context: Context, scope: CoroutineScope, info: UpdateInfo) {
-        Toast.makeText(context, I18n.otaDownloading, Toast.LENGTH_LONG).show()
-        scope.launch {
-            val fileRes = runCatching {
-                withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val appCtx = context.applicationContext
+        val runScope = (appCtx as? JustinApp)?.appScope ?: scope
+        Toast.makeText(appCtx, I18n.otaDownloading, Toast.LENGTH_LONG).show()
+        runScope.launch {
+            val fileRes = try {
+                val downloaded = withContext(Dispatchers.IO) {
+                    val dir = File(appCtx.cacheDir, "updates").apply { mkdirs() }
                     val part = File(dir, "$ASSET_NAME.part")
                     val target = File(dir, ASSET_NAME)
                     val req = Request.Builder()
@@ -243,38 +278,60 @@ object AppUpdater {
                     }
                     target
                 }
+                Result.success(downloaded)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            fileRes.onSuccess { apkFile ->
-                installApk(context, apkFile)
-            }.onFailure { err ->
-                Log.w(TAG, "OTA download failed", err)
-                Toast.makeText(context, I18n.otaError, Toast.LENGTH_LONG).show()
+            withContext(Dispatchers.Main) {
+                fileRes.onSuccess { apkFile ->
+                    installApk(appCtx, apkFile)
+                }.onFailure { err ->
+                    Log.w(TAG, "OTA download failed", err)
+                    Toast.makeText(appCtx, I18n.otaError, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
 
     private fun installApk(context: Context, apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(context, I18n.otaNeedInstallPerm, Toast.LENGTH_LONG).show()
-            runCatching {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appCtx.packageManager.canRequestPackageInstalls()) {
+            appCtx.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_PENDING_APK, apkFile.absolutePath)
+                .apply()
+            Toast.makeText(appCtx, I18n.otaNeedInstallPerm, Toast.LENGTH_LONG).show()
+            val opened = runCatching {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
+                    Uri.parse("package:${appCtx.packageName}")
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(permIntent)
+                appCtx.startActivity(permIntent)
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching {
+                    val detailsIntent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${appCtx.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appCtx.startActivity(detailsIntent)
+                }
             }
             return
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching {
-            context.startActivity(intent)
+            appCtx.startActivity(intent)
         }.onFailure { err ->
             Log.w(TAG, "OTA install intent failed", err)
-            Toast.makeText(context, I18n.otaError, Toast.LENGTH_LONG).show()
+            Toast.makeText(appCtx, I18n.otaError, Toast.LENGTH_LONG).show()
         }
     }
 }

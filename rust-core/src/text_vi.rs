@@ -29,9 +29,10 @@ pub fn fold_vi(input: &str) -> String {
         if unicode_normalization::char::is_combining_mark(ch) {
             continue;
         }
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
-            out.push(lower);
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
         } else {
             out.push(' ');
         }

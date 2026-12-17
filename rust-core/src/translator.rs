@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ static TRANSLATE_CACHE: Lazy<RwLock<HashMap<(String, String), String>>> =
 static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static GTX_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
 static LIVE_DIRTY_COUNT: AtomicI64 = AtomicI64::new(0);
+static TR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const GTX_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 
@@ -58,9 +59,10 @@ fn flush_translation_cache() {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(bytes) = serde_json::to_vec(&snapshot) {
-        let tmp = path.with_extension("tmp");
-        if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, path);
+        let seq = TR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
 }
@@ -390,20 +392,20 @@ async fn call_gtx(client: &reqwest::Client, text: &str, target_code: &str) -> Op
 }
 
 pub async fn translate_text(client: &reqwest::Client, text: &str, app_lang: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || !needs_translation(trimmed, app_lang) {
-        return to_nfc(trimmed);
+    let trimmed = to_nfc(text.trim());
+    if trimmed.is_empty() || !needs_translation(&trimmed, app_lang) {
+        return trimmed;
     }
     let tl = target_gtx_code(app_lang);
-    if let Some(cached) = cache_get(tl, trimmed) {
+    if let Some(cached) = cache_get(tl, &trimmed) {
         return cached;
     }
-    if let Some(res) = call_gtx(client, trimmed, tl).await {
-        cache_put(tl, trimmed, &res);
+    if let Some(res) = call_gtx(client, &trimmed, tl).await {
+        cache_put(tl, &trimmed, &res);
         flush_translation_cache();
         return res;
     }
-    to_nfc(trimmed)
+    trimmed
 }
 
 fn capitalize_title(s: &str) -> String {
@@ -739,22 +741,23 @@ pub async fn translate_live_cue(
     let mut any_new_cache = false;
 
     for seg in segments {
-        if !needs_translation(&seg, app_lang) {
-            out_parts.push(to_nfc(&seg));
+        let seg_nfc = to_nfc(&seg);
+        if !needs_translation(&seg_nfc, app_lang) {
+            out_parts.push(seg_nfc);
             continue;
         }
-        if let Some(cached) = cache_get(tl, &seg) {
-            any_changed |= cached != seg;
+        if let Some(cached) = cache_get(tl, &seg_nfc) {
+            any_changed |= cached != seg_nfc;
             out_parts.push(cached);
             continue;
         }
-        if let Some(tr) = call_gtx(client, &seg, tl).await {
-            cache_put(tl, &seg, &tr);
-            any_changed |= tr != seg;
+        if let Some(tr) = call_gtx(client, &seg_nfc, tl).await {
+            cache_put(tl, &seg_nfc, &tr);
+            any_changed |= tr != seg_nfc;
             any_new_cache = true;
             out_parts.push(tr);
         } else {
-            out_parts.push(to_nfc(&seg));
+            out_parts.push(seg_nfc);
         }
     }
 
@@ -876,9 +879,13 @@ pub async fn translate_subtitle_url_to_file(
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
     let srt = format_srt_cues(&cues);
-    let tmp = out_path.with_extension("tmp");
+    let seq = TR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = out_path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp, srt.as_bytes()).map_err(|e| format!("write sub tmp failed: {e}"))?;
-    fs::rename(&tmp, out_path).map_err(|e| format!("rename sub failed: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, out_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename sub failed: {e}"));
+    }
     Ok(out_path.to_string_lossy().to_string())
 }
 

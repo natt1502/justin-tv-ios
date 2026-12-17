@@ -11,6 +11,7 @@ import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.text.TextOutput
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ class LiveSubtitleTranslator(
         activeJob?.cancel()
         activeJob = null
         generation.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
         offlineTranslator?.close()
     }
 
@@ -121,7 +123,13 @@ class LiveSubtitleTranslator(
                         offlineText
                     } else {
                         val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
-                            runCatching { JustinCore.translateCue(raw, targetLang) }.getOrNull()
+                            try {
+                                JustinCore.translateCue(raw, targetLang)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
                         }
                         if (tr != null && tr.first.isNotBlank()) {
                             memCache.put(cacheKey, tr.first)

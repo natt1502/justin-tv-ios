@@ -32,7 +32,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -105,6 +107,7 @@ class PlayerActivity : AppCompatActivity() {
                 controls.party(on, c.optString("code"), c.optJSONArray("people")?.let { list -> (0 until list.length()).map { list.optString(it) } } ?: emptyList())
             }
             "toast" -> {
+                torrentBannerVisible = false
                 seekFlash.text = c.optString("text")
                 seekFlash.visibility = View.VISIBLE
                 handler.removeCallbacks(hideToast)
@@ -163,13 +166,11 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
-            val builder = DefaultAudioSink.Builder(context)
+            return DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            if (!(hdmiPassthrough && sound.mode === SoundMode.MODES[0])) {
-                builder.setAudioProcessors(arrayOf(sound))
-            }
-            return builder.build()
+                .setAudioProcessors(arrayOf(sound))
+                .build()
         }
     }
 
@@ -182,7 +183,8 @@ class PlayerActivity : AppCompatActivity() {
     private var lastError: String? = null
     // when the connection last dropped and was picked up again (see onPlayerError)
     private val retries = ArrayDeque<Long>()
-    private var lastText: List<String?> = emptyList()
+    private var lastText: List<Triple<String?, String?, String?>> = emptyList()
+    private var torrentBannerVisible = false
     private val externalSubIds = HashSet<String>()
     private var bestExternalSubId: String? = null
     private var appliedAutoSubTier = 0
@@ -217,9 +219,11 @@ class PlayerActivity : AppCompatActivity() {
             val waiting = exo == null || exo.playbackState == Player.STATE_BUFFERING || exo.playbackState == Player.STATE_IDLE
             val text = if (torrent && waiting) TorrentEngine.status() else null
             if (text != null) {
+                torrentBannerVisible = true
                 seekFlash.text = text
                 seekFlash.visibility = View.VISIBLE
-            } else if (seekFlash.text.contains("peer") || seekFlash.text.contains("nguồn chia sẻ") || seekFlash.text.startsWith("Finding") || seekFlash.text.startsWith("Đang kết nối")) {
+            } else if (torrentBannerVisible) {
+                torrentBannerVisible = false
                 seekFlash.visibility = View.GONE
             }
             handler.postDelayed(this, 700)
@@ -307,7 +311,7 @@ class PlayerActivity : AppCompatActivity() {
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.5.1")
+            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.5.2")
             .setDefaultRequestProperties(headers)
         val dataSource = online
 
@@ -491,9 +495,13 @@ class PlayerActivity : AppCompatActivity() {
                 val selectedTextFormats = tracks.groups
                     .filter { it.type == C.TRACK_TYPE_TEXT }
                     .flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i) } }
-                activeTextSourceLang = selectedTextFormats.firstOrNull()?.let { it.language ?: it.label }
-                val text = selectedTextFormats.map { it.id }
-                if (text.isNotEmpty() && text != lastText) exo.seekTo(exo.currentPosition)
+                activeTextSourceLang = selectedTextFormats.firstOrNull()?.let { f ->
+                    f.language?.takeUnless { it.isBlank() || it.equals("und", ignoreCase = true) } ?: f.label
+                }
+                val text = selectedTextFormats.map { Triple(it.id, it.language, it.label) }
+                if (text.isNotEmpty() && text != lastText && (!exo.isCurrentMediaItemLive || exo.isCurrentMediaItemSeekable)) {
+                    exo.seekTo(exo.currentPosition)
+                }
                 lastText = text
             }
 
@@ -688,6 +696,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun seek(direction: Int) {
         val exo = player ?: return
         if (direction > 0) exo.seekForward() else exo.seekBack()
+        torrentBannerVisible = false
         seekFlash.text = if (direction > 0) "+10 s   ${clock(exo.currentPosition)}" else "−10 s   ${clock(exo.currentPosition)}"
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)
@@ -868,7 +877,7 @@ class PlayerActivity : AppCompatActivity() {
             val v = hex.toLongOrNull(16) ?: return fallback
             return when (hex.length) {
                 6 -> (0xFF000000 or v).toInt()
-                8 -> ((v and 0xFF) shl 24 or (v ushr 8)).toInt()
+                8 -> v.toInt()
                 else -> fallback
             }
         }
@@ -926,6 +935,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showFlashBanner(msg: String, durationMs: Long = 3500L) {
+        torrentBannerVisible = false
         seekFlash.text = msg
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)
@@ -1023,7 +1033,7 @@ class PlayerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             for (attempt in 0 until 3) {
                 if (closed || userPickedTextTrack || appliedAutoSubTier >= 50) return@launch
-                val info = TorrentEngine.videoHashInfo()
+                val info = withContext(Dispatchers.IO) { TorrentEngine.videoHashInfo() }
                 if (info != null) {
                     val subs = runCatching {
                         JustinCore.loadSubtitles(
@@ -1059,8 +1069,9 @@ class PlayerActivity : AppCompatActivity() {
         if (closed || streamMediaUrl.isBlank()) return
         val newId = "addon:hot_${loadedSubConfigs.size}"
         externalSubIds.add(newId)
+        subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
         bestExternalSubId = newId
-        appliedAutoSubTier = 40
+        appliedAutoSubTier = 25
         subtitleDelayMs = 0L
         loadedSubConfigs.add(
             0,
@@ -1087,6 +1098,7 @@ class PlayerActivity : AppCompatActivity() {
         exo.setMediaItem(newItem, pos)
         exo.prepare()
         exo.playWhenReady = wasPlaying
+        torrentBannerVisible = false
         seekFlash.text = toastMsg
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)

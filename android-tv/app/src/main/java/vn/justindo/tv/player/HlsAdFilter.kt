@@ -40,6 +40,9 @@ object HlsAdFilter {
                 .build()
         }
         val mediaType = res.header("Content-Type")?.toMediaTypeOrNull()
-        res.newBuilder().body(raw.toResponseBody(mediaType)).build()
+        res.newBuilder()
+            .body(raw.toResponseBody(mediaType))
+            .removeHeader("Content-Length")
+            .build()
     }
 }

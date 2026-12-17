@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private var currentEmail: String? = null
     private var intro: Intro? = null
     private var lastBackAt = 0L
+    private var homeNeedsRefresh = false
 
     private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -134,10 +135,12 @@ class MainActivity : AppCompatActivity() {
                 homeView.load(force = false)
                 if (AppUpdater.shouldRunSilentCheck(this@MainActivity)) {
                     lifecycleScope.launch {
-                        AppUpdater.markCheckedNow(this@MainActivity)
-                        val info = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }.getOrNull()
-                        if (info != null && !isFinishing && !isDestroyed) {
-                            AppUpdater.showUpdateDialog(this@MainActivity, lifecycleScope, info)
+                        val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+                        res.onSuccess { info ->
+                            AppUpdater.markCheckedNow(this@MainActivity)
+                            if (info != null && !isFinishing && !isDestroyed) {
+                                AppUpdater.showUpdateDialog(this@MainActivity, lifecycleScope, info)
+                            }
                         }
                     }
                 }
@@ -147,11 +150,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (loggedIn) homeNeedsRefresh = true
+        homeView.setAnimationsActive(false)
+    }
+
     override fun onResume() {
         super.onResume()
-        if (loggedIn && activeTab == Tab.HOME) {
-            homeView.refreshQuietly()
+        AppUpdater.resumePendingInstallIfReady(this)
+        if (!loggedIn) return
+        when (activeTab) {
+            Tab.HOME -> {
+                homeView.setAnimationsActive(true)
+                homeView.refreshQuietly()
+                homeNeedsRefresh = false
+            }
+            Tab.LIBRARY -> libraryView.load()
+            else -> {}
         }
+    }
+
+    override fun onDestroy() {
+        intro?.release()
+        intro = null
+        super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -267,8 +290,16 @@ class MainActivity : AppCompatActivity() {
         libraryView.visibility = if (tab == Tab.LIBRARY) View.VISIBLE else View.GONE
         searchView.visibility = if (tab == Tab.SEARCH) View.VISIBLE else View.GONE
 
+        homeView.setAnimationsActive(tab == Tab.HOME)
         when (tab) {
-            Tab.HOME -> homeView.load(force = false)
+            Tab.HOME -> {
+                if (homeNeedsRefresh) {
+                    homeNeedsRefresh = false
+                    homeView.refreshQuietly()
+                } else {
+                    homeView.load(force = false)
+                }
+            }
             Tab.DISCOVER -> discoverView.ensureLoaded()
             Tab.LIBRARY -> libraryView.load()
             Tab.SEARCH -> searchView.focusDefault()
@@ -277,6 +308,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLogin() {
         loggedIn = false
+        currentEmail = null
+        homeNeedsRefresh = false
+        homeView.setAnimationsActive(false)
+        discoverView.reset()
+        searchView.reset()
+        loginView.reset()
         topBar.visibility = View.GONE
         homeView.visibility = View.GONE
         discoverView.visibility = View.GONE
@@ -302,7 +339,10 @@ class MainActivity : AppCompatActivity() {
             context = this,
             scope = lifecycleScope,
             email = currentEmail,
-            onAddonsRefreshed = { homeView.load(force = true) },
+            onAddonsRefreshed = {
+                homeView.load(force = true)
+                discoverView.resetAndReload()
+            },
             onLanguageChanged = {
                 intent.putExtra("skipIntro", true)
                 recreate()

@@ -220,21 +220,28 @@ pub fn build_continue_watching(
         let mut resolved_off = off;
         let ep_label = it.state.video_id.as_deref().and_then(|vid| {
             let parts: Vec<&str> = vid.split(':').collect();
-            if parts.len() >= 3 {
-                if finished {
-                    if let Ok(ep_num) = parts[2].parse::<i32>() {
-                        let next_ep = ep_num + 1;
-                        let ep_str = next_ep.to_string();
-                        resolved_vid = Some(format!("{}:{}:{}", parts[0], parts[1], next_ep));
-                        ratio = 0.0;
-                        resolved_off = 0;
-                        return Some(format_season_ep(parts[1], &ep_str, true, app_lang));
-                    }
-                }
-                Some(format_season_ep(parts[1], parts[2], false, app_lang))
+            let (season_str, ep_str, is_tmdb_4) = if parts.len() >= 4 && parts[0] == "tmdb" {
+                (parts[2], parts[3], true)
+            } else if parts.len() >= 3 {
+                (parts[1], parts[2], false)
             } else {
-                None
+                return None;
+            };
+            if finished {
+                if let Ok(ep_num) = ep_str.parse::<i32>() {
+                    let next_ep = ep_num + 1;
+                    let next_ep_str = next_ep.to_string();
+                    resolved_vid = Some(if is_tmdb_4 {
+                        format!("{}:{}:{}:{}", parts[0], parts[1], season_str, next_ep)
+                    } else {
+                        format!("{}:{}:{}", parts[0], season_str, next_ep)
+                    });
+                    ratio = 0.0;
+                    resolved_off = 0;
+                    return Some(format_season_ep(season_str, &next_ep_str, true, app_lang));
+                }
             }
+            Some(format_season_ep(season_str, ep_str, false, app_lang))
         });
         let poster = it
             .poster
@@ -1450,5 +1457,32 @@ mod tests {
             resolve_catalog_genre_param(&cinemeta_cat, &vi_genres).as_deref(),
             Some("Drama")
         );
+    }
+
+    #[test]
+    fn test_continue_watching_handles_tmdb_four_part_video_ids() {
+        let mut active_item = crate::models::LibraryItem {
+            id: "tmdb:93405".to_string(),
+            name: "Squid Game".to_string(),
+            media_type: "series".to_string(),
+            ..Default::default()
+        };
+        active_item.state.video_id = Some("tmdb:93405:1:2".to_string());
+        active_item.state.time_offset = 1_200_000;
+        active_item.state.duration = 3_600_000;
+
+        let cards = build_continue_watching(&[active_item.clone()], false, "vi");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].episode_label.as_deref(), Some("Phần 1 · Tập 2"));
+        assert_eq!(cards[0].video_id.as_deref(), Some("tmdb:93405:1:2"));
+
+        active_item.state.time_offset = 3_400_000;
+        let next_cards = build_continue_watching(&[active_item], false, "vi");
+        assert_eq!(next_cards.len(), 1);
+        assert_eq!(
+            next_cards[0].episode_label.as_deref(),
+            Some("Tiếp theo: Phần 1 · Tập 3")
+        );
+        assert_eq!(next_cards[0].video_id.as_deref(), Some("tmdb:93405:1:3"));
     }
 }

@@ -15,8 +15,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
@@ -50,6 +52,7 @@ class LibraryView(
 
     private var currentFilter = ""
     private var items: List<MetaCard> = emptyList()
+    private var loadJob: Job? = null
     private val adapter = LibAdapter()
 
     init {
@@ -70,19 +73,38 @@ class LibraryView(
         addView(root, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    fun load(filter: String = currentFilter, restoreChipFocus: Boolean = false) {
+    fun load(filter: String = currentFilter, restoreChipFocus: Boolean = false, restoreGridPos: Int = -1) {
+        loadJob?.cancel()
         currentFilter = filter
         renderFilters(restoreChipFocus)
         spinner.visibility = View.VISIBLE
+        emptyText.text = I18n.libraryEmpty
         emptyText.visibility = View.GONE
-        scope.launch {
+        loadJob = scope.launch {
             val res = runCatching { JustinCore.loadLibrary(filter) }
             spinner.visibility = View.GONE
             res.onSuccess { list ->
                 items = list
                 adapter.notifyDataSetChanged()
                 emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+                if (restoreGridPos >= 0) {
+                    if (list.isNotEmpty()) {
+                        val targetIdx = restoreGridPos.coerceIn(0, list.lastIndex)
+                        grid.post {
+                            val vh = grid.findViewHolderForAdapterPosition(targetIdx)
+                            if (vh is LibHolder) {
+                                vh.focusCard()
+                            } else if (!focusFirstGridItem()) {
+                                focusFirstControl()
+                            }
+                        }
+                    } else {
+                        focusFirstControl()
+                    }
+                }
             }.onFailure {
+                items = emptyList()
+                adapter.notifyDataSetChanged()
                 emptyText.text = I18n.librarySyncError
                 emptyText.visibility = View.VISIBLE
             }
@@ -170,6 +192,7 @@ class LibraryView(
         }
         private var card: MetaCard? = null
         private var boundPos: Int = 0
+        private var progTask: Runnable? = null
 
         init {
             col.orientation = LinearLayout.VERTICAL
@@ -236,15 +259,17 @@ class LibraryView(
                     0 -> openCard(c, autoPlay = true)
                     1 -> openCard(c, autoPlay = false)
                     2 -> scope.launch {
+                        val pos = boundPos
                         runCatching {
                             JustinCore.toggleLibrary(c.id, c.type, c.name, c.poster.orEmpty(), c.releaseInfo.orEmpty())
                         }
-                        load()
+                        load(restoreGridPos = pos)
                     }
                     3 -> scope.launch {
+                        val pos = boundPos
                         runCatching { JustinCore.markWatched(c.id, c.type, c.name) }
                         WatchNext.remove(context, c.id)
-                        load()
+                        load(restoreGridPos = pos)
                     }
                 }
             }
@@ -257,18 +282,26 @@ class LibraryView(
         fun bind(c: MetaCard, pos: Int) {
             card = c
             boundPos = pos
+            progTask?.let { progBar.removeCallbacks(it) }
+            progTask = null
             nameView.text = c.name
             val art = c.poster ?: c.background
-            if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)
+            if (!art.isNullOrBlank()) img.load(art) else {
+                img.dispose()
+                img.setImageDrawable(null)
+            }
             val r = c.progressRatio
             if (r != null && r > 0.01) {
-                progBar.post {
-                    val w = (frame.width - context.dp(6)).coerceAtLeast(context.dp(80))
+                val task = Runnable {
+                    if (card !== c) return@Runnable
+                    val w = (frame.width - frame.paddingLeft - frame.paddingRight).coerceAtLeast(context.dp(120))
                     progBar.layoutParams = (progBar.layoutParams as FrameLayout.LayoutParams).apply {
-                        width = (w * r.coerceIn(0.03, 1.0)).toInt()
+                        width = (w * r.coerceIn(0.02, 1.0)).toInt()
                     }
                     progBar.visibility = View.VISIBLE
                 }
+                progTask = task
+                progBar.post(task)
             } else {
                 progBar.visibility = View.GONE
             }

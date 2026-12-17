@@ -23,7 +23,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.EpisodeInfo
 import vn.justindo.tv.core.I18n
@@ -83,6 +85,7 @@ class DetailActivity : AppCompatActivity() {
     private lateinit var streamEmpty: TextView
     private lateinit var streamList: RecyclerView
     private lateinit var mainSpinner: ProgressBar
+    private var streamJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -383,8 +386,20 @@ class DetailActivity : AppCompatActivity() {
         trailerBtn.visibility = if (d.trailerYtId.isNullOrBlank()) View.GONE else View.VISIBLE
 
         if (refreshOnly) {
-            if (d.resume != null && d.resume.videoId == selectedVideoId) {
+            if (d.resume == null) {
+                resumeMs = 0L
+            } else if (d.resume.videoId == selectedVideoId) {
                 resumeMs = if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9) 0L else d.resume.timeOffset
+            } else if (d.episodes.isNotEmpty() && d.resume.videoId.isNotBlank()) {
+                selectedVideoId = d.resume.videoId
+                resumeMs = if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9) {
+                    val idx = d.episodes.indexOfFirst { it.id == selectedVideoId }
+                    if (idx >= 0 && idx + 1 < d.episodes.size) {
+                        selectedVideoId = d.episodes[idx + 1].id
+                        0L
+                    } else 0L
+                } else d.resume.timeOffset
+                loadStreamsForSelected()
             }
         } else {
             if (selectedVideoId.isBlank() && d.resume != null) {
@@ -410,7 +425,10 @@ class DetailActivity : AppCompatActivity() {
             val currentEp = d.episodes.find { it.id == selectedVideoId } ?: d.episodes.first()
             selectedVideoId = currentEp.id
             selectedSeason = currentEp.season
-            renderSeasonsAndEpisodes(d.episodes)
+            val curFocus = currentFocus
+            val hadEpFocus = curFocus != null && isDescendantOf(curFocus, epList)
+            val hadSeasonFocus = curFocus != null && isDescendantOf(curFocus, seasonRow)
+            renderSeasonsAndEpisodes(d.episodes, restoreSeasonFocus = hadSeasonFocus, restoreEpFocus = hadEpFocus)
         } else {
             selectedVideoId = d.id
             seasonScroll.visibility = View.GONE
@@ -522,7 +540,10 @@ class DetailActivity : AppCompatActivity() {
             boundTotal = total
             nameView.text = c.name
             val art = c.poster ?: c.background
-            if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)
+            if (!art.isNullOrBlank()) img.load(art) else {
+                img.dispose()
+                img.setImageDrawable(null)
+            }
         }
     }
 
@@ -608,9 +629,19 @@ class DetailActivity : AppCompatActivity() {
         if (restoreFocus) selectedView?.post { selectedView.requestFocus() }
     }
 
+    private fun isDescendantOf(v: View, parent: ViewGroup): Boolean {
+        var cur: Any? = v
+        while (cur is View) {
+            if (cur === parent) return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     private fun loadStreamsForSelected() {
         val d = detail ?: return
         val vid = selectedVideoId.ifBlank { d.id }
+        streamJob?.cancel()
         streamSpinner.visibility = View.VISIBLE
         streamEmpty.visibility = View.GONE
         streams = emptyList()
@@ -620,7 +651,7 @@ class DetailActivity : AppCompatActivity() {
         quickPick = null
         streamList.adapter = StreamAdapter(emptyList())
 
-        lifecycleScope.launch {
+        streamJob = lifecycleScope.launch {
             val res = runCatching {
                 JustinCore.loadStreams(
                     type = d.type,
@@ -631,6 +662,7 @@ class DetailActivity : AppCompatActivity() {
                     imdbId = d.imdbId
                 )
             }
+            if (isFinishing || isDestroyed) return@launch
             streamSpinner.visibility = View.GONE
             res.onSuccess { sr ->
                 quickPick = sr.quickPick
@@ -686,7 +718,7 @@ class DetailActivity : AppCompatActivity() {
     }
 
     private fun launchStream(stream: StreamItem) {
-        if (isLaunchingPlayer) return
+        if (isLaunchingPlayer || isFinishing || isDestroyed) return
         val d = detail ?: return
         isLaunchingPlayer = true
         val vid = selectedVideoId.ifBlank { d.id }
@@ -709,6 +741,7 @@ class DetailActivity : AppCompatActivity() {
                 episodes = d.episodes
             )
             isLaunchingPlayer = false
+            if (isFinishing || isDestroyed) return@launch
             mainSpinner.visibility = View.GONE
             playBtn.isEnabled = true
             playBtn.text = I18n.quickPlay
@@ -913,6 +946,7 @@ class DetailActivity : AppCompatActivity() {
                                 providerScroll.visibility == View.VISIBLE -> providerRow.getChildAt(0)?.requestFocus()
                                 epList.visibility == View.VISIBLE -> epList.requestFocus()
                                 seasonScroll.visibility == View.VISIBLE -> seasonRow.getChildAt(0)?.requestFocus()
+                                else -> playBtn.requestFocus()
                             }
                             return@setOnKeyListener true
                         }

@@ -21,8 +21,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
@@ -59,14 +61,19 @@ class SearchView(
     private val movieRow = RecyclerView(context).apply {
         layoutManager = LinearLayoutManager(context, RecyclerView.HORIZONTAL, false)
         itemAnimator = null
+        isFocusable = false
+        visibility = View.GONE
     }
     private val seriesRow = RecyclerView(context).apply {
         layoutManager = LinearLayoutManager(context, RecyclerView.HORIZONTAL, false)
         itemAnimator = null
+        isFocusable = false
+        visibility = View.GONE
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
+    private var searchJob: Job? = null
 
     init {
         setBackgroundColor(UiColors.BG_CANVAS)
@@ -107,15 +114,27 @@ class SearchView(
         searchBtn.setOnKeyListener(barKeyListener)
         val origInputKey = input.onFocusChangeListener
         val prevKeyListener = View.OnKeyListener { v, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                onFocusTopBar?.invoke()
-                return@OnKeyListener true
-            }
-            if (event.action == KeyEvent.ACTION_DOWN &&
-                (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
-            ) {
-                v.performClick()
-                return@OnKeyListener true
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        onFocusTopBar?.invoke()
+                        return@OnKeyListener true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (movieRow.visibility == View.VISIBLE && (movieRow.adapter?.itemCount ?: 0) > 0) {
+                            movieRow.requestFocus()
+                            return@OnKeyListener true
+                        }
+                        if (seriesRow.visibility == View.VISIBLE && (seriesRow.adapter?.itemCount ?: 0) > 0) {
+                            seriesRow.requestFocus()
+                            return@OnKeyListener true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        v.performClick()
+                        return@OnKeyListener true
+                    }
+                }
             }
             false
         }
@@ -180,26 +199,63 @@ class SearchView(
     }
 
     private fun runSearchNow() {
+        pendingSearch?.let { handler.removeCallbacks(it) }
+        pendingSearch = null
         val q = input.text?.toString()?.trim().orEmpty()
         if (q.isNotEmpty()) executeQuery(q)
     }
 
+    fun reset() {
+        pendingSearch?.let { handler.removeCallbacks(it) }
+        pendingSearch = null
+        searchJob?.cancel()
+        searchJob = null
+        input.setText("")
+        spinner.visibility = View.GONE
+        movieHeader.visibility = View.GONE
+        movieRow.visibility = View.GONE
+        movieRow.adapter = null
+        seriesHeader.visibility = View.GONE
+        seriesRow.visibility = View.GONE
+        seriesRow.adapter = null
+        statusText.text = I18n.searchIdlePrompt
+        statusText.visibility = View.VISIBLE
+    }
+
+    override fun onDetachedFromWindow() {
+        pendingSearch?.let { handler.removeCallbacks(it) }
+        pendingSearch = null
+        searchJob?.cancel()
+        super.onDetachedFromWindow()
+    }
+
     private fun executeQuery(query: String) {
+        searchJob?.cancel()
         spinner.visibility = View.VISIBLE
         statusText.visibility = View.GONE
-        scope.launch {
+        searchJob = scope.launch {
             val res = runCatching { JustinCore.search(query) }
             spinner.visibility = View.GONE
             res.onSuccess { r ->
-                movieHeader.visibility = if (r.movies.isNotEmpty()) View.VISIBLE else View.GONE
-                seriesHeader.visibility = if (r.series.isNotEmpty()) View.VISIBLE else View.GONE
+                val hasMovies = r.movies.isNotEmpty()
+                val hasSeries = r.series.isNotEmpty()
+                movieHeader.visibility = if (hasMovies) View.VISIBLE else View.GONE
+                movieRow.visibility = if (hasMovies) View.VISIBLE else View.GONE
+                seriesHeader.visibility = if (hasSeries) View.VISIBLE else View.GONE
+                seriesRow.visibility = if (hasSeries) View.VISIBLE else View.GONE
                 movieRow.adapter = SearchRowAdapter(r.movies, isSeriesRow = false)
                 seriesRow.adapter = SearchRowAdapter(r.series, isSeriesRow = true)
-                if (r.movies.isEmpty() && r.series.isEmpty()) {
+                if (!hasMovies && !hasSeries) {
                     statusText.text = I18n.searchEmpty(query)
                     statusText.visibility = View.VISIBLE
                 }
             }.onFailure { err ->
+                movieHeader.visibility = View.GONE
+                movieRow.visibility = View.GONE
+                movieRow.adapter = null
+                seriesHeader.visibility = View.GONE
+                seriesRow.visibility = View.GONE
+                seriesRow.adapter = null
                 statusText.text = err.message ?: I18n.searchError
                 statusText.visibility = View.VISIBLE
             }
@@ -271,7 +327,10 @@ class SearchView(
             boundPos = pos
             nameView.text = c.name
             val art = c.poster ?: c.background
-            if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)
+            if (!art.isNullOrBlank()) img.load(art) else {
+                img.dispose()
+                img.setImageDrawable(null)
+            }
         }
     }
 }

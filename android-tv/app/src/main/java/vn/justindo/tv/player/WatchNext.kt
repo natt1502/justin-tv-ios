@@ -87,16 +87,23 @@ object WatchNext {
 
     fun remove(context: Context, metaId: String) {
         val app = context.applicationContext
-        val key = metaId.trim()
-        if (key.isEmpty()) return
+        val raw = metaId.trim()
+        if (raw.isEmpty()) return
+        val keys = listOf("movie:$raw", "series:$raw", raw).distinct()
         worker.execute {
             runCatching {
                 val prefs = app.getSharedPreferences("watch-next", Context.MODE_PRIVATE)
-                val savedId = prefs.getLong(key, -1L)
-                if (savedId > 0L) {
-                    app.contentResolver.delete(ContentUris.withAppendedId(WATCH_NEXT_URI, savedId), null, null)
-                    prefs.edit().remove(key).apply()
+                val editor = prefs.edit()
+                var changed = false
+                for (k in keys) {
+                    val savedId = prefs.getLong(k, -1L)
+                    if (savedId > 0L) {
+                        app.contentResolver.delete(ContentUris.withAppendedId(WATCH_NEXT_URI, savedId), null, null)
+                        editor.remove(k)
+                        changed = true
+                    }
                 }
+                if (changed) editor.apply()
             }.onFailure { err ->
                 Log.d(TAG, "watch next remove skipped: ${err.message}")
             }

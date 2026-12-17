@@ -82,7 +82,7 @@ pub fn score_stream(item: &StreamItem, is_low_gpu: bool) -> i32 {
     let mut score = 0i32;
     if item.is_direct_cdn {
         score += 5000;
-        let low = format!("{} {}", item.title, item.subtitle).to_ascii_lowercase();
+        let low = format!("{} {}", item.title, item.subtitle).to_lowercase();
         if low.contains("vietsub") {
             score += 400;
         } else if low.contains("thuyết minh") || low.contains("thuyet minh") {
@@ -305,7 +305,7 @@ fn parse_addon_stream(
     } else {
         Some(hdr_tags)
     };
-    let low_all = combined.to_ascii_lowercase();
+    let low_all = combined.to_lowercase();
     let has_embedded_sub_hint = combined.contains("🇻🇳")
         || (is_direct_cdn && low_all.contains("vietsub"))
         || low_all.contains("nf.web-dl")
@@ -513,7 +513,7 @@ async fn resolve_phimapi_direct(
             .get("server_name")
             .and_then(|v| v.as_str())
             .unwrap_or("Vietsub");
-        let low = srv_name.to_ascii_lowercase();
+        let low = srv_name.to_lowercase();
         let kind = if low.contains("lồng tiếng") {
             "Lồng Tiếng"
         } else if low.contains("thuyết minh") {
@@ -995,5 +995,27 @@ mod tests {
             s += title_mismatch_penalty(&tor.title, &tor.provider, "Hẻm Núi Tử Thần");
         }
         assert!(s > 0);
+    }
+
+    #[test]
+    fn test_vietnamese_uppercase_long_tieng_thuyet_minh_scored() {
+        let lt = StreamItem {
+            id: "kk:0".to_string(),
+            provider: "KKPhim".to_string(),
+            title: "LỒNG TIẾNG · Tập 1".to_string(),
+            subtitle: "KKPhim".to_string(),
+            is_direct_cdn: true,
+            ..Default::default()
+        };
+        let tm = StreamItem {
+            id: "kk:1".to_string(),
+            provider: "KKPhim".to_string(),
+            title: "THUYẾT MINH · Tập 1".to_string(),
+            subtitle: "KKPhim".to_string(),
+            is_direct_cdn: true,
+            ..Default::default()
+        };
+        assert_eq!(score_stream(&lt, false), 5200);
+        assert_eq!(score_stream(&tm, false), 5250);
     }
 }

@@ -103,6 +103,22 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
     /** OK, Back or a click skips it */
     fun skip() = finish(immediate = true)
 
+    fun release() {
+        done = true
+        revealing = true
+        main.removeCallbacksAndMessages(null)
+        animator?.cancel()
+        animator = null
+        canvasView?.stopShimmer()
+        releaseAudio()
+        overlay?.let { box ->
+            box.animate().cancel()
+            runCatching { parent.removeView(box) }
+        }
+        overlay = null
+        canvasView = null
+    }
+
     private fun releaseAudio() {
         player?.let { mp ->
             try { if (mp.isPlaying) mp.stop() } catch (_: Exception) {}
