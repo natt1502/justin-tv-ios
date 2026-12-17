@@ -50,15 +50,66 @@ fn has_non_ascii_alpha(s: &str) -> bool {
     s.chars().any(|c| !c.is_ascii() && c.is_alphabetic())
 }
 
+fn count_vi_unique_chars(s: &str) -> usize {
+    const VI_UNIQUE: &str = "ăằắẳẵặâầấẩẫậêềếểễệôồốổỗộơờớởỡợưừứửữựđảẻỉỏủỷạẹịọụỵỹẽĂẰẮẲẴẶÂẦẤẨẪẬÊỀẾỂỄỆÔỒỐỔỖỘƠỜỚỞỠỢƯỪỨỬỮỰĐẢẺỈỎỦỶẠẸỊỌỤỴỸẼ";
+    s.chars().filter(|c| VI_UNIQUE.contains(*c)).count()
+}
+
+fn has_non_vi_euro_chars(s: &str) -> bool {
+    const EURO_ONLY: &str = "ñÑ¿¡çÇßäÄöÖüÜëËïÏœŒæÆšŠžŽčČłŁ";
+    s.chars().any(|c| EURO_ONLY.contains(c))
+}
+
+fn has_non_latin_script(s: &str) -> bool {
+    s.chars().any(|c| {
+        ('\u{0400}'..='\u{04FF}').contains(&c) // Cyrillic
+            || ('\u{0600}'..='\u{06FF}').contains(&c) // Arabic
+            || ('\u{0E00}'..='\u{0E7F}').contains(&c) // Thai
+            || has_hangul(&c.to_string())
+            || has_kana(&c.to_string())
+            || has_cjk(&c.to_string())
+    })
+}
+
 fn looks_non_english_romance(s: &str) -> bool {
     let padded = format!(" {} ", s.to_ascii_lowercase());
     const MARKERS: &[&str] = &[
-        " de ", " del ", " en ", " otro ", " otra ", " una ", " los ", " las ", " para ", " por ",
-        " con ", " nombre ", " pour ", " avec ", " dans ", " une ", " des ", " les ", " sur ",
-        " della ", " degli ", " nella ", " phim ", " tap ", " phan ",
+        " de ", " del ", " en ", " el ", " la ", " un ", " una ", " los ", " las ", " otro ",
+        " otra ", " para ", " por ", " con ", " que ", " nombre ", " pour ", " avec ", " dans ",
+        " une ", " des ", " les ", " le ", " sur ", " della ", " degli ", " nella ", " phim ",
+        " tap ", " phan ",
     ];
     let hits = MARKERS.iter().filter(|m| padded.contains(**m)).count();
-    hits >= 2 || (hits >= 1 && s.split_whitespace().count() <= 5)
+    hits >= 2 || (hits >= 1 && s.split_whitespace().count() <= 6)
+}
+
+fn looks_vietnamese(s: &str) -> bool {
+    let vi_unique = count_vi_unique_chars(s);
+    if has_non_latin_script(s) {
+        return false;
+    }
+    if vi_unique == 0 && (has_non_vi_euro_chars(s) || looks_non_english_romance(s)) {
+        return false;
+    }
+    let words = s.split_whitespace().count().max(1);
+    if words <= 6 {
+        if vi_unique >= 1 {
+            return true;
+        }
+        if has_vietnamese_diacritics(s) {
+            let padded = format!(" {} ", s.to_ascii_lowercase());
+            const EN_WORDS: &[&str] = &[
+                " the ", " of ", " and ", " in ", " to ", " with ", " from ", " for ",
+            ];
+            if EN_WORDS.iter().any(|w| padded.contains(*w)) {
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+    // Văn xuôi dài (mô tả phim): tiếng Việt thật luôn có nhiều ký tự đặc thù (ă/â/ê/ô/ơ/ư/đ/hỏi/ngã/nặng)
+    vi_unique >= 2 && vi_unique * 18 >= words
 }
 
 pub fn needs_translation(text: &str, app_lang: &str) -> bool {
@@ -74,18 +125,23 @@ pub fn needs_translation(text: &str, app_lang: &str) -> bool {
         "ko" => !has_hangul(trimmed),
         "ja" => !has_kana(trimmed) && !has_cjk(trimmed),
         "zh" => !has_cjk(trimmed),
-        "vi" => !has_vietnamese_diacritics(trimmed),
+        "vi" => !looks_vietnamese(trimmed),
         "en" => {
-            has_vietnamese_diacritics(trimmed)
-                || has_non_ascii_alpha(trimmed)
+            count_vi_unique_chars(trimmed) > 0
+                || has_non_latin_script(trimmed)
                 || looks_non_english_romance(trimmed)
+                || trimmed
+                    .split_whitespace()
+                    .filter(|w| has_non_ascii_alpha(w))
+                    .count()
+                    >= 2
         }
         _ => false,
     }
 }
 
 fn source_bucket(text: &str) -> u8 {
-    if has_vietnamese_diacritics(text) {
+    if looks_vietnamese(text) {
         1
     } else if has_hangul(text) || has_kana(text) || has_cjk(text) {
         2
@@ -543,6 +599,20 @@ mod tests {
         assert!(!needs_translation("悪い日", "ja"));
         assert!(needs_translation("Bad Day", "zh"));
         assert!(!needs_translation("糟糕的一天", "zh"));
+        // Tiếng Anh/Tây Ban Nha có dấu sắc/huyền (José, día, café) vẫn phải nhận diện cần dịch sang tiếng Việt
+        assert!(needs_translation(
+            "When José moves to Los Angeles, he discovers a secret conspiracy.",
+            "vi"
+        ));
+        assert!(!needs_translation(
+            "When José moves to Los Angeles, he discovers a secret conspiracy.",
+            "en"
+        ));
+        assert!(needs_translation("Un día malo en la ciudad", "vi"));
+        assert!(!needs_translation(
+            "Một người đàn ông mất tích ở Sài Gòn sau nhiều năm tìm kiếm sự thật.",
+            "vi"
+        ));
     }
 
     #[test]

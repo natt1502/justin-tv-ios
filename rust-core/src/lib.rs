@@ -1,9 +1,12 @@
 pub mod auth_cloud;
 pub mod catalog_home;
+pub mod disk_cache;
+pub mod doh_resolver;
 pub mod hls_adblock;
 pub mod i18n;
 pub mod jni_bridge;
 pub mod models;
+pub mod skip_segments;
 pub mod stream_resolver;
 pub mod subtitles;
 pub mod text_vi;

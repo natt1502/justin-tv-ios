@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use jni::objects::{JClass, JString};
@@ -10,9 +10,12 @@ use serde_json::{json, Value};
 
 use crate::auth_cloud::{AuthCloud, ProgressUpdate};
 use crate::catalog_home::{discover_catalog, load_detail, load_home, search_catalogs};
+use crate::disk_cache::DiskCache;
+use crate::doh_resolver::DohFallbackResolver;
 use crate::hls_adblock::clean_playlist;
 use crate::i18n::norm_app_lang;
-use crate::models::{LibraryItem, RpcRequest, RpcResponse, StreamSubHint};
+use crate::models::{LibraryItem, MetaDetail, ResumeState, RpcRequest, RpcResponse, StreamSubHint};
+use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
 use crate::translator::translate_subtitle_url_to_file;
@@ -21,6 +24,7 @@ pub struct CoreRuntime {
     pub rt: tokio::runtime::Runtime,
     pub client: reqwest::Client,
     pub auth: AuthCloud,
+    pub cache: DiskCache,
     pub low_gpu: AtomicBool,
     pub lang: RwLock<String>,
 }
@@ -41,20 +45,56 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(16))
+        .dns_resolver(Arc::new(DohFallbackResolver::new()))
         .user_agent("Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Stremio/1.6.12 Chrome/120.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| format!("reqwest init failed: {e}"))?;
 
+    let cache = DiskCache::new(&data_dir);
     let auth = AuthCloud::new(data_dir, client.clone());
     let core = CoreRuntime {
         rt: tokio_rt,
         client,
         auth,
+        cache,
         low_gpu: AtomicBool::new(is_low_gpu),
         lang: RwLock::new("vi".to_string()),
     };
     let _ = RUNTIME.set(core);
     Ok(RUNTIME.get().expect("runtime initialized"))
+}
+
+fn refresh_detail_user_state(detail: &mut MetaDetail, auth: &AuthCloud) {
+    let lib = auth.library_item(&detail.id);
+    detail.in_library = auth.is_in_library(&detail.id);
+    for ep in &mut detail.episodes {
+        let is_cur = lib
+            .as_ref()
+            .and_then(|l| l.state.video_id.as_deref())
+            .is_some_and(|lv| lv == ep.id);
+        ep.progress_ratio = if is_cur {
+            let l = lib.as_ref().expect("checked");
+            if l.state.duration > 0 {
+                (l.state.time_offset as f64 / l.state.duration as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        ep.watched = ep.progress_ratio >= 0.9;
+    }
+    detail.resume = lib.and_then(|l| {
+        if l.state.time_offset > 0 {
+            Some(ResumeState {
+                video_id: l.state.video_id.unwrap_or_else(|| detail.id.clone()),
+                time_offset: l.state.time_offset,
+                duration: l.state.duration,
+            })
+        } else {
+            None
+        }
+    });
 }
 
 fn ok_json<T: serde::Serialize>(data: T) -> String {
@@ -95,27 +135,42 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             let email = p.get("email").and_then(|v| v.as_str()).unwrap_or("");
             let password = p.get("password").and_then(|v| v.as_str()).unwrap_or("");
             match core.rt.block_on(core.auth.login(email, password)) {
-                Ok(st) => ok_json(st),
+                Ok(st) => {
+                    core.cache.invalidate_all();
+                    ok_json(st)
+                }
                 Err(msg) => err_json("AUTH_FAILED", &msg),
             }
         }
-        "auth_logout" => ok_json(core.auth.logout()),
+        "auth_logout" => {
+            core.cache.invalidate_all();
+            ok_json(core.auth.logout())
+        }
         "addons_refresh" => match core.rt.block_on(core.auth.refresh_addons()) {
-            Ok(addons) => ok_json(json!({ "count": addons.len() })),
+            Ok(addons) => {
+                core.cache.invalidate_all();
+                ok_json(json!({ "count": addons.len() }))
+            }
             Err(msg) => err_json("ADDONS_ERROR", &msg),
         },
         "addons_list" => ok_json(json!({ "addons": core.auth.addon_summaries() })),
         "addons_install" => {
             let url = p.get("manifestUrl").and_then(|v| v.as_str()).unwrap_or("");
             match core.rt.block_on(core.auth.install_addon(url)) {
-                Ok(addons) => ok_json(json!({ "addons": addons })),
+                Ok(addons) => {
+                    core.cache.invalidate_all();
+                    ok_json(json!({ "addons": addons }))
+                }
                 Err(msg) => err_json("ADDON_INSTALL_ERROR", &msg),
             }
         }
         "addons_remove" => {
             let url = p.get("transportUrl").and_then(|v| v.as_str()).unwrap_or("");
             match core.rt.block_on(core.auth.remove_addon(url)) {
-                Ok(addons) => ok_json(json!({ "addons": addons })),
+                Ok(addons) => {
+                    core.cache.invalidate_all();
+                    ok_json(json!({ "addons": addons }))
+                }
                 Err(msg) => err_json("ADDON_REMOVE_ERROR", &msg),
             }
         }
@@ -136,17 +191,29 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
+        "home_cached" => match core.cache.get_home(&app_lang) {
+            Some(c) => ok_json(json!({ "cached": true, "stale": c.stale, "home": c.data })),
+            None => ok_json(json!({ "cached": false })),
+        },
         "home_load" => {
             let home = core
                 .rt
                 .block_on(load_home(&core.client, &core.auth, is_low_gpu, &app_lang));
+            core.cache.put_home(&app_lang, &home);
             ok_json(home)
         }
         "detail_load" => {
             let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
             let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let force = p.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             if id.is_empty() {
                 return err_json("BAD_REQUEST", "Thiếu id phim");
+            }
+            if !force {
+                if let Some(mut cached) = core.cache.get_detail(id, &app_lang) {
+                    refresh_detail_user_state(&mut cached, &core.auth);
+                    return ok_json(cached);
+                }
             }
             match core.rt.block_on(load_detail(
                 &core.client,
@@ -156,9 +223,47 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 is_low_gpu,
                 &app_lang,
             )) {
-                Ok(detail) => ok_json(detail),
+                Ok(detail) => {
+                    core.cache.put_detail(id, &app_lang, &detail);
+                    ok_json(detail)
+                }
                 Err(msg) => err_json("DETAIL_ERROR", &msg),
             }
+        }
+        "detail_prefetch" => {
+            let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || !core.cache.try_begin_prefetch(id, &app_lang) {
+                return ok_json(json!({ "prefetched": false }));
+            }
+            let fetched = core.rt.block_on(tokio::time::timeout(
+                Duration::from_secs(4),
+                load_detail(
+                    &core.client,
+                    &core.auth,
+                    media_type,
+                    id,
+                    is_low_gpu,
+                    &app_lang,
+                ),
+            ));
+            let ok = match fetched {
+                Ok(Ok(detail)) => {
+                    core.cache.put_detail(id, &app_lang, &detail);
+                    true
+                }
+                _ => false,
+            };
+            core.cache.end_prefetch(id, &app_lang);
+            ok_json(json!({ "prefetched": ok }))
+        }
+        "skip_segments_load" => {
+            let video_id = p.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
+            let imdb_id = p.get("imdbId").and_then(|v| v.as_str());
+            let segs = core
+                .rt
+                .block_on(fetch_skip_segments(&core.client, video_id, imdb_id));
+            ok_json(json!({ "skips": segs }))
         }
         "streams_load" => {
             let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
@@ -383,5 +488,14 @@ mod tests {
 
         let status = dispatch_json(core, r#"{"cmd":"auth_status","payload":{}}"#);
         assert!(status.contains(r#""ok":true"#));
+
+        let cached = dispatch_json(core, r#"{"cmd":"home_cached","payload":{}}"#);
+        assert!(cached.contains(r#""ok":true"#));
+
+        let skips = dispatch_json(
+            core,
+            r#"{"cmd":"skip_segments_load","payload":{"videoId":"tt1234567"}}"#,
+        );
+        assert!(skips.contains(r#""skips":[]"#));
     }
 }
