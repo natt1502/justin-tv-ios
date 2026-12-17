@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use crate::auth_cloud::AuthCloud;
 use crate::i18n::{
@@ -13,7 +15,7 @@ use crate::models::{
 use crate::text_vi::{
     clean_display_title, has_vietnamese_diacritics, scale_artwork, strip_html, to_nfc,
 };
-use crate::translator::{needs_translation, translate_lines_batch};
+use crate::translator::{needs_translation, translate_card_pair, translate_lines_batch};
 
 const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
 
@@ -583,46 +585,47 @@ pub async fn load_home(
             }
         }
 
-        let mut flat_lines: Vec<String> = Vec::with_capacity(spotlight.len() * 2);
-        let mut slots: Vec<(usize, bool)> = Vec::new();
+        // Dịch từng thẻ Spotlight độc lập (Semaphore(4)) bằng HTTP POST — không trộn ngôn ngữ giữa các phim
+        let sem = Arc::new(Semaphore::new(4));
+        let mut tr_handles = Vec::new();
         for (idx, card) in spotlight.iter().enumerate() {
-            if needs_translation(&card.name, app_lang) {
-                slots.push((idx, true));
-                flat_lines.push(card.name.clone());
+            let need_t = needs_translation(&card.name, app_lang);
+            let need_d = card
+                .description
+                .as_deref()
+                .is_some_and(|d| needs_translation(d, app_lang));
+            if !need_t && !need_d {
+                continue;
             }
-            if let Some(desc) = card.description.as_deref() {
-                if needs_translation(desc, app_lang) {
-                    slots.push((idx, false));
-                    flat_lines.push(desc.to_string());
-                }
-            }
+            let c = client.clone();
+            let permit_sem = Arc::clone(&sem);
+            let title = card.name.clone();
+            let desc = card.description.clone();
+            let lang_owned = app_lang.to_string();
+            tr_handles.push(tokio::spawn(async move {
+                let _permit = permit_sem.acquire_owned().await.ok()?;
+                let (new_t, new_d) =
+                    translate_card_pair(&c, &title, desc.as_deref(), &lang_owned).await;
+                Some((idx, new_t, new_d))
+            }));
         }
-        if !flat_lines.is_empty() {
-            let translated = translate_lines_batch(client, &flat_lines, app_lang).await;
-            for ((idx, is_name), new_val) in slots.into_iter().zip(translated) {
-                if new_val.trim().is_empty() {
-                    continue;
-                }
+        for h in tr_handles {
+            if let Ok(Some((idx, new_t, new_d))) = h.await {
                 if let Some(card) = spotlight.get_mut(idx) {
-                    if is_name {
-                        card.name = new_val;
-                    } else {
-                        card.description = Some(new_val);
+                    if !new_t.trim().is_empty() {
+                        card.name = new_t;
+                    }
+                    if let Some(d) = new_d.filter(|s| !s.trim().is_empty()) {
+                        card.description = Some(d);
                     }
                 }
             }
         }
     }
 
-    if !is_vi {
-        let translate_cards = |cards: &mut Vec<MetaCard>| {
-            cards
-                .iter()
-                .map(|c| c.name.clone())
-                .collect::<Vec<String>>()
-        };
-        let t10m_names = translate_cards(&mut top10_movies);
-        let t10s_names = translate_cards(&mut top10_series);
+    {
+        let t10m_names: Vec<String> = top10_movies.iter().map(|c| c.name.clone()).collect();
+        let t10s_names: Vec<String> = top10_series.iter().map(|c| c.name.clone()).collect();
         let (tr_m, tr_s) = tokio::join!(
             translate_lines_batch(client, &t10m_names, app_lang),
             translate_lines_batch(client, &t10s_names, app_lang)
@@ -730,13 +733,18 @@ pub async fn load_detail(
             .unwrap_or(""),
     );
     if needs_translation(&name, app_lang) || needs_translation(&description, app_lang) {
-        let tr =
-            translate_lines_batch(client, &[name.clone(), description.clone()], app_lang).await;
-        if let Some(n) = tr.first().filter(|s| !s.trim().is_empty()) {
-            name = n.clone();
+        let (tr_n, tr_d) = translate_card_pair(
+            client,
+            &name,
+            (!description.is_empty()).then_some(description.as_str()),
+            app_lang,
+        )
+        .await;
+        if !tr_n.trim().is_empty() {
+            name = tr_n;
         }
-        if let Some(d) = tr.get(1).filter(|s| !s.trim().is_empty()) {
-            description = d.clone();
+        if let Some(d) = tr_d.filter(|s| !s.trim().is_empty()) {
+            description = d;
         }
     }
     let runtime = meta
@@ -806,7 +814,7 @@ pub async fn load_detail(
         }
     }
 
-    if !episodes.is_empty() && norm_app_lang(app_lang) != "en" {
+    if !episodes.is_empty() {
         let titles: Vec<String> = episodes.iter().take(20).map(|e| e.title.clone()).collect();
         let translated = translate_lines_batch(client, &titles, app_lang).await;
         for (ep, tr_t) in episodes.iter_mut().take(20).zip(translated) {
@@ -1053,7 +1061,7 @@ pub async fn discover_catalog(
         Vec::new()
     };
 
-    if !items.is_empty() && norm_app_lang(app_lang) != "vi" {
+    if !items.is_empty() {
         let names: Vec<String> = items.iter().map(|c| c.name.clone()).collect();
         let tr = translate_lines_batch(client, &names, app_lang).await;
         for (card, new_n) in items.iter_mut().zip(tr) {

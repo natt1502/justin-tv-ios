@@ -172,9 +172,11 @@ class PlayerActivity : AppCompatActivity() {
     private var userPickedTextTrack = false
     private var defaultSubtitlesOff = false
     private var hashLookupStarted = false
+    private var autoAiSubStarted = false
     private var streamMediaUrl = ""
     private val loadedSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
     private val subtitleSourcesMeta = mutableListOf<Triple<String, String, String>>() // url, lang, label
+    private var bestPreferredSubScore = Int.MIN_VALUE
 
     private val reportProgress = object : Runnable {
         override fun run() {
@@ -359,15 +361,20 @@ class PlayerActivity : AppCompatActivity() {
 
         loadedSubConfigs.clear()
         subtitleSourcesMeta.clear()
+        bestPreferredSubScore = Int.MIN_VALUE
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
                 val subUrl = s.optString("url").takeIf { it.isNotEmpty() } ?: continue
                 val subLang = s.optString("lang").ifEmpty { "vie" }
                 val subLabel = s.optString("label").ifEmpty { subLang }
+                val subScore = s.optInt("score", 0)
                 val subId = "${s.optString("source", "addon")}:$i"
                 externalSubIds.add(subId)
                 subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
+                if (subtitleLanguage != null && matchesSubtitleLanguage(subLang, subLabel, subtitleLanguage)) {
+                    bestPreferredSubScore = maxOf(bestPreferredSubScore, subScore)
+                }
                 if (!defaultSubtitlesOff && s.optBoolean("start") && bestExternalSubId == null) {
                     bestExternalSubId = subId
                 }
@@ -394,6 +401,10 @@ class PlayerActivity : AppCompatActivity() {
                 if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 3) {
                     hashLookupStarted = true
                     startLiveTorrentHashLookup(subtitleLanguage)
+                }
+                if (state == Player.STATE_READY && !autoAiSubStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 3 && bestPreferredSubScore < 1200) {
+                    autoAiSubStarted = true
+                    prewarmAiSubtitleTranslation()
                 }
             }
 
@@ -857,34 +868,74 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun aiTranslatePromptLabel(): String? {
-        if (I18n.current.code == "en") return null
-        val hasCandidate = subtitleSourcesMeta.any { (u, l, _) ->
-            u.startsWith("http") && (l == "eng" || l == "en" || !matchesSubtitleLanguage(l, null, I18n.current.subIso))
+    private fun targetSubAppLang(): vn.justindo.tv.core.AppLang {
+        val raw = if (::streamPayload.isInitialized) streamPayload.optNullableString("subtitleLanguage") else null
+        return when (raw?.lowercase()) {
+            "vi", "vie" -> vn.justindo.tv.core.AppLang.VI
+            "en", "eng" -> vn.justindo.tv.core.AppLang.EN
+            "ko", "kor" -> vn.justindo.tv.core.AppLang.KO
+            "ja", "jpn" -> vn.justindo.tv.core.AppLang.JA
+            "zh", "zho", "chi" -> vn.justindo.tv.core.AppLang.ZH
+            else -> I18n.current
         }
-        return if (hasCandidate) I18n.aiTranslateSubBtn(I18n.current.nativeName) else null
+    }
+
+    private fun aiTranslatePromptLabel(): String? {
+        val target = targetSubAppLang()
+        if (target == vn.justindo.tv.core.AppLang.EN) return null
+        val hasCandidate = subtitleSourcesMeta.any { (u, l, _) ->
+            u.startsWith("http") && (l == "eng" || l == "en" || !matchesSubtitleLanguage(l, null, target.subIso))
+        }
+        return if (hasCandidate) I18n.aiTranslateSubBtn(target.nativeName) else null
+    }
+
+    private fun prewarmAiSubtitleTranslation() {
+        val target = targetSubAppLang()
+        if (target == vn.justindo.tv.core.AppLang.EN) return
+        val candidate = subtitleSourcesMeta.firstOrNull { (u, l, _) ->
+            u.startsWith("http") && (l == "eng" || l == "en")
+        } ?: return
+        val subCacheDir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
+        val key = Integer.toHexString((candidate.first + "|" + target.code).hashCode())
+        val outFile = java.io.File(subCacheDir, "ai_${key}_${target.code}.srt")
+        lifecycleScope.launch {
+            val res = runCatching { JustinCore.translateSubtitle(candidate.first, target.code, outFile.absolutePath) }
+            res.onSuccess { path ->
+                val exo = player ?: return@onSuccess
+                // Chỉ tự động nạp nếu chưa có bất kỳ sub ngôn ngữ đích nào và đang ở 10 giây đầu (không gây chớp khi đang xem)
+                if (!closed && !userPickedTextTrack && appliedAutoSubTier == 0 && exo.currentPosition < 10_000L) {
+                    val fileUri = Uri.fromFile(java.io.File(path)).toString()
+                    hotReloadSubtitle(
+                        subUrl = fileUri,
+                        subLang = target.subIso,
+                        subLabel = "✨ ${target.nativeName} (Dịch chuẩn 0ms)",
+                        toastMsg = I18n.aiTranslatedReady
+                    )
+                }
+            }
+        }
     }
 
     private fun triggerAiTranslateSubtitle() {
+        val target = targetSubAppLang()
         val candidate = subtitleSourcesMeta.firstOrNull { (u, l, _) ->
             u.startsWith("http") && (l == "eng" || l == "en")
         } ?: subtitleSourcesMeta.firstOrNull { (u, _, _) -> u.startsWith("http") }
             ?: return
-        val targetLang = I18n.current.code
         val subCacheDir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
-        val key = Integer.toHexString((candidate.first + "|" + targetLang).hashCode())
-        val outFile = java.io.File(subCacheDir, "ai_${key}_${targetLang}.srt")
+        val key = Integer.toHexString((candidate.first + "|" + target.code).hashCode())
+        val outFile = java.io.File(subCacheDir, "ai_${key}_${target.code}.srt")
         seekFlash.text = I18n.aiTranslatingSub
         seekFlash.visibility = View.VISIBLE
 
         lifecycleScope.launch {
-            val res = runCatching { JustinCore.translateSubtitle(candidate.first, targetLang, outFile.absolutePath) }
+            val res = runCatching { JustinCore.translateSubtitle(candidate.first, target.code, outFile.absolutePath) }
             res.onSuccess { path ->
                 val fileUri = Uri.fromFile(java.io.File(path)).toString()
                 hotReloadSubtitle(
                     subUrl = fileUri,
-                    subLang = I18n.current.subIso,
-                    subLabel = "✨ AI · ${I18n.current.nativeName}",
+                    subLang = target.subIso,
+                    subLabel = "✨ ${target.nativeName} (Dịch chuẩn 0ms)",
                     toastMsg = I18n.aiTranslatedReady
                 )
             }.onFailure { err ->

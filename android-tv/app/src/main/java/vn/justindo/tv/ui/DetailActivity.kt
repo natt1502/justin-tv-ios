@@ -194,6 +194,21 @@ class DetailActivity : AppCompatActivity() {
         reloadBtn = UiStyles.createActionButton(this, I18n.reloadStreams, primary = false) { loadStreamsForSelected() }
         backBtn = UiStyles.createActionButton(this, I18n.back, primary = false) { finish() }
 
+        val rightBridge = View.OnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                when {
+                    seasonScroll.visibility == View.VISIBLE && seasonRow.childCount > 0 -> seasonRow.getChildAt(0).requestFocus()
+                    epList.visibility == View.VISIBLE && (epList.adapter?.itemCount ?: 0) > 0 -> epList.requestFocus()
+                    providerScroll.visibility == View.VISIBLE && providerRow.childCount > 0 -> providerRow.getChildAt(0).requestFocus()
+                    (streamList.adapter?.itemCount ?: 0) > 0 -> streamList.requestFocus()
+                }
+                return@OnKeyListener true
+            }
+            false
+        }
+        listBtn.setOnKeyListener(rightBridge)
+        backBtn.setOnKeyListener(rightBridge)
+
         actionRow1.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         actionRow1.addView(listBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
@@ -371,12 +386,14 @@ class DetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderSeasonsAndEpisodes(episodes: List<EpisodeInfo>) {
+    private fun renderSeasonsAndEpisodes(episodes: List<EpisodeInfo>, restoreSeasonFocus: Boolean = false) {
         val seasons = episodes.map { it.season }.distinct().sorted()
         seasonScroll.visibility = if (seasons.size > 1) View.VISIBLE else View.GONE
         seasonRow.removeAllViews()
+        var selectedSeasonChip: View? = null
         for (s in seasons) {
-            val chip = UiStyles.createChipButton(this, I18n.seasonLabel(s), s == selectedSeason) {
+            val isSel = s == selectedSeason
+            val chip = UiStyles.createChipButton(this, I18n.seasonLabel(s), isSel) {
                 if (selectedSeason != s) {
                     selectedSeason = s
                     val firstEp = episodes.firstOrNull { it.season == s }
@@ -384,14 +401,16 @@ class DetailActivity : AppCompatActivity() {
                         selectedVideoId = firstEp.id
                         resumeMs = 0L
                     }
-                    renderSeasonsAndEpisodes(episodes)
+                    renderSeasonsAndEpisodes(episodes, restoreSeasonFocus = true)
                     loadStreamsForSelected()
                 }
             }
+            if (isSel) selectedSeasonChip = chip
             seasonRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(8)
             })
         }
+        if (restoreSeasonFocus) selectedSeasonChip?.post { selectedSeasonChip.requestFocus() }
 
         val seasonEps = episodes.filter { it.season == selectedSeason }.sortedBy { it.episode }
         epHeader.visibility = View.VISIBLE

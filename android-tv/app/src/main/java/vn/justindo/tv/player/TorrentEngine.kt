@@ -156,6 +156,8 @@ object TorrentEngine {
             setInteger(settings_pack.int_types.request_timeout.swigValue(), 15)
             setInteger(settings_pack.int_types.tracker_receive_timeout.swigValue(), 10)
             setInteger(settings_pack.int_types.num_want.swigValue(), 120)
+            setInteger(settings_pack.int_types.file_pool_size.swigValue(), 16)
+            setInteger(settings_pack.int_types.max_out_request_queue.swigValue(), 200)
         }
         val s = SessionManager(false)
         s.start(SessionParams(settings))
