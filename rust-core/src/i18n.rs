@@ -83,39 +83,70 @@ pub fn genre_label(raw: &str, app_lang: &str) -> String {
     let lang = norm_app_lang(app_lang);
     let folded = fold_vi(&trimmed);
     let canonical = match folded.as_str() {
-        "action" | "phim hanh dong" | "hanh dong" => Some("action"),
-        "adventure" | "phim phieu luu" | "phieu luu" => Some("adventure"),
+        "action" | "phim hanh dong" | "hanh dong" | "액션" | "アクション" | "动作" => {
+            Some("action")
+        }
+        "adventure" | "phim phieu luu" | "phieu luu" | "모험" | "アドベンチャー" | "冒险" => {
+            Some("adventure")
+        }
         "action adventure" | "phim hanh dong phieu luu" | "hanh dong phieu luu" => {
             Some("action_adventure")
         }
-        "animation" | "phim hoat hinh" | "hoat hinh" => Some("animation"),
-        "comedy" | "phim hai" | "hai" | "hai huoc" => Some("comedy"),
-        "crime" | "phim hinh su" | "hinh su" | "toi pham" => Some("crime"),
-        "documentary" | "phim tai lieu" | "tai lieu" => Some("documentary"),
-        "drama" | "phim chinh kich" | "chinh kich" | "tam ly" => Some("drama"),
-        "family" | "phim gia dinh" | "gia dinh" => Some("family"),
-        "fantasy" | "phim gia tuong" | "gia tuong" => Some("fantasy"),
-        "history" | "phim lich su" | "lich su" => Some("history"),
-        "horror" | "phim kinh di" | "kinh di" => Some("horror"),
-        "music" | "musical" | "phim nhac" | "phim am nhac" | "am nhac" | "ca nhac" => Some("music"),
-        "mystery" | "phim bi an" | "bi an" => Some("mystery"),
-        "romance" | "phim lang man" | "lang man" | "tinh cam" => Some("romance"),
-        "sci fi" | "science fiction" | "phim khoa hoc vien tuong" | "khoa hoc vien tuong" => {
-            Some("scifi")
+        "animation" | "phim hoat hinh" | "hoat hinh" | "애니메이션" | "アニメ" | "动画" => {
+            Some("animation")
         }
+        "comedy" | "phim hai" | "hai" | "hai huoc" | "코미디" | "コメディ" | "喜剧" => {
+            Some("comedy")
+        }
+        "crime" | "phim hinh su" | "hinh su" | "toi pham" | "범죄" | "犯罪" => Some("crime"),
+        "documentary"
+        | "phim tai lieu"
+        | "tai lieu"
+        | "다큐멘터리"
+        | "ドキュメンタリー"
+        | "纪录片" => Some("documentary"),
+        "drama" | "phim chinh kich" | "chinh kich" | "tam ly" | "드라마" | "ドラマ" | "剧情" => {
+            Some("drama")
+        }
+        "family" | "phim gia dinh" | "gia dinh" | "가족" | "ファミリー" | "家庭" => {
+            Some("family")
+        }
+        "fantasy" | "phim gia tuong" | "gia tuong" | "판타지" | "ファンタジー" | "奇幻" => {
+            Some("fantasy")
+        }
+        "history" | "phim lich su" | "lich su" | "역사" | "歴史" | "历史" => Some("history"),
+        "horror" | "phim kinh di" | "kinh di" | "공포" | "ホラー" | "恐怖" => Some("horror"),
+        "music" | "musical" | "phim nhac" | "phim am nhac" | "am nhac" | "ca nhac" | "음악"
+        | "音楽" | "音乐" => Some("music"),
+        "mystery" | "phim bi an" | "bi an" | "미스터리" | "ミステリー" | "悬疑" => {
+            Some("mystery")
+        }
+        "romance" | "phim lang man" | "lang man" | "tinh cam" | "로맨스" | "ロマンス" | "爱情" => {
+            Some("romance")
+        }
+        "sci fi"
+        | "science fiction"
+        | "phim khoa hoc vien tuong"
+        | "khoa hoc vien tuong"
+        | "sf"
+        | "科幻" => Some("scifi"),
         "sci fi fantasy"
         | "khoa hoc vien tuong gia tuong"
         | "phim khoa hoc vien tuong gia tuong" => Some("scifi_fantasy"),
-        "thriller" | "phim gay can" | "gay can" | "giat gan" => Some("thriller"),
+        "thriller" | "phim gay can" | "gay can" | "giat gan" | "스릴러" | "スリラー" | "惊悚" => {
+            Some("thriller")
+        }
         "tv movie"
         | "phim chuong trinh truyen hinh"
         | "chuong trinh truyen hinh"
         | "phim truyen hinh" => Some("tv_movie"),
-        "war" | "phim chien tranh" | "chien tranh" => Some("war"),
+        "war" | "phim chien tranh" | "chien tranh" | "전쟁" | "戦争" | "战争" => Some("war"),
         "war politics" | "phim chien tranh chinh tri" | "chien tranh chinh tri" => {
             Some("war_politics")
         }
-        "western" | "phim mien tay" | "mien tay" => Some("western"),
+        "western" | "phim mien tay" | "mien tay" | "서부" | "西部劇" | "西部" => {
+            Some("western")
+        }
         "kids" | "thieu nhi" | "tre em" => Some("kids"),
         "reality" | "thuc te" | "truyen hinh thuc te" => Some("reality"),
         "news" | "tin tuc" => Some("news"),

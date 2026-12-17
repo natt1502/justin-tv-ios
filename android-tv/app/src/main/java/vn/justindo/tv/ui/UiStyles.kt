@@ -1,9 +1,11 @@
 package vn.justindo.tv.ui
 
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -12,10 +14,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import vn.justindo.tv.R
@@ -287,5 +292,60 @@ object UiStyles {
                 false
             }
         }
+    }
+
+    fun showActionMenuDialog(
+        context: Context,
+        title: String,
+        items: List<String>,
+        onSelect: (Int) -> Unit
+    ) {
+        if (items.isEmpty()) return
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(24), context.dp(20), context.dp(24), context.dp(20))
+            background = pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 14)
+        }
+        val titleView = TextView(context).apply {
+            text = title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        root.addView(titleView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(14)
+        })
+
+        val buttons = ArrayList<TextView>(items.size)
+        items.forEachIndexed { idx, label ->
+            val btn = createActionButton(context, label, primary = false) {
+                dialog.dismiss()
+                onSelect(idx)
+            }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (idx == 0 && keyCode == KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener true
+                        if (idx == items.lastIndex && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener true
+                    }
+                    false
+                }
+            }
+            buttons.add(btn)
+            root.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx < items.lastIndex) bottomMargin = context.dp(8)
+            })
+        }
+
+        dialog.setContentView(root)
+        val width = (context.resources.displayMetrics.widthPixels * 0.42f).toInt()
+            .coerceIn(context.dp(340), context.dp(500))
+        dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+        buttons.firstOrNull()?.post { buttons.first().requestFocus() }
     }
 }

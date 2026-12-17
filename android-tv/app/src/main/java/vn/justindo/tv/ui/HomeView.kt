@@ -1,6 +1,5 @@
 package vn.justindo.tv.ui
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -692,25 +691,22 @@ class HomeView(
                 if (isContinue) add(I18n.actionMenuDismissCw)
                 add(I18n.actionMenuMarkWatched)
             }
-            AlertDialog.Builder(context)
-                .setTitle(card.name)
-                .setItems(labels.toTypedArray()) { _, which ->
-                    when (labels[which]) {
-                        I18n.actionMenuPlay -> openDetail(card, quickPlay = true)
-                        I18n.actionMenuDetail -> openDetail(card, quickPlay = false)
-                        I18n.actionMenuDismissCw -> scope.launch {
-                            runCatching { JustinCore.dismissContinueWatching(card.id) }
-                            WatchNext.remove(context, card.id)
-                            load(force = true)
-                        }
-                        I18n.actionMenuMarkWatched -> scope.launch {
-                            runCatching { JustinCore.markWatched(card.id, card.type, card.name) }
-                            WatchNext.remove(context, card.id)
-                            load(force = true)
-                        }
+            UiStyles.showActionMenuDialog(context, card.name, labels) { which ->
+                when (labels[which]) {
+                    I18n.actionMenuPlay -> openDetail(card, quickPlay = true)
+                    I18n.actionMenuDetail -> openDetail(card, quickPlay = false)
+                    I18n.actionMenuDismissCw -> scope.launch {
+                        runCatching { JustinCore.dismissContinueWatching(card.id) }
+                        WatchNext.remove(context, card.id)
+                        load(force = true)
+                    }
+                    I18n.actionMenuMarkWatched -> scope.launch {
+                        runCatching { JustinCore.markWatched(card.id, card.type, card.name) }
+                        WatchNext.remove(context, card.id)
+                        load(force = true)
                     }
                 }
-                .show()
+            }
         }
 
         fun focusCard() {

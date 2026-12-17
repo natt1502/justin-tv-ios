@@ -1,6 +1,5 @@
 package vn.justindo.tv.ui
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.text.TextUtils
@@ -226,32 +225,29 @@ class LibraryView(
         }
 
         private fun showLibMenu(c: MetaCard) {
-            val labels = arrayOf(
+            val labels = listOf(
                 I18n.actionMenuPlay,
                 I18n.actionMenuDetail,
                 I18n.actionMenuToggleLibrary(true),
                 I18n.actionMenuMarkWatched
             )
-            AlertDialog.Builder(context)
-                .setTitle(c.name)
-                .setItems(labels) { _, which ->
-                    when (which) {
-                        0 -> openCard(c, autoPlay = true)
-                        1 -> openCard(c, autoPlay = false)
-                        2 -> scope.launch {
-                            runCatching {
-                                JustinCore.toggleLibrary(c.id, c.type, c.name, c.poster.orEmpty(), c.releaseInfo.orEmpty())
-                            }
-                            load()
+            UiStyles.showActionMenuDialog(context, c.name, labels) { which ->
+                when (which) {
+                    0 -> openCard(c, autoPlay = true)
+                    1 -> openCard(c, autoPlay = false)
+                    2 -> scope.launch {
+                        runCatching {
+                            JustinCore.toggleLibrary(c.id, c.type, c.name, c.poster.orEmpty(), c.releaseInfo.orEmpty())
                         }
-                        3 -> scope.launch {
-                            runCatching { JustinCore.markWatched(c.id, c.type, c.name) }
-                            WatchNext.remove(context, c.id)
-                            load()
-                        }
+                        load()
+                    }
+                    3 -> scope.launch {
+                        runCatching { JustinCore.markWatched(c.id, c.type, c.name) }
+                        WatchNext.remove(context, c.id)
+                        load()
                     }
                 }
-                .show()
+            }
         }
 
         fun focusCard() {

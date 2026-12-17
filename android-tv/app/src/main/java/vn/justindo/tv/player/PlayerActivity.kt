@@ -307,7 +307,7 @@ class PlayerActivity : AppCompatActivity() {
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.5.0")
+            .setUserAgent(if (ownAgent) null else "dxbi-tv/3.5.1")
             .setDefaultRequestProperties(headers)
         val dataSource = online
 

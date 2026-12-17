@@ -19,8 +19,8 @@ android {
         applicationId = "vn.justindo.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 30500
-        versionName = "3.5.0"
+        versionCode = 30501
+        versionName = "3.5.1"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

@@ -1143,6 +1143,42 @@ pub fn parse_trailer_yt_id(meta: &serde_json::Value) -> Option<String> {
         .and_then(valid_yt_id)
 }
 
+pub fn resolve_catalog_genre_param(
+    cat: &crate::models::CatalogDescriptor,
+    genres: &[String],
+) -> Option<String> {
+    let canonical_targets: Vec<String> = genres
+        .iter()
+        .map(|g| genre_label(g, "en").trim().to_lowercase())
+        .filter(|g| !g.is_empty())
+        .collect();
+    if canonical_targets.is_empty() {
+        return None;
+    }
+
+    if let Some(opts) = cat
+        .extra
+        .iter()
+        .find(|e| e.name == "genre")
+        .and_then(|e| e.options.as_ref())
+    {
+        for target in &canonical_targets {
+            if let Some(matched) = opts
+                .iter()
+                .find(|opt| genre_label(opt, "en").trim().to_lowercase() == *target)
+            {
+                return Some(matched.clone());
+            }
+        }
+    }
+
+    genres
+        .first()
+        .map(|g| genre_label(g, "en"))
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty())
+}
+
 pub async fn load_similar(
     client: &reqwest::Client,
     auth: &AuthCloud,
@@ -1152,7 +1188,7 @@ pub async fn load_similar(
     is_low_gpu: bool,
     app_lang: &str,
 ) -> Vec<MetaCard> {
-    let mut target_addons: Vec<(String, String)> = Vec::new();
+    let mut target_addons: Vec<(String, crate::models::CatalogDescriptor)> = Vec::new();
     for addon in auth.addons() {
         let lower = addon.transport_url.to_lowercase();
         let is_tmdb = lower.contains("tmdb");
@@ -1162,7 +1198,7 @@ pub async fn load_similar(
         }
         for cat in &addon.manifest.catalogs {
             if cat.media_type == media_type {
-                target_addons.push((addon.transport_url.clone(), cat.id.clone()));
+                target_addons.push((addon.transport_url.clone(), cat.clone()));
                 break;
             }
         }
@@ -1170,46 +1206,55 @@ pub async fn load_similar(
     if target_addons.is_empty() {
         target_addons.push((
             "https://v3-cinemeta.strem.io/manifest.json".to_string(),
-            "top".to_string(),
+            crate::models::CatalogDescriptor {
+                media_type: media_type.to_string(),
+                id: "top".to_string(),
+                ..Default::default()
+            },
         ));
     }
 
-    let first_genre = genres.first().map(|s| s.trim()).filter(|s| !s.is_empty());
-    let extra = first_genre.map(|g| {
-        let enc: String = url::form_urlencoded::byte_serialize(g.as_bytes()).collect();
-        format!("genre={enc}")
-    });
-
     let mut handles = Vec::new();
-    for (turl, cid) in target_addons.into_iter().take(2) {
+    for (turl, cat) in target_addons.into_iter().take(2) {
         let c = client.clone();
         let mt = media_type.to_string();
-        let ex = extra.clone();
+        let cid = cat.id.clone();
+        let extra = resolve_catalog_genre_param(&cat, genres).map(|g| {
+            let enc: String = url::form_urlencoded::byte_serialize(g.as_bytes()).collect();
+            format!("genre={enc}")
+        });
         let lang = app_lang.to_string();
         handles.push(tokio::spawn(async move {
             let mut items =
-                fetch_catalog_json(&c, &turl, &mt, &cid, ex.as_deref(), is_low_gpu, &lang).await;
-            if items.is_empty() && ex.is_some() {
+                fetch_catalog_json(&c, &turl, &mt, &cid, extra.as_deref(), is_low_gpu, &lang).await;
+            if items.is_empty() && extra.is_some() {
                 items = fetch_catalog_json(&c, &turl, &mt, &cid, None, is_low_gpu, &lang).await;
             }
             items
         }));
     }
 
-    let target_genres: HashSet<String> = genres.iter().map(|g| g.to_lowercase()).collect();
+    let target_genres: HashSet<String> = genres
+        .iter()
+        .map(|g| genre_label(g, "en").trim().to_lowercase())
+        .filter(|g| !g.is_empty())
+        .collect();
     let mut seen: HashSet<String> = HashSet::new();
     seen.insert(exclude_id.to_string());
     let mut scored: Vec<(usize, MetaCard)> = Vec::new();
     for h in handles {
         if let Ok(items) = h.await {
             for card in items {
+                if card.poster.is_none() && card.background.is_none() {
+                    continue;
+                }
                 if !seen.insert(card.id.clone()) {
                     continue;
                 }
                 let overlap = card
                     .genres
                     .iter()
-                    .filter(|g| target_genres.contains(&g.to_lowercase()))
+                    .filter(|g| target_genres.contains(&genre_label(g, "en").trim().to_lowercase()))
                     .count();
                 scored.push((overlap, card));
             }
@@ -1368,5 +1413,42 @@ mod tests {
 
         let m3 = serde_json::json!({ "trailer": "invalid" });
         assert_eq!(parse_trailer_yt_id(&m3), None);
+    }
+
+    #[test]
+    fn test_resolve_catalog_genre_param_matches_localized_and_english_options() {
+        let tmdb_vi_cat = crate::models::CatalogDescriptor {
+            media_type: "movie".to_string(),
+            id: "tmdb.popular".to_string(),
+            name: None,
+            extra: vec![crate::models::CatalogExtra {
+                name: "genre".to_string(),
+                options: Some(vec![
+                    "Phim Hành Động".to_string(),
+                    "Phim Chính Kịch".to_string(),
+                    "Phim Hình Sự".to_string(),
+                ]),
+                is_required: None,
+            }],
+        };
+        let cinemeta_cat = crate::models::CatalogDescriptor {
+            media_type: "movie".to_string(),
+            id: "top".to_string(),
+            name: None,
+            extra: vec![crate::models::CatalogExtra {
+                name: "genre".to_string(),
+                options: Some(vec!["Action".to_string(), "Drama".to_string()]),
+                is_required: None,
+            }],
+        };
+        let vi_genres = vec!["Chính kịch".to_string(), "Hình sự".to_string()];
+        assert_eq!(
+            resolve_catalog_genre_param(&tmdb_vi_cat, &vi_genres).as_deref(),
+            Some("Phim Chính Kịch")
+        );
+        assert_eq!(
+            resolve_catalog_genre_param(&cinemeta_cat, &vi_genres).as_deref(),
+            Some("Drama")
+        );
     }
 }

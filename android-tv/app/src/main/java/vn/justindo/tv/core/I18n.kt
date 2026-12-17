@@ -417,9 +417,15 @@ object I18n {
     // v3.5.0: Offline ML Kit, Context Menu, Trailer, Similar & OTA
     val offlineAiSubTitle get() = pick("Dịch phụ đề AI Offline (ML Kit)", "Offline AI Subtitles (ML Kit)", "오프라인 AI 자막 (ML Kit)", "オフラインAI字幕 (ML Kit)", "离线 AI 字幕 (ML Kit)")
     fun offlineAiSubRow(on: Boolean) = if (on) {
-        pick("$offlineAiSubTitle: Bật", "$offlineAiSubTitle: On", "$offlineAiSubTitle: 켜기", "$offlineAiSubTitle: オン", "$offlineAiSubTitle: 开启")
+        pick("$offlineAiSubTitle: BẬT", "$offlineAiSubTitle: ON", "$offlineAiSubTitle: 켜짐", "$offlineAiSubTitle: ON", "$offlineAiSubTitle: 开启")
     } else {
-        pick("$offlineAiSubTitle: Tắt", "$offlineAiSubTitle: Off", "$offlineAiSubTitle: 끄기", "$offlineAiSubTitle: オフ", "$offlineAiSubTitle: 关闭")
+        pick("$offlineAiSubTitle: TẮT", "$offlineAiSubTitle: OFF", "$offlineAiSubTitle: 꺼짐", "$offlineAiSubTitle: OFF", "$offlineAiSubTitle: 关闭")
+    }
+    val offlineAiSubClearBtn get() = pick("🗑 Xóa gói dịch Offline (giải phóng bộ nhớ)", "🗑 Clear Offline AI Models", "🗑 오프라인 번역 모델 삭제", "🗑 オフライン翻訳モデルを削除", "🗑 清理离线翻译模型")
+    fun offlineAiSubClearedToast(count: Int) = if (count > 0) {
+        pick("Đã xóa $count gói dịch Offline", "Cleared $count offline model(s)", "오프라인 모델 ${count}개 삭제됨", "オフラインモデル${count}件を削除しました", "已清理 $count 个离线模型")
+    } else {
+        pick("Chưa có gói dịch Offline nào trên máy", "No offline models stored", "저장된 오프라인 모델이 없습니다", "保存済みのモデルはありません", "本地暂无已下载的离线模型")
     }
     val offlineAiSubDesc get() = pick("Tải gói dịch trên máy để dịch <20ms không tốn mạng (tốn ~30 MB bộ nhớ)", "Translate cues locally in <20ms after one-time ~30 MB model download", "기기 내 번역 모델을 사용해 <20ms로 즉시 번역 (약 30MB 필요)", "端末内モデルで<20ms即時翻訳（約30MB使用）", "本地离线即时翻译 <20ms（需约 30MB 模型空间）")
     val actionMenuPlay get() = pick("▶ Phát ngay", "▶ Play Now", "▶ 바로 재생", "▶ すぐ再生", "▶ 立即播放")

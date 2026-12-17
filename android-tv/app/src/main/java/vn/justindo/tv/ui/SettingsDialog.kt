@@ -235,6 +235,16 @@ object SettingsDialog {
             }
         }
 
+        lateinit var clearOfflineBtn: TextView
+        clearOfflineBtn = UiStyles.createActionButton(context, I18n.offlineAiSubClearBtn, primary = false) {
+            clearOfflineBtn.isEnabled = false
+            scope.launch {
+                val deleted = OfflineSubtitleTranslator.clearDownloadedModels()
+                clearOfflineBtn.isEnabled = true
+                Toast.makeText(context, I18n.offlineAiSubClearedToast(deleted), Toast.LENGTH_SHORT).show()
+            }
+        }
+
         // Nhóm Hệ thống & Add-on
         val sysHeading = TextView(context).apply {
             text = I18n.settingsSysSection
@@ -348,6 +358,7 @@ object SettingsDialog {
         root.addView(autoFrameRateBtn, lp)
         root.addView(hdmiPassthroughBtn, lp)
         root.addView(offlineAiSubBtn, lp)
+        root.addView(clearOfflineBtn, lp)
 
         root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)

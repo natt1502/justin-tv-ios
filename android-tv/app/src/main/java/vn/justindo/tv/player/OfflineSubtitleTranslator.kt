@@ -3,7 +3,9 @@ package vn.justindo.tv.player
 import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -107,6 +109,25 @@ class OfflineSubtitleTranslator {
             tmp.prefetch(sourceLang, targetLang) {
                 tmp.close()
             }
+        }
+
+        suspend fun clearDownloadedModels(): Int = withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = RemoteModelManager.getInstance()
+                val models = Tasks.await(
+                    manager.getDownloadedModels(TranslateRemoteModel::class.java),
+                    10L,
+                    TimeUnit.SECONDS
+                )
+                var count = 0
+                for (model in models) {
+                    runCatching {
+                        Tasks.await(manager.deleteDownloadedModel(model), 10L, TimeUnit.SECONDS)
+                        count++
+                    }
+                }
+                count
+            }.getOrDefault(0)
         }
 
         fun normalizeLangCode(raw: String?): String? {

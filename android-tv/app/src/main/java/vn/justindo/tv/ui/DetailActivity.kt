@@ -67,6 +67,7 @@ class DetailActivity : AppCompatActivity() {
     private lateinit var reloadBtn: TextView
     private lateinit var trailerBtn: TextView
     private lateinit var backBtn: TextView
+    private lateinit var leftScroll: ScrollView
     private lateinit var similarHeader: TextView
     private lateinit var similarList: RecyclerView
     private var inLibrary = false
@@ -133,7 +134,7 @@ class DetailActivity : AppCompatActivity() {
             setPadding(dp(48), dp(28), dp(48), dp(24))
         }
 
-        val leftScroll = ScrollView(this)
+        leftScroll = ScrollView(this)
         val leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val topHeader = LinearLayout(this).apply {
@@ -225,9 +226,6 @@ class DetailActivity : AppCompatActivity() {
             marginStart = dp(10)
         })
         actionRow2.addView(reloadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actionRow2.addView(trailerBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = dp(10)
-        })
         actionRow2.addView(backBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(10)
         })
@@ -238,6 +236,9 @@ class DetailActivity : AppCompatActivity() {
             bottomMargin = dp(8)
         })
         leftCol.addView(actionRow2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
+        leftCol.addView(trailerBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(14)
         })
         leftCol.addView(castLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -453,7 +454,7 @@ class DetailActivity : AppCompatActivity() {
     private inner class SimilarAdapter(private val list: List<MetaCard>) : RecyclerView.Adapter<SimilarHolder>() {
         override fun getItemCount(): Int = list.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SimilarHolder = SimilarHolder()
-        override fun onBindViewHolder(holder: SimilarHolder, position: Int) = holder.bind(list[position])
+        override fun onBindViewHolder(holder: SimilarHolder, position: Int) = holder.bind(list[position], position, list.size)
     }
 
     private inner class SimilarHolder : RecyclerView.ViewHolder(LinearLayout(this@DetailActivity)) {
@@ -467,6 +468,8 @@ class DetailActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         private var bound: MetaCard? = null
+        private var boundPos = 0
+        private var boundTotal = 0
 
         init {
             col.orientation = LinearLayout.VERTICAL
@@ -482,6 +485,26 @@ class DetailActivity : AppCompatActivity() {
             UiStyles.attachCardFocus(frame, radiusDp = 6) { has ->
                 nameView.setTextColor(if (has) UiColors.TEXT_PRIMARY else UiColors.TEXT_SECONDARY)
             }
+            frame.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> if (boundPos == 0) return@setOnKeyListener true
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> if (boundPos >= boundTotal - 1) {
+                            when {
+                                providerScroll.visibility == View.VISIBLE && providerRow.childCount > 0 -> providerRow.getChildAt(0).requestFocus()
+                                (streamList.adapter?.itemCount ?: 0) > 0 -> streamList.requestFocus()
+                            }
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            leftScroll.smoothScrollTo(0, 0)
+                            if (trailerBtn.visibility == View.VISIBLE) trailerBtn.requestFocus() else reloadBtn.requestFocus()
+                            return@setOnKeyListener true
+                        }
+                    }
+                }
+                false
+            }
             frame.setOnClickListener {
                 bound?.let { c ->
                     startActivity(
@@ -493,8 +516,10 @@ class DetailActivity : AppCompatActivity() {
             }
         }
 
-        fun bind(c: MetaCard) {
+        fun bind(c: MetaCard, pos: Int, total: Int) {
             bound = c
+            boundPos = pos
+            boundTotal = total
             nameView.text = c.name
             val art = c.poster ?: c.background
             if (!art.isNullOrBlank()) img.load(art) else img.setImageDrawable(null)

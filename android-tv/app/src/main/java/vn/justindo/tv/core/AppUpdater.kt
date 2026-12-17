@@ -1,12 +1,21 @@
 package vn.justindo.tv.core
 
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.util.TypedValue
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +26,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import vn.justindo.tv.player.DohOkHttpDns
+import vn.justindo.tv.ui.UiColors
+import vn.justindo.tv.ui.UiStyles
+import vn.justindo.tv.ui.dp
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -133,7 +145,9 @@ object AppUpdater {
                 throw IllegalStateException("HTTP ${resp.code}")
             }
             val body = resp.body?.string().orEmpty()
-            parseLatestRustRelease(body, currentVersion)
+            val found = parseLatestRustRelease(body, currentVersion)
+            Log.i(TAG, "OTA check complete: current=$currentVersion, found=${found?.version ?: "up-to-date"}")
+            found
         }
     }
 
@@ -145,14 +159,60 @@ object AppUpdater {
                 append("\n\n").append(info.notes.take(600))
             }
         }
-        AlertDialog.Builder(context)
-            .setTitle(I18n.otaPromptTitle(info.version))
-            .setMessage(message)
-            .setPositiveButton(I18n.otaDownloadInstall) { _, _ ->
-                downloadAndInstall(context, scope, info)
-            }
-            .setNegativeButton(I18n.otaLater, null)
-            .show()
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(26), context.dp(22), context.dp(26), context.dp(22))
+            background = UiStyles.pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 14)
+        }
+        val titleView = TextView(context).apply {
+            text = I18n.otaPromptTitle(info.version)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        val msgView = TextView(context).apply {
+            text = message
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(UiColors.TEXT_SECONDARY)
+            setLineSpacing(0f, 1.3f)
+        }
+        val installBtn = UiStyles.createActionButton(context, I18n.otaDownloadInstall, primary = true) {
+            dialog.dismiss()
+            downloadAndInstall(context, scope, info)
+        }
+        val laterBtn = UiStyles.createActionButton(context, I18n.otaLater, primary = false) {
+            dialog.dismiss()
+        }
+        installBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener true
+            false
+        }
+        laterBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener true
+            false
+        }
+
+        root.addView(titleView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(10)
+        })
+        root.addView(msgView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(18)
+        })
+        root.addView(installBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(8)
+        })
+        root.addView(laterBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        dialog.setContentView(root)
+        val width = (context.resources.displayMetrics.widthPixels * 0.48f).toInt()
+            .coerceIn(context.dp(380), context.dp(560))
+        dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+        installBtn.post { installBtn.requestFocus() }
     }
 
     private fun downloadAndInstall(context: Context, scope: CoroutineScope, info: UpdateInfo) {
