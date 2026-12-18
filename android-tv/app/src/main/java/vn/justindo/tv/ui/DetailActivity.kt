@@ -391,7 +391,19 @@ class DetailActivity : AppCompatActivity() {
             if (d.resume == null) {
                 resumeMs = 0L
             } else if (d.resume.videoId == selectedVideoId) {
-                resumeMs = if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9) 0L else d.resume.timeOffset
+                val finished90 = d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9
+                if (finished90 && d.episodes.isNotEmpty()) {
+                    val idx = d.episodes.indexOfFirst { it.id == selectedVideoId }
+                    if (idx >= 0 && idx + 1 < d.episodes.size) {
+                        selectedVideoId = d.episodes[idx + 1].id
+                        resumeMs = 0L
+                        loadStreamsForSelected()
+                    } else {
+                        resumeMs = 0L
+                    }
+                } else {
+                    resumeMs = if (finished90) 0L else d.resume.timeOffset
+                }
             } else if (d.episodes.isNotEmpty() && d.resume.videoId.isNotBlank()) {
                 selectedVideoId = d.resume.videoId
                 resumeMs = if (d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9) {
@@ -415,8 +427,17 @@ class DetailActivity : AppCompatActivity() {
                 } else {
                     resumeMs = d.resume.timeOffset
                 }
-            } else if (resumeMs == 0L && d.resume != null && d.resume.videoId == selectedVideoId) {
-                resumeMs = d.resume.timeOffset
+            } else if (d.resume != null && d.resume.videoId == selectedVideoId) {
+                val finished90 = d.resume.duration > 0 && d.resume.timeOffset * 10 >= d.resume.duration * 9
+                if (finished90 && d.episodes.isNotEmpty()) {
+                    val idx = d.episodes.indexOfFirst { it.id == selectedVideoId }
+                    if (idx >= 0 && idx + 1 < d.episodes.size) {
+                        selectedVideoId = d.episodes[idx + 1].id
+                        resumeMs = 0L
+                    }
+                } else if (resumeMs == 0L) {
+                    resumeMs = d.resume.timeOffset
+                }
             }
         }
 
@@ -678,6 +699,7 @@ class DetailActivity : AppCompatActivity() {
                     vn.justindo.tv.player.TorrentEngine.prefetchMetadata(this@DetailActivity, topHashes)
                 }
                 renderProviderChips()
+                streamEmpty.text = I18n.streamsEmpty
                 streamEmpty.visibility = if (streams.isEmpty()) View.VISIBLE else View.GONE
                 if (autoQuickPlay) {
                     autoQuickPlay = false
@@ -788,7 +810,8 @@ class DetailActivity : AppCompatActivity() {
         init {
             box.orientation = LinearLayout.VERTICAL
             box.setPadding(dp(12), dp(8), dp(12), dp(8))
-            box.layoutParams = RecyclerView.LayoutParams(dp(170), dp(76)).apply {
+            box.minimumHeight = dp(76)
+            box.layoutParams = RecyclerView.LayoutParams(dp(170), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(10)
             }
             box.addView(title)

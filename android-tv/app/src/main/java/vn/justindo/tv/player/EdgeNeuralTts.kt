@@ -22,6 +22,7 @@ import java.util.UUID
 
 class EdgeNeuralTts(private val client: OkHttpClient) {
     private val turnMutex = Mutex()
+    private val connectMutex = Mutex()
     private val wsLock = Any()
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var activeTurn: PendingTurn? = null
@@ -29,7 +30,8 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
     private class PendingTurn(
         val requestId: String,
         val audio: ByteArrayOutputStream = ByteArrayOutputStream(),
-        val done: CompletableDeferred<ByteArray?> = CompletableDeferred()
+        val done: CompletableDeferred<ByteArray?> = CompletableDeferred(),
+        @Volatile var cancelled: Boolean = false
     )
 
     suspend fun warmup(timeoutMs: Long = 2200L): Boolean {
@@ -46,19 +48,23 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
         if (text.isBlank()) return null
         return turnMutex.withLock {
             val t0 = System.currentTimeMillis()
-            val first = executeTurn(shortVoiceName, prosody, text, timeoutMs)
+            val (first, wasCancelled) = executeTurn(shortVoiceName, prosody, text, timeoutMs)
             if (first != null && first.isNotEmpty()) return@withLock first
+            if (wasCancelled) return@withLock null
             val elapsed = System.currentTimeMillis() - t0
             if (!allowRetry && elapsed >= 400L) return@withLock null
             closeSocket()
-            executeTurn(shortVoiceName, prosody, text, timeoutMs)
+            executeTurn(shortVoiceName, prosody, text, timeoutMs).first
         }
     }
 
     fun cancelActiveTurn() {
         val t = activeTurn
         activeTurn = null
-        t?.done?.complete(null)
+        if (t != null) {
+            t.cancelled = true
+            t.done.complete(null)
+        }
     }
 
     fun close() {
@@ -80,8 +86,8 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
         prosody: ProsodyParams,
         text: String,
         timeoutMs: Long
-    ): ByteArray? {
-        val ws = ensureSocket(timeoutMs) ?: return null
+    ): Pair<ByteArray?, Boolean> {
+        val ws = ensureSocket(timeoutMs) ?: return null to false
         val reqId = UUID.randomUUID().toString().replace("-", "")
         val turn = PendingTurn(reqId)
         activeTurn = turn
@@ -96,17 +102,17 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
         }
         if (!ws.send(payload)) {
             if (activeTurn === turn) activeTurn = null
-            return null
+            return null to turn.cancelled
         }
 
         val result = withTimeoutOrNull(timeoutMs) { turn.done.await() }
         if (activeTurn === turn) activeTurn = null
-        return result?.takeIf { it.isNotEmpty() }
+        return result?.takeIf { it.isNotEmpty() } to turn.cancelled
     }
 
-    private suspend fun ensureSocket(timeoutMs: Long): WebSocket? {
+    private suspend fun ensureSocket(timeoutMs: Long): WebSocket? = connectMutex.withLock {
         synchronized(wsLock) {
-            activeWs?.let { return it }
+            activeWs?.let { return@withLock it }
         }
         val openDeferred = CompletableDeferred<WebSocket?>()
         val connId = UUID.randomUUID().toString().replace("-", "")
@@ -174,7 +180,7 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
         if (opened == null) {
             runCatching { ws.cancel() }
         }
-        return opened
+        return@withLock opened
     }
 
     companion object {

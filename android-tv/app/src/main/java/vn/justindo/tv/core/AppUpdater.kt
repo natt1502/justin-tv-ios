@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import vn.justindo.tv.BuildConfig
 import vn.justindo.tv.JustinApp
 import vn.justindo.tv.player.DohOkHttpDns
 import vn.justindo.tv.ui.UiColors
@@ -73,6 +74,9 @@ object AppUpdater {
     @Volatile
     private var activeDownloadJob: Job? = null
 
+    @Volatile
+    private var activeDialog: Dialog? = null
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -103,7 +107,9 @@ object AppUpdater {
     }
 
     private fun parseSemver(raw: String): IntArray? {
-        val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')
+        val clean = raw.trim().removePrefix("v").removePrefix("V")
+            .substringBefore('+')
+            .substringBefore('-')
         if (clean.isEmpty()) return null
         val parts = clean.split('.')
         if (parts.isEmpty()) return null
@@ -113,6 +119,13 @@ object AppUpdater {
             out[i] = num
         }
         return out
+    }
+
+    fun apkFileNameForVersion(version: String): String {
+        val clean = version.trim().removePrefix("v").removePrefix("V")
+            .replace(Regex("""[^0-9A-Za-z._-]"""), "_")
+            .ifBlank { "latest" }
+        return "justin-tv-$clean.apk"
     }
 
     fun computeDownloadPercent(downloadedBytes: Long, totalBytes: Long): Int {
@@ -132,6 +145,7 @@ object AppUpdater {
 
     fun parseLatestRustRelease(releasesJson: String, currentVersion: String): UpdateInfo? {
         val arr = runCatching { JSONArray(releasesJson) }.getOrNull() ?: return null
+        var best: UpdateInfo? = null
         for (i in 0 until arr.length()) {
             val rel = arr.optJSONObject(i) ?: continue
             if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
@@ -161,29 +175,40 @@ object AppUpdater {
             }
             val matchedUrl = primaryUrl ?: legacyUrl ?: continue
             val matchedSize = if (primaryUrl != null) primarySize else legacySize
-            if (!isNewer(tag, currentVersion)) return null
+            if (!isNewer(tag, currentVersion)) continue
 
             val cleanVer = tag.removePrefix("v").removePrefix("V")
+            if (best != null && !isNewer(cleanVer, best.version)) continue
             val notes = rel.optString("body", "").trim()
-            return UpdateInfo(
+            best = UpdateInfo(
                 version = cleanVer,
                 notes = notes,
                 downloadUrl = matchedUrl,
                 sizeBytes = matchedSize
             )
         }
-        return null
+        return best
     }
 
     fun cleanupOldApks(context: Context) {
         runCatching {
             val appCtx = context.applicationContext
-            val pendingPath = appCtx.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
-                .getString(PREF_PENDING_APK, null)
+            val prefs = appCtx.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+            val pendingPath = prefs.getString(PREF_PENDING_APK, null)
+            val pendingFile = pendingPath?.let { File(it) }
+            val pendingVer = pendingFile?.name?.removePrefix("justin-tv-")?.removeSuffix(".apk")
+            val validPending = pendingFile != null &&
+                pendingVer != null &&
+                pendingVer != "justin-tv" &&
+                isNewer(pendingVer, BuildConfig.VERSION_NAME)
+            if (!validPending && pendingPath != null) {
+                prefs.edit().remove(PREF_PENDING_APK).apply()
+            }
+            val keepPath = if (validPending) pendingPath else null
             val dir = File(appCtx.cacheDir, "updates")
             if (dir.exists()) {
                 dir.listFiles()?.forEach { child ->
-                    if (!shouldPreservePendingApk(child.name, pendingPath)) {
+                    if (!shouldPreservePendingApk(child.name, keepPath)) {
                         child.deleteRecursively()
                     }
                 }
@@ -253,7 +278,7 @@ object AppUpdater {
                 if (prefs != null && body.isNotBlank()) {
                     val newEtag = resp.header("ETag")?.trim()
                     prefs.edit().apply {
-                        if (!newEtag.isNullOrEmpty()) putString(PREF_RELEASES_ETAG, newEtag)
+                        if (!newEtag.isNullOrEmpty()) putString(PREF_RELEASES_ETAG, newEtag) else remove(PREF_RELEASES_ETAG)
                         putString(PREF_RELEASES_CACHE, body)
                     }.apply()
                 }
@@ -267,6 +292,7 @@ object AppUpdater {
     fun showUpdateDialog(context: Context, scope: CoroutineScope, info: UpdateInfo) {
         val act = context as? Activity
         if (act != null && (act.isFinishing || act.isDestroyed)) return
+        runCatching { activeDialog?.dismiss() }
         val sizeMb = if (info.sizeBytes > 0L) " (${formatMb(info.sizeBytes)} MB)" else ""
         val message = buildString {
             append("Justin TV v").append(info.version).append(sizeMb)
@@ -275,6 +301,7 @@ object AppUpdater {
             }
         }
         val dialog = Dialog(context)
+        activeDialog = dialog
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
 
@@ -364,8 +391,9 @@ object AppUpdater {
         fun startDownloadInDialog() {
             val appCtx = context.applicationContext
             val dir = File(appCtx.cacheDir, "updates").apply { mkdirs() }
-            val target = File(dir, PRIMARY_ASSET_NAME)
-            val part = File(dir, "$PRIMARY_ASSET_NAME.part")
+            val versionedName = apkFileNameForVersion(info.version)
+            val target = File(dir, versionedName)
+            val part = File(dir, "$versionedName.part")
 
             if (target.exists() && isValidDownloadedApk(target.length(), info.sizeBytes)) {
                 downloadedFile = target
@@ -517,10 +545,21 @@ object AppUpdater {
 
         installBtn = UiStyles.createActionButton(context, I18n.otaDownloadInstall, primary = true) {
             val ready = downloadedFile
+            val hasPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                context.applicationContext.packageManager.canRequestPackageInstalls()
             when {
-                waitingForPerm && ready != null -> openInstallPermissionSettings(context, ready)
-                ready != null && ready.exists() && isValidDownloadedApk(ready.length(), info.sizeBytes) ->
+                waitingForPerm && !hasPerm && ready != null -> {
+                    if (!openInstallPermissionSettings(context, ready)) {
+                        progressBox.visibility = View.VISIBLE
+                        progressBar.visibility = View.GONE
+                        statusView.setTextColor(UiColors.ACCENT_RED)
+                        statusView.text = I18n.otaInstallFailed("Settings unavailable")
+                    }
+                }
+                ready != null && ready.exists() && isValidDownloadedApk(ready.length(), info.sizeBytes) -> {
+                    waitingForPerm = false
                     tryInstallInDialog(ready)
+                }
                 else -> startDownloadInDialog()
             }
         }
@@ -536,6 +575,7 @@ object AppUpdater {
             }
         }
         dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
             val job = activeDownloadJob
             if (job != null && job.isActive) {
                 job.cancel()
@@ -570,7 +610,11 @@ object AppUpdater {
         })
         root.addView(laterBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        dialog.setContentView(root)
+        val outerScroll = ScrollView(context).apply {
+            isFillViewport = true
+            addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dialog.setContentView(outerScroll)
         val width = (context.resources.displayMetrics.widthPixels * 0.48f).toInt()
             .coerceIn(context.dp(380), context.dp(560))
         dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -592,7 +636,7 @@ object AppUpdater {
         }
     }
 
-    private fun openInstallPermissionSettings(context: Context, apkFile: File? = null) {
+    private fun openInstallPermissionSettings(context: Context, apkFile: File? = null): Boolean {
         val appCtx = context.applicationContext
         if (apkFile != null) {
             appCtx.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
@@ -614,8 +658,9 @@ object AppUpdater {
                 starter.startActivity(intent)
                 true
             }.getOrDefault(false)
-            if (launched) return
+            if (launched) return true
         }
+        return false
     }
 
     @Suppress("DEPRECATION")

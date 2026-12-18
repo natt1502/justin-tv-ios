@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const SKIP_TIMEOUT: Duration = Duration::from_millis(2500);
-const SKIP_UA: &str = "Mozilla/5.0 (Linux; Android TV) JustinTV/3.4";
+const SKIP_UA: &str = concat!("Mozilla/5.0 (Linux; Android TV) JustinTV/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -25,7 +25,7 @@ fn parse_season_ep(video_id: &str, imdb_id: Option<&str>) -> Option<(String, i32
     } else if video_id.starts_with("tt") {
         (parts[0].to_string(), parts[1], parts[2])
     } else {
-        (imdb_id?.trim().to_string(), parts[1], parts[2])
+        return None;
     };
     if !tt.starts_with("tt") {
         return None;
@@ -51,7 +51,7 @@ fn push_segment_obj(out: &mut Vec<SkipSegment>, kind: &str, obj: &Value) {
         })
         .unwrap_or(-1.0);
     if let Some(st) = start {
-        if end < 0.0 || end > st + 2.0 {
+        if (kind == "credits" && end < 0.0) || end > st + 2.0 {
             out.push(SkipSegment {
                 kind: kind.to_string(),
                 start: st.max(0.0),

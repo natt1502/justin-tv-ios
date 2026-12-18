@@ -66,11 +66,13 @@ object SubtitleSanitizer {
         if (contentType.startsWith("video/") ||
             contentType.startsWith("audio/") ||
             contentType.startsWith("image/") ||
-            contentType.contains("mpegurl")
+            contentType.contains("mpegurl") ||
+            contentType.contains("zip") ||
+            contentType.contains("octet-stream") && ".zip" in url.lowercase()
         ) return false
-        if (contentType.startsWith("text/") || contentType.contains("subrip")) return true
+        if (contentType.startsWith("text/") || contentType.contains("subrip") || contentType.contains("vtt")) return true
         val low = url.lowercase()
-        return ".sub" in low || ".srt" in low || ".txt" in low ||
+        return ".sub" in low || ".srt" in low || ".vtt" in low || ".txt" in low ||
             "/subtitles/" in low || "opensubtitles" in low ||
             "subdl" in low || "subsource" in low || "subsense" in low
     }
@@ -88,6 +90,14 @@ object SubtitleSanitizer {
         val source = body.source()
         source.request(MAX_SUB_BYTES + 1L)
         if (source.buffer.size > MAX_SUB_BYTES) return@Interceptor res
+        if (source.buffer.size >= 4L) {
+            val head = source.buffer.clone().readByteArray(4L)
+            if (head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
+                head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            ) {
+                return@Interceptor res
+            }
+        }
 
         val raw = body.string()
         val converted = convertMicroDvdToSrt(raw)

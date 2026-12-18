@@ -1,8 +1,11 @@
 package vn.justindo.tv.player
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import vn.justindo.tv.JustinApp
 import vn.justindo.tv.R
+import vn.justindo.tv.core.AppLang
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.PlayerCompanionCallbacks
@@ -165,7 +168,7 @@ class PlayerActivity : AppCompatActivity() {
             val translator = LiveSubtitleTranslator(
                 downstream = output,
                 scope = lifecycleScope,
-                targetLangProvider = { targetSubAppLang().code },
+                targetLangProvider = { effectiveLiveTranslateLang().code },
                 sourceLangProvider = { activeTextSourceLang },
                 offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
                 offlineTranslator = offlineTranslator,
@@ -173,7 +176,9 @@ class PlayerActivity : AppCompatActivity() {
                 onFinalCues = { cues -> voiceDubber?.onCues(cues) },
                 positionProvider = { player?.currentPosition ?: -1L }
             ).also {
-                it.setBilingual(getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false))
+                val bilingualSaved = !defaultSubtitlesOff &&
+                    getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)
+                it.setBilingual(bilingualSaved)
             }
             liveTranslator = translator
             super.buildTextRenderers(context, translator, outputLooper, extensionRendererMode, own)
@@ -416,12 +421,14 @@ class PlayerActivity : AppCompatActivity() {
             onManualSubtitlePicked = {
                 userPickedTextTrack = true
                 subtitleDelayMs = 0L
+                liveTranslator?.setBilingual(false)
                 liveTranslator?.setEnabled(false)
+                applySubtitleStyleLive(currentSubStyle, persist = false)
             },
             aiTranslateSubLabel = { aiTranslatePromptLabel() },
             aiTranslateSubActive = { liveTranslator?.enabled == true },
             onAiTranslateSub = { toggleLiveAiSubtitles() },
-            bilingualSubActive = { liveTranslator?.bilingual == true },
+            bilingualSubActive = { liveTranslator?.enabled == true && liveTranslator?.bilingual == true },
             onToggleBilingualSub = { toggleBilingualSubtitles() },
             aiDubVoice = { voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE },
             aiDubActive = { voiceDubber?.enabled == true },
@@ -682,13 +689,18 @@ class PlayerActivity : AppCompatActivity() {
         if (showClock) handler.post(updateClock)
         handler.postDelayed(checkSkip, 500)
         if (torrent) handler.post(torrentStatus)
+        if (stream.optBoolean("deferSubLoad", false)) {
+            loadDeferredMetadataForPlayer(stream, subtitleLanguage)
+        }
 
         val cb = object : PlayerCompanionCallbacks {
             override fun getStatus(): org.json.JSONObject {
                 val p = player
                 val subLabel = p?.currentTracks?.groups
-                    ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-                    ?.let { it.getTrackFormat(0).language ?: it.getTrackFormat(0).label }
+                    ?.filter { it.type == C.TRACK_TYPE_TEXT }
+                    ?.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i) } }
+                    ?.firstOrNull()
+                    ?.let { it.language ?: it.label }
                 return org.json.JSONObject()
                     .put("active", !closed && p != null)
                     .put("title", watchTitle)
@@ -717,17 +729,31 @@ class PlayerActivity : AppCompatActivity() {
             }
             override fun cycleSubtitle() {
                 val p = player ?: return
-                val groups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-                if (groups.isEmpty()) return
-                val curIdx = groups.indexOfFirst { it.isSelected }
-                val nextIdx = curIdx + 1
+                val tracks = mutableListOf<Pair<Tracks.Group, Int>>()
+                var curFlatIdx = -1
+                for (g in p.currentTracks.groups) {
+                    if (g.type != C.TRACK_TYPE_TEXT) continue
+                    for (idx in 0 until g.length) {
+                        if (!g.isTrackSupported(idx)) continue
+                        if (g.isTrackSelected(idx) && curFlatIdx < 0) {
+                            curFlatIdx = tracks.size
+                        }
+                        tracks += g to idx
+                    }
+                }
+                if (tracks.isEmpty()) return
+                userPickedTextTrack = true
+                liveTranslator?.setBilingual(false)
+                liveTranslator?.setEnabled(false)
+                val nextIdx = curFlatIdx + 1
                 val builder = p.trackSelectionParameters.buildUpon()
-                if (nextIdx >= groups.size) {
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                if (nextIdx >= tracks.size) {
                     builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 } else {
-                    val fmt = groups[nextIdx].getTrackFormat(0)
+                    val (grp, trkIdx) = tracks[nextIdx]
                     builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    fmt.language?.let { builder.setPreferredTextLanguage(it) }
+                    builder.setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, trkIdx))
                 }
                 p.trackSelectionParameters = builder.build()
             }
@@ -772,9 +798,17 @@ class PlayerActivity : AppCompatActivity() {
         val exo = player ?: return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> { exo.playWhenReady = !exo.playWhenReady; controls.show(); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                    exo.playWhenReady = !exo.playWhenReady
+                    if (upNextCard.visibility != View.VISIBLE) controls.show()
+                    return true
+                }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> { exo.play(); return true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { exo.pause(); controls.show(); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    exo.pause()
+                    if (upNextCard.visibility != View.VISIBLE) controls.show()
+                    return true
+                }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seek(+1); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> { seek(-1); return true }
             }
@@ -1188,6 +1222,9 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun effectiveLiveTranslateLang(): AppLang =
+        if (voiceDubber?.enabled == true && I18n.current == AppLang.VI) AppLang.VI else targetSubAppLang()
+
     private fun showFlashBanner(msg: String, durationMs: Long = 3500L) {
         torrentBannerVisible = false
         seekFlash.text = msg
@@ -1284,13 +1321,14 @@ class PlayerActivity : AppCompatActivity() {
                 trackSwitched = true
             }
         }
-        val needsViTranslate = selectedFmt != null && !matchesSubtitleLanguage(selectedFmt.language, selectedFmt.label, "vie")
-        if (needsViTranslate) {
-            liveTranslator?.setEnabled(true)
-        }
+        val dubTarget = if (I18n.current == AppLang.VI) AppLang.VI else targetSubAppLang()
+        val needsViTranslate = selectedFmt != null && !matchesSubtitleLanguage(selectedFmt.language, selectedFmt.label, dubTarget.subIso)
         if (voice != null) dub.setVoice(voice)
         dub.resetLanBackoff()
         dub.setEnabled(true)
+        if (needsViTranslate) {
+            liveTranslator?.setEnabled(true)
+        }
         syncActiveDubTimeline()
         if (trackSwitched || needsViTranslate) {
             exo.seekTo(exo.currentPosition)
@@ -1307,10 +1345,13 @@ class PlayerActivity : AppCompatActivity() {
             .filter { it.type == C.TRACK_TYPE_TEXT }
             .flatMap { g -> (0 until g.length).asSequence().filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it) } }
             .firstOrNull()
-        val selectedId = selectedFmt?.id
-        val uriStr = selectedId?.let { id ->
-            loadedSubConfigs.firstOrNull { it.id == id }?.uri?.toString()
-        } ?: subtitleSourcesMeta.firstOrNull()?.first
+        val uriStr = if (selectedFmt != null && isExternalFormat(selectedFmt)) {
+            selectedFmt.id?.let { id ->
+                loadedSubConfigs.firstOrNull { it.id == id }?.uri?.toString()
+            }
+        } else {
+            null
+        }
 
         val needsTr = translator?.enabled == true
         if (uriStr.isNullOrBlank()) {
@@ -1359,16 +1400,18 @@ class PlayerActivity : AppCompatActivity() {
             }
             if (closed || userPickedTextTrack || appliedAutoSubTier >= 40 || liveTranslator?.bilingual == true) return@launch
             val currentTextId = player?.currentTracks?.groups
-                ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-                ?.getTrackFormat(0)?.id
+                ?.filter { it.type == C.TRACK_TYPE_TEXT }
+                ?.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
+                ?.firstOrNull()
             if (currentTextId != sourceTrackId) return@launch
             liveTranslator?.setEnabled(false)
-            appliedAutoSubTier = 38
+            val langLabel = AppLang.fromCode(targetLang).nativeName
             hotReloadSubtitle(
                 subUrl = java.io.File(path).toURI().toString(),
                 subLang = targetLang,
-                subLabel = "✨ ${I18n.current.nativeName} (AI 0ms)",
-                toastMsg = I18n.liveAiSubActiveToast(I18n.current.nativeName)
+                subLabel = "✨ $langLabel (AI 0ms)",
+                toastMsg = I18n.liveAiSubActiveToast(langLabel),
+                targetTier = 46
             )
         }
     }
@@ -1430,7 +1473,6 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
             if (bestGroup == null) {
-                prefs.edit().putBoolean("bilingual_sub", false).apply()
                 showFlashBanner(I18n.bilingualNoForeignSubToast, 3200L)
                 return
             }
@@ -1457,6 +1499,7 @@ class PlayerActivity : AppCompatActivity() {
         val target = targetSubAppLang()
         userPickedTextTrack = true
         if (tr.enabled) {
+            tr.setBilingual(false)
             tr.setEnabled(false)
             showFlashBanner(I18n.liveAiSubOffToast, 2800L)
             return
@@ -1518,6 +1561,71 @@ class PlayerActivity : AppCompatActivity() {
         exo.seekTo(exo.currentPosition)
     }
 
+    private fun loadDeferredMetadataForPlayer(stream: JSONObject, subtitleLanguage: String?) {
+        val curVid = watchVideoId.ifBlank { watchMetaId }
+        if (curVid.isBlank()) return
+        val imdbId = stream.optNullableString("imdbId")
+        val filename = stream.optNullableString("filename")
+        val videoSize = stream.optLong("videoSize", 0L).takeIf { it > 0L }
+        val effectiveSubLang = subtitleLanguage ?: I18n.current.subIso
+
+        lifecycleScope.launch {
+            val (deferredSubs, deferredSkips) = coroutineScope {
+                val subsTask = async {
+                    if (loadedSubConfigs.isNotEmpty()) emptyList()
+                    else runCatching {
+                        JustinCore.loadSubtitles(
+                            type = watchMetaType,
+                            videoId = curVid,
+                            imdbId = imdbId,
+                            filename = filename,
+                            videoSize = videoSize,
+                            preferredSubLang = effectiveSubLang,
+                            suppressAutoSub = defaultSubtitlesOff
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val skipsTask = async {
+                    if (segments.isNotEmpty()) null
+                    else runCatching {
+                        JustinCore.loadSkipSegments(curVid, imdbId)
+                    }.getOrNull()
+                }
+                subsTask.await() to skipsTask.await()
+            }
+            if (closed) return@launch
+            if (segments.isEmpty() && deferredSkips != null && deferredSkips.length() > 0) {
+                segments = parseSegments(deferredSkips)
+            }
+            if (deferredSubs.isNotEmpty() && loadedSubConfigs.isEmpty()) {
+                for ((i, s) in deferredSubs.withIndex()) {
+                    val subId = "${s.source.ifBlank { "addon" }}:$i"
+                    externalSubIds.add(subId)
+                    externalSubMeta[subId] = s.score to s.isHashMatch
+                    subtitleSourcesMeta += Triple(s.url, s.lang, s.label)
+                    loadedSubConfigs += MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
+                        .setId(subId)
+                        .setRoleFlags(ROLE_FLAG_EXTERNAL_SUB)
+                        .setMimeType(subtitleMime(s.url))
+                        .setLanguage(s.lang)
+                        .setLabel(s.label)
+                        .setSelectionFlags(0)
+                        .build()
+                }
+                val best = deferredSubs.firstOrNull { !defaultSubtitlesOff && it.start }
+                if (best != null && !userPickedTextTrack && appliedAutoSubTier < 50) {
+                    hotReloadSubtitle(
+                        subUrl = best.url,
+                        subLang = best.lang,
+                        subLabel = best.label,
+                        toastMsg = "",
+                        targetTier = if (best.isHashMatch) 50 else 42
+                    )
+                }
+            }
+        }
+    }
+
     private fun startLiveTorrentHashLookup(subtitleLanguage: String?) {
         val subLang = subtitleLanguage ?: return
         lifecycleScope.launch {
@@ -1544,7 +1652,8 @@ class PlayerActivity : AppCompatActivity() {
                             subUrl = exact.url,
                             subLang = exact.lang,
                             subLabel = exact.label,
-                            toastMsg = I18n.hashMatchedToast
+                            toastMsg = I18n.hashMatchedToast,
+                            targetTier = 52
                         )
                     }
                     return@launch
@@ -1554,14 +1663,21 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun hotReloadSubtitle(subUrl: String, subLang: String, subLabel: String, toastMsg: String) {
+    private fun hotReloadSubtitle(
+        subUrl: String,
+        subLang: String,
+        subLabel: String,
+        toastMsg: String,
+        targetTier: Int = 46
+    ) {
         val exo = player ?: return
         if (closed || streamMediaUrl.isBlank()) return
         val newId = "addon:hot_${loadedSubConfigs.size}"
         externalSubIds.add(newId)
+        externalSubMeta[newId] = 2000 to true
         subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
         bestExternalSubId = newId
-        appliedAutoSubTier = 25
+        appliedAutoSubTier = maxOf(appliedAutoSubTier, targetTier)
         subtitleDelayMs = 0L
         loadedSubConfigs.add(
             0,
@@ -1589,10 +1705,12 @@ class PlayerActivity : AppCompatActivity() {
         exo.prepare()
         exo.playWhenReady = wasPlaying
         torrentBannerVisible = false
-        seekFlash.text = toastMsg
-        seekFlash.visibility = View.VISIBLE
-        handler.removeCallbacks(hideFlash)
-        handler.postDelayed(hideFlash, 3000L)
+        if (toastMsg.isNotBlank()) {
+            seekFlash.text = toastMsg
+            seekFlash.visibility = View.VISIBLE
+            handler.removeCallbacks(hideFlash)
+            handler.postDelayed(hideFlash, 3000L)
+        }
     }
 
     private fun subtitleMime(url: String): String {

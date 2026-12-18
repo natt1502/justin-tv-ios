@@ -51,37 +51,39 @@ pub fn clean_display_title(raw: &str, is_vi: bool) -> String {
     if clean.is_empty() {
         return String::new();
     }
-    let clean = if is_vi {
-        RE_SEASON_EN
-            .replace_all(&clean, |caps: &regex::Captures| {
-                format!("Phần {}", &caps[1])
-            })
-            .to_string()
-    } else {
-        clean
-    };
-    if let Some((left, right)) = clean.split_once(" - ") {
+    let picked = if let Some((left, right)) = clean.split_once(" - ") {
         let l = left.trim();
         let r = right.trim();
         let l_vi = has_vietnamese_diacritics(l);
         let r_vi = has_vietnamese_diacritics(r);
         if is_vi {
             if l_vi && !r.is_empty() {
-                return to_nfc(l);
+                l
+            } else if r_vi && !l.is_empty() {
+                r
+            } else {
+                clean.as_str()
             }
-            if r_vi && !l.is_empty() {
-                return to_nfc(r);
-            }
+        } else if l_vi && !r_vi && !r.is_empty() {
+            r
+        } else if r_vi && !l_vi && !l.is_empty() {
+            l
         } else {
-            if l_vi && !r_vi && !r.is_empty() {
-                return to_nfc(r);
-            }
-            if r_vi && !l_vi && !l.is_empty() {
-                return to_nfc(l);
-            }
+            clean.as_str()
         }
-    }
-    to_nfc(&clean)
+    } else {
+        clean.as_str()
+    };
+    let final_str = if is_vi {
+        RE_SEASON_EN
+            .replace_all(picked, |caps: &regex::Captures| {
+                format!("Phần {}", &caps[1])
+            })
+            .into_owned()
+    } else {
+        picked.to_string()
+    };
+    to_nfc(&final_str)
 }
 
 pub fn translate_row_title(addon_name: &str, catalog_name: &str, media_type: &str) -> String {
@@ -168,6 +170,14 @@ mod tests {
                 false
             ),
             "The Reluctant Traveller (Season 2)"
+        );
+        assert_eq!(
+            clean_display_title("The Bear (Season 2) - Gấu (Phần 2)", true),
+            "Gấu (Phần 2)"
+        );
+        assert_eq!(
+            clean_display_title("The Bear (Season 2) - Gấu (Phần 2)", false),
+            "The Bear (Season 2)"
         );
     }
 

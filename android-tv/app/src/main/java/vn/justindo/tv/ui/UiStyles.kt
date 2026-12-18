@@ -243,7 +243,7 @@ object UiStyles {
         inputType = if (isPassword) {
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         } else {
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            InputType.TYPE_CLASS_TEXT
         }
         imeOptions = if (onSubmit != null) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
         isFocusable = true

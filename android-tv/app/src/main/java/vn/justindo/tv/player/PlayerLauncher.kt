@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import vn.justindo.tv.core.EpisodeInfo
@@ -69,28 +70,34 @@ object PlayerLauncher {
         val effectiveSubLang = if (prefSubIso == "off") I18n.current.subIso else prefSubIso
         val curVid = videoId.ifBlank { detail.id }
 
-        val (subs, skipsArr) = coroutineScope {
-            val subsDeferred = async {
-                runCatching {
-                    JustinCore.loadSubtitles(
-                        type = detail.type,
-                        videoId = curVid,
-                        imdbId = detail.imdbId,
-                        streamSubs = stream.streamSubs,
-                        filename = stream.filename ?: stream.title,
-                        videoSize = stream.videoSize,
-                        preferredSubLang = effectiveSubLang,
-                        suppressAutoSub = defaultSubOff
-                    )
-                }.getOrDefault(emptyList())
+        val metaTimeoutMs = if (isTorrent) 350L else 12_000L
+        val fastMeta = withTimeoutOrNull(metaTimeoutMs) {
+            coroutineScope {
+                val subsDeferred = async {
+                    runCatching {
+                        JustinCore.loadSubtitles(
+                            type = detail.type,
+                            videoId = curVid,
+                            imdbId = detail.imdbId,
+                            streamSubs = stream.streamSubs,
+                            filename = stream.filename ?: stream.title,
+                            videoSize = stream.videoSize,
+                            preferredSubLang = effectiveSubLang,
+                            suppressAutoSub = defaultSubOff
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val skipsDeferred = async {
+                    runCatching {
+                        JustinCore.loadSkipSegments(curVid, detail.imdbId)
+                    }.getOrDefault(JSONArray())
+                }
+                subsDeferred.await() to skipsDeferred.await()
             }
-            val skipsDeferred = async {
-                runCatching {
-                    JustinCore.loadSkipSegments(curVid, detail.imdbId)
-                }.getOrDefault(JSONArray())
-            }
-            subsDeferred.await() to skipsDeferred.await()
         }
+        val subs = fastMeta?.first ?: emptyList()
+        val skipsArr = fastMeta?.second ?: JSONArray()
+        val deferSubLoad = fastMeta == null
 
         val subsArr = JSONArray()
         for (s in subs) {
@@ -140,6 +147,7 @@ object PlayerLauncher {
             .put("preferredGroup", stream.bingeGroup ?: stream.provider)
             .put("tmdbId", detail.tmdbId.orEmpty())
             .put("imdbId", detail.imdbId.orEmpty())
+            .put("deferSubLoad", deferSubLoad)
             .put("clock", true)
 
         if (nextEp != null) {

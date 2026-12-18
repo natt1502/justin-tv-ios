@@ -280,9 +280,10 @@ class HomeView(
         loadedOnce = true
         errorBox.visibility = View.GONE
         recycler.adapter = SectionAdapter()
+        val curFocus = (context as? android.app.Activity)?.currentFocus
         if (preserveScroll && curSectionPos > 0 && curSectionPos < sections.size) {
             focusRowAt(curSectionPos)
-        } else if (firstLoad || hadFocusInHome) {
+        } else if (hadFocusInHome || (firstLoad && (curFocus == null || hasFocus()))) {
             focusSpotlight()
         }
     }

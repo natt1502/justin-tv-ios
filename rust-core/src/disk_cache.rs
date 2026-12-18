@@ -187,6 +187,12 @@ impl DiskCache {
         }
     }
 
+    pub fn invalidate_home(&self) {
+        for lang in ["vi", "en", "ko", "ja", "zh"] {
+            let _ = fs::remove_file(self.home_path(lang));
+        }
+    }
+
     pub fn invalidate_all(&self) {
         if let Ok(mut guard) = self.detail_ram.write() {
             guard.clear();

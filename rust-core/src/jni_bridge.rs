@@ -196,7 +196,10 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 core.auth
                     .toggle_library(item_id, media_type, name, poster, year),
             ) {
-                Ok(in_lib) => ok_json(json!({ "inLibrary": in_lib })),
+                Ok(in_lib) => {
+                    core.cache.invalidate_home();
+                    ok_json(json!({ "inLibrary": in_lib }))
+                }
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -209,7 +212,12 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .rt
                 .block_on(core.auth.dismiss_continue_watching(item_id))
             {
-                Ok(ok) => ok_json(json!({ "dismissed": ok })),
+                Ok(ok) => {
+                    if ok {
+                        core.cache.invalidate_home();
+                    }
+                    ok_json(json!({ "dismissed": ok }))
+                }
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -224,7 +232,12 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .rt
                 .block_on(core.auth.mark_watched(item_id, media_type, name))
             {
-                Ok(ok) => ok_json(json!({ "watched": ok })),
+                Ok(ok) => {
+                    if ok {
+                        core.cache.invalidate_home();
+                    }
+                    ok_json(json!({ "watched": ok }))
+                }
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -510,8 +523,12 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 ended,
             };
             match core.rt.block_on(core.auth.save_progress(upd)) {
-                Ok(synced) => ok_json(json!({ "synced": synced, "timeOffset": time_offset })),
+                Ok(synced) => {
+                    core.cache.invalidate_home();
+                    ok_json(json!({ "synced": synced, "timeOffset": time_offset }))
+                }
                 Err(msg) => {
+                    core.cache.invalidate_home();
                     ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg }))
                 }
             }
@@ -566,10 +583,13 @@ pub extern "system" fn Java_vn_justindo_tv_core_JustinCore_nativeInit<'local>(
     data_dir: JString<'local>,
     is_low_gpu: jboolean,
 ) -> jstring {
-    let dir_str: String = env
-        .get_string(&data_dir)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let dir_str: String = match env.get_string(&data_dir) {
+        Ok(s) => s.into(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            String::new()
+        }
+    };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let low = is_low_gpu == JNI_TRUE;
         match init_runtime(PathBuf::from(dir_str), low) {
@@ -587,10 +607,13 @@ pub extern "system" fn Java_vn_justindo_tv_core_JustinCore_nativeCall<'local>(
     _class: JClass<'local>,
     request_json: JString<'local>,
 ) -> jstring {
-    let req_str: String = env
-        .get_string(&request_json)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let req_str: String = match env.get_string(&request_json) {
+        Ok(s) => s.into(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            String::new()
+        }
+    };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Some(core) = RUNTIME.get() else {
             return err_json("NOT_INITIALIZED", "JustinCore chưa được khởi tạo");

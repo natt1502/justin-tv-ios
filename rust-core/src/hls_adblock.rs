@@ -238,8 +238,8 @@ pub fn clean_playlist(raw: &str, playlist_url: &str) -> CleanHlsResult {
                     !segments[i].dir_prefix.is_empty() && segments[i].dir_prefix != main_dir
                 });
 
-            if any_ad_name
-                || (has_aes_movie && all_method_none && blk.len() <= 8)
+            if (any_ad_name && blk.len() <= 16 && blk_secs <= 90.0)
+                || (has_aes_movie && all_method_none && blk.len() <= 20 && blk_secs <= 90.0)
                 || (foreign_dir && blk.len() <= 5 && blk_secs <= 32.0)
             {
                 drop_block[b_idx] = true;
@@ -434,5 +434,21 @@ mod tests {
         assert!(!res2.playlist.contains("METHOD=NONE"));
         assert!(res2.playlist.contains("real.key"));
         assert!(res2.playlist.contains("m_0.ts"));
+
+        // Phim chính chứa `/ad/` dài hơn 90s không bị cắt nhầm
+        let mut long_ad_path = vec![
+            "#EXTM3U".to_string(),
+            "#EXTINF:5.0,".to_string(),
+            "https://cdn.example.com/intro/0.ts".to_string(),
+            "#EXT-X-DISCONTINUITY".to_string(),
+        ];
+        for i in 0..20 {
+            long_ad_path.push("#EXTINF:6.0,".to_string());
+            long_ad_path.push(format!("https://cdn.example.com/ad/movie_{i}.ts"));
+        }
+        long_ad_path.push("#EXT-X-ENDLIST".to_string());
+        let res3 = clean_playlist(&long_ad_path.join("\n"), "https://cdn.example.com/index.m3u8");
+        assert_eq!(res3.removed_segments, 0);
+        assert!(res3.playlist.contains("movie_19.ts"));
     }
 }

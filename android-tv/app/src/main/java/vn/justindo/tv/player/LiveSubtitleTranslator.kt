@@ -400,7 +400,8 @@ class LiveSubtitleTranslator(
                                 if (tr.second) raw to tr.first else null
                             )
                         } else {
-                            Triple(applyPositionAnchor(cue, curStyle) to cue, false, null)
+                            val speechFallback = cue.buildUpon().setText("").build()
+                            Triple(applyPositionAnchor(cue, curStyle) to speechFallback, false, null)
                         }
                     }
                 }.awaitAll()
@@ -467,14 +468,9 @@ class LiveSubtitleTranslator(
     ): CharSequence {
         if (!showBilingual) return translated
         val plain = buildBilingualPlain(translated, original, style.bilingualOrder)
-        val splitIdx = plain.indexOf('\n')
-        if (splitIdx < 0) return plain
-
-        val (secStart, secEnd) = if (style.bilingualOrder == "original_top") {
-            0 to splitIdx
-        } else {
-            (splitIdx + 1) to plain.length
-        }
+        val bounds = computeBilingualSecondarySpan(translated, original, style.bilingualOrder)
+            ?: return plain
+        val (secStart, secEnd) = bounds
         val scale = (style.bilingualScalePercent.coerceIn(50, 120)) / 100f
         val baseSecColor = runCatching { Color.parseColor(style.bilingualColorHex) }
             .getOrDefault(Color.parseColor("#D6DCE5"))
@@ -509,8 +505,26 @@ class LiveSubtitleTranslator(
         private const val CUE_TIMEOUT_MS = 2200L
         private const val BATCH_TIMEOUT_MS = 4500L
         private val RE_ASS_INLINE = Regex("\\{\\\\[^}]*\\}")
+        private val RE_HTML_INLINE = Regex("<[^>]+>")
 
-        private fun stripAssTags(raw: String): String = RE_ASS_INLINE.replace(raw, "")
+        private fun stripAssTags(raw: String): String =
+            RE_HTML_INLINE.replace(RE_ASS_INLINE.replace(raw, ""), "")
+
+        internal fun computeBilingualSecondarySpan(
+            translated: String,
+            original: String,
+            order: String = "translated_top"
+        ): Pair<Int, Int>? {
+            val tr = translated.trim()
+            val orig = original.trim()
+            if (orig.isEmpty() || tr.equals(orig, ignoreCase = true)) return null
+            val totalLen = tr.length + 1 + orig.length
+            return if (order == "original_top") {
+                0 to orig.length
+            } else {
+                (tr.length + 1) to totalLen
+            }
+        }
 
         internal fun buildBilingualPlain(
             translated: String,

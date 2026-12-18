@@ -195,7 +195,7 @@ pub fn build_continue_watching(
     let is_vi = norm_app_lang(app_lang) == "vi";
     let mut active: Vec<&LibraryItem> = library
         .iter()
-        .filter(|it| !it.removed && (it.state.time_offset > 0 || it.state.video_id.is_some()))
+        .filter(|it| !it.removed && (it.state.time_offset > 0 || it.state.flagged_watched > 0))
         .collect();
     active.sort_by(|a, b| b.state.last_watched.cmp(&a.state.last_watched));
 
@@ -222,7 +222,7 @@ pub fn build_continue_watching(
             let parts: Vec<&str> = vid.split(':').collect();
             let (season_str, ep_str, is_tmdb_4) = if parts.len() >= 4 && parts[0] == "tmdb" {
                 (parts[2], parts[3], true)
-            } else if parts.len() >= 3 {
+            } else if parts.len() >= 3 && parts[0].starts_with("tt") {
                 (parts[1], parts[2], false)
             } else {
                 return None;
@@ -239,6 +239,9 @@ pub fn build_continue_watching(
                     ratio = 0.0;
                     resolved_off = 0;
                     return Some(format_season_ep(season_str, &next_ep_str, true, app_lang));
+                } else {
+                    ratio = 0.0;
+                    resolved_off = 0;
                 }
             }
             Some(format_season_ep(season_str, ep_str, false, app_lang))
@@ -641,9 +644,14 @@ pub async fn load_home(
     {
         let t10m_names: Vec<String> = top10_movies.iter().map(|c| c.name.clone()).collect();
         let t10s_names: Vec<String> = top10_series.iter().map(|c| c.name.clone()).collect();
-        let (tr_m, tr_s) = tokio::join!(
+        let row_names: Vec<String> = rows
+            .iter()
+            .flat_map(|r| r.items.iter().map(|c| c.name.clone()))
+            .collect();
+        let (tr_m, tr_s, tr_r) = tokio::join!(
             translate_lines_batch(client, &t10m_names, app_lang),
-            translate_lines_batch(client, &t10s_names, app_lang)
+            translate_lines_batch(client, &t10s_names, app_lang),
+            translate_lines_batch(client, &row_names, app_lang)
         );
         for (card, new_n) in top10_movies.iter_mut().zip(tr_m) {
             if !new_n.is_empty() {
@@ -653,6 +661,16 @@ pub async fn load_home(
         for (card, new_n) in top10_series.iter_mut().zip(tr_s) {
             if !new_n.is_empty() {
                 card.name = new_n;
+            }
+        }
+        let mut r_iter = tr_r.into_iter();
+        for row in &mut rows {
+            for card in &mut row.items {
+                if let Some(new_n) = r_iter.next() {
+                    if !new_n.is_empty() {
+                        card.name = new_n;
+                    }
+                }
             }
         }
     }
@@ -776,8 +794,15 @@ pub async fn load_detail(
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
-            let season = v.get("season").and_then(|x| x.as_i64()).unwrap_or(1) as i32;
-            let episode = v.get("episode").and_then(|x| x.as_i64()).unwrap_or(1) as i32;
+            let parse_int_or_str = |key: &str| -> Option<i32> {
+                v.get(key).and_then(|x| {
+                    x.as_i64()
+                        .map(|n| n as i32)
+                        .or_else(|| x.as_str()?.trim().parse::<i32>().ok())
+                })
+            };
+            let season = parse_int_or_str("season").unwrap_or(1);
+            let episode = parse_int_or_str("episode").unwrap_or(1);
             if vid.is_empty() || season <= 0 {
                 continue;
             }
@@ -786,10 +811,11 @@ pub async fn load_detail(
                 .or_else(|| v.get("name"))
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
-            let title = if raw_title.trim().is_empty() {
+            let cleaned_raw = strip_html(raw_title);
+            let title = if cleaned_raw.is_empty() {
                 episode_fallback_title(episode, app_lang)
             } else {
-                to_nfc(raw_title.trim())
+                to_nfc(&cleaned_raw)
             };
             let is_cur = lib
                 .as_ref()
@@ -830,9 +856,9 @@ pub async fn load_detail(
     }
 
     if !episodes.is_empty() {
-        let titles: Vec<String> = episodes.iter().take(20).map(|e| e.title.clone()).collect();
+        let titles: Vec<String> = episodes.iter().map(|e| e.title.clone()).collect();
         let translated = translate_lines_batch(client, &titles, app_lang).await;
-        for (ep, tr_t) in episodes.iter_mut().take(20).zip(translated) {
+        for (ep, tr_t) in episodes.iter_mut().zip(translated) {
             if !tr_t.trim().is_empty() {
                 ep.title = tr_t;
             }
@@ -1016,6 +1042,22 @@ pub async fn search_catalogs(
             } else {
                 movies.push(item);
             }
+        }
+    }
+    let m_names: Vec<String> = movies.iter().map(|c| c.name.clone()).collect();
+    let s_names: Vec<String> = series.iter().map(|c| c.name.clone()).collect();
+    let (tr_m, tr_s) = tokio::join!(
+        translate_lines_batch(client, &m_names, app_lang),
+        translate_lines_batch(client, &s_names, app_lang)
+    );
+    for (card, new_n) in movies.iter_mut().zip(tr_m) {
+        if !new_n.is_empty() {
+            card.name = new_n;
+        }
+    }
+    for (card, new_n) in series.iter_mut().zip(tr_s) {
+        if !new_n.is_empty() {
+            card.name = new_n;
         }
     }
     let mut out = HashMap::new();
@@ -1512,6 +1554,23 @@ mod tests {
             Some("Tiếp theo: Phần 1 · Tập 3")
         );
         assert_eq!(next_cards[0].video_id.as_deref(), Some("tmdb:93405:1:3"));
+
+        let kitsu_item = crate::models::LibraryItem {
+            id: "kitsu:12345".to_string(),
+            name: "One Piece".to_string(),
+            media_type: "series".to_string(),
+            state: crate::models::LibraryState {
+                last_watched: "2026-12-16T21:00:00.000Z".to_string(),
+                time_offset: 600_000,
+                duration: 1_400_000,
+                video_id: Some("kitsu:12345:8".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let kitsu_cards = build_continue_watching(&[kitsu_item], false, "vi");
+        assert_eq!(kitsu_cards.len(), 1);
+        assert_eq!(kitsu_cards[0].episode_label, None);
     }
 
     #[test]

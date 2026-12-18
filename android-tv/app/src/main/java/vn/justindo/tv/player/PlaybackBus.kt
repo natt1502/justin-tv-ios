@@ -56,11 +56,11 @@ object PlaybackBus {
 
     fun formatEpisodeLabel(ep: EpisodeItem): String {
         val t = ep.title.trim()
-        val redundant = t.isEmpty() ||
-            t.equals("Episode ${ep.episode}", ignoreCase = true) ||
-            t.equals("Tập ${ep.episode}", ignoreCase = true) ||
-            t.equals("Tập 0${ep.episode}", ignoreCase = true)
-        return if (redundant) I18n.episodeShort(ep.episode) else "${I18n.episodeShort(ep.episode)} · $t"
+        return if (I18n.isRedundantEpisodeTitle(ep.episode, t, ep.season)) {
+            I18n.episodeShort(ep.episode)
+        } else {
+            "${I18n.episodeShort(ep.episode)} · $t"
+        }
     }
 
     fun started(json: String) {

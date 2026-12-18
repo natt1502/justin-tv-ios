@@ -782,7 +782,8 @@ object SettingsDialog {
                 val manual = input.text?.toString()?.trim().orEmpty().trimEnd('/')
                 val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
-                        val target = manual.ifBlank { LiveVoiceDubber.discoverLanServer(900) ?: "http://192.168.1.8:8765" }
+                        val target = manual.ifBlank { LiveVoiceDubber.discoverLanServer(900) }
+                            ?: return@withContext null
                         val conn = (URL("$target/health").openConnection() as HttpURLConnection).apply {
                             connectTimeout = 1800
                             readTimeout = 2500
@@ -872,7 +873,11 @@ object SettingsDialog {
         root.addView(qrView)
         root.addView(urlText)
         root.addView(close)
-        dlg.setContentView(root)
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dlg.setContentView(scroll)
         dlg.window?.setLayout(context.dp(460), ViewGroup.LayoutParams.WRAP_CONTENT)
         dlg.show()
         close.post { close.requestFocus() }
@@ -881,7 +886,13 @@ object SettingsDialog {
             val info = runCatchingCancellable {
                 val cur = JustinCore.remoteHubInfo()
                 if (cur.running && cur.url.isNotBlank()) cur else JustinCore.startRemoteHub(8787)
-            }.getOrNull() ?: return@launch
+            }.getOrNull()
+            if (!dlg.isShowing) return@launch
+            if (info == null || info.url.isBlank()) {
+                urlText.text = I18n.librarySyncError
+                urlText.setTextColor(Color.parseColor("#F87171"))
+                return@launch
+            }
             urlText.text = info.url
             renderQrBitmap(info.qrMatrix)?.let { qrView.setImageBitmap(it) }
         }

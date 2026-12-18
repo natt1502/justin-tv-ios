@@ -290,11 +290,13 @@ class PlayerControls(
         val at = rows.indexOf(focused)
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
-                rows.getOrNull(at - 1)?.requestFocus()
+                val target = if (at < 0) rows.lastOrNull() else rows.getOrNull(at - 1)
+                target?.requestFocus()
                 poke()
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                rows.getOrNull(at + 1)?.requestFocus()
+                val target = if (at < 0) rows.firstOrNull() else rows.getOrNull(at + 1)
+                target?.requestFocus()
                 poke()
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
@@ -328,7 +330,8 @@ class PlayerControls(
         panel.visibility = View.GONE
         stats = null
         panelRows.removeAllViews()
-        opener?.requestFocus()
+        val target = opener?.takeIf { it.isShown } ?: play
+        target.requestFocus()
         poke()
         return true
     }

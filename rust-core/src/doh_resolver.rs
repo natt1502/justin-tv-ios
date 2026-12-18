@@ -26,7 +26,7 @@ impl DohFallbackResolver {
     pub fn new() -> Self {
         let doh_client = reqwest::Client::builder()
             .timeout(DOH_TIMEOUT)
-            .user_agent("JustinTV-DoH/3.4")
+            .user_agent(concat!("JustinTV-DoH/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {

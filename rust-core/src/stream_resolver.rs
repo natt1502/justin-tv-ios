@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::i18n::{stream_best_badge, stream_instant_label, stream_seeds_label};
 use crate::models::{AddonEntry, StreamItem, StreamSubHint, StreamsResult};
-use crate::text_vi::{clean_display_title, fold_vi};
+use crate::text_vi::{clean_display_title, fold_vi, has_vietnamese_diacritics};
 
 static RE_RES: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b(2160p|4k|1080p|720p|480p)\b").expect("res regex"));
@@ -233,12 +233,13 @@ fn parse_addon_stream(
         parse_resolution(&combined)
     };
     let is_torrent = info_hash.is_some() && url.is_none();
-    let is_direct_cdn = url.is_some()
-        && (addon_name.to_ascii_lowercase().contains("kkphim")
+    let is_direct_cdn = url.as_deref().is_some_and(|u| {
+        let path = u.split('?').next().unwrap_or(u).to_ascii_lowercase();
+        addon_name.to_ascii_lowercase().contains("kkphim")
             || raw_name.to_ascii_lowercase().contains("kkphim")
-            || url
-                .as_deref()
-                .is_some_and(|u| u.contains("phim") || u.ends_with(".m3u8")));
+            || addon_name.to_ascii_lowercase().contains("phimapi")
+            || path.ends_with(".m3u8")
+    });
     let seeds = if is_torrent {
         parse_seeds(&combined)
     } else {
@@ -490,16 +491,34 @@ async fn resolve_phimapi_direct(
                     .and_then(|d| d.get("items"))
                     .and_then(|x| x.as_array())
                 {
+                    let vid_parts: Vec<&str> = video_id.split(':').collect();
+                    let target_season: i32 = if vid_parts.len() >= 4 && vid_parts[0] == "tmdb" {
+                        vid_parts[2].parse::<i32>().unwrap_or(1)
+                    } else if vid_parts.len() >= 3 {
+                        vid_parts[1].parse::<i32>().unwrap_or(1)
+                    } else {
+                        1
+                    };
                     let target_fold = norm_season_title(&clean);
-                    let matched = items
-                        .iter()
-                        .find(|it| {
-                            let n = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            let on = it.get("origin_name").and_then(|v| v.as_str()).unwrap_or("");
-                            norm_season_title(n) == target_fold
-                                || norm_season_title(on) == target_fold
-                        })
-                        .or_else(|| items.first());
+                    let matched = items.iter().find(|it| {
+                        let n = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let on = it.get("origin_name").and_then(|v| v.as_str()).unwrap_or("");
+                        let nf = norm_season_title(n);
+                        let onf = norm_season_title(on);
+                        let name_ok = nf == target_fold || onf == target_fold;
+                        if !name_ok {
+                            return false;
+                        }
+                        if media_type == "series" && target_season > 1 {
+                            let s_tag = format!("season {target_season}");
+                            let hay = format!("{nf} {onf}");
+                            // Nếu kết quả chỉ rõ season khác thì bỏ qua
+                            if hay.contains("season ") && !hay.contains(&s_tag) {
+                                return false;
+                            }
+                        }
+                        true
+                    });
                     if let Some(slug) = matched.and_then(|m| m.get("slug")).and_then(|v| v.as_str())
                     {
                         let durl = format!("{PHIMAPI_BASE}/phim/{slug}");
@@ -584,7 +603,14 @@ async fn resolve_phimapi_direct(
             continue;
         };
         let title = if media_type == "series" {
-            format!("{kind} · {movie_name} · Tập {ep_num}")
+            let ep_label = match crate::i18n::norm_app_lang(app_lang) {
+                "en" => format!("Episode {ep_num}"),
+                "ko" => format!("{ep_num}화"),
+                "ja" => format!("第{ep_num}話"),
+                "zh" => format!("第{ep_num}集"),
+                _ => format!("Tập {ep_num}"),
+            };
+            format!("{kind} · {movie_name} · {ep_label}")
         } else {
             format!("{kind} · {movie_name}")
         };
@@ -817,10 +843,15 @@ pub async fn resolve_streams(
         seen.insert(key)
     });
 
-    // Phạt mạnh các addon bên thứ 3 trả nhầm phim khác tên (chỉ áp cho HTTP stream không dùng IMDb)
+    // Phạt mạnh các addon bên thứ 3 trả nhầm phim khác tên (bỏ qua nếu đã có IMDb ID và khác ngôn ngữ giữa tên Việt & file Debrid tiếng Anh)
     if !q.title_hint.trim().is_empty() {
+        let hint_vi = has_vietnamese_diacritics(q.title_hint);
+        let has_imdb = imdb_vid.is_some();
         for st in &mut all {
             if !st.is_torrent {
+                if has_imdb && hint_vi != has_vietnamese_diacritics(&st.title) {
+                    continue;
+                }
                 st.score += title_mismatch_penalty(&st.title, &st.provider, q.title_hint);
             }
         }

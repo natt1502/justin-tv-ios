@@ -156,7 +156,20 @@ class SearchView(
             override fun afterTextChanged(s: Editable?) {
                 pendingSearch?.let { handler.removeCallbacks(it) }
                 val q = s?.toString()?.trim().orEmpty()
-                if (q.length < 2) return
+                if (q.length < 2) {
+                    searchJob?.cancel()
+                    searchJob = null
+                    spinner.visibility = View.GONE
+                    movieHeader.visibility = View.GONE
+                    movieRow.visibility = View.GONE
+                    movieRow.adapter = null
+                    seriesHeader.visibility = View.GONE
+                    seriesRow.visibility = View.GONE
+                    seriesRow.adapter = null
+                    statusText.text = I18n.searchIdlePrompt
+                    statusText.visibility = View.VISIBLE
+                    return
+                }
                 val task = Runnable { executeQuery(q) }
                 pendingSearch = task
                 handler.postDelayed(task, 350L)

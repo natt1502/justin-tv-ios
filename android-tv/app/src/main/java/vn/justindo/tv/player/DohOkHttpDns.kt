@@ -18,6 +18,32 @@ class DohOkHttpDns : Dns {
     private data class CachedEntry(val ips: List<InetAddress>, val expiresAtMs: Long)
 
     private val cache = ConcurrentHashMap<String, CachedEntry>()
+    private val negativeCache = ConcurrentHashMap<String, Long>()
+
+    fun resolveIpv4OrNull(hostname: String): String? {
+        val host = hostname.trim()
+        if (host.isEmpty()) return null
+        if (IPV4_REGEX.matches(host)) return host
+        val now = System.currentTimeMillis()
+        negativeCache[host]?.let { exp ->
+            if (exp > now) return null else negativeCache.remove(host)
+        }
+        cache[host]?.takeIf { it.expiresAtMs > now }?.ips
+            ?.firstOrNull { it is Inet4Address }?.hostAddress?.let { return it }
+
+        val systemIp = runCatching {
+            Dns.SYSTEM.lookup(host).firstOrNull { it is Inet4Address }?.hostAddress
+        }.getOrNull()
+        if (systemIp != null) return systemIp
+
+        val dohIps = queryDoh(host)
+        if (dohIps.isNotEmpty()) {
+            cache[host] = CachedEntry(dohIps, now + CACHE_TTL_MS)
+            return dohIps.firstOrNull { it is Inet4Address }?.hostAddress
+        }
+        negativeCache[host] = now + CACHE_TTL_MS
+        return null
+    }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val host = hostname.trim()
@@ -73,6 +99,7 @@ class DohOkHttpDns : Dns {
 
     companion object {
         private const val CACHE_TTL_MS = 10 * 60 * 1_000L
+        private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
         fun parseDohJsonIps(json: String): List<InetAddress> {
             val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()

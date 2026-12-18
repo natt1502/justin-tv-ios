@@ -146,8 +146,12 @@ object I18n {
     val back get() = pick("← Trở về", "← Back", "← 뒤로", "← 戻る", "← 返回")
     val castPrefix get() = pick("Diễn viên: ", "Cast: ", "출연: ", "出演: ", "主演：")
     fun endsAt(hhmm: String) = pick("Kết thúc lúc $hhmm", "Ends at $hhmm", "$hhmm 종료", "$hhmm 終了", "预计 $hhmm 结束")
-    fun seasonLabel(n: Int) = pick("Mùa $n", "Season $n", "시즌 $n", "シーズン$n", "第${n}季")
-    fun seasonEpisodesHeader(s: Int, count: Int) = pick("Mùa $s · $count tập", "Season $s · $count episodes", "시즌 $s · ${count}화", "シーズン$s・全${count}話", "第${s}季 · 共${count}集")
+    fun seasonLabel(n: Int) = if (n == 0) seasonSpecial else pick("Mùa $n", "Season $n", "시즌 $n", "シーズン$n", "第${n}季")
+    fun seasonEpisodesHeader(s: Int, count: Int) = if (s == 0) {
+        pick("$seasonSpecial · $count tập", "$seasonSpecial · $count episodes", "$seasonSpecial · ${count}화", "$seasonSpecial・全${count}話", "$seasonSpecial · 共${count}集")
+    } else {
+        pick("Mùa $s · $count tập", "Season $s · $count episodes", "시즌 $s · ${count}화", "シーズン$s・全${count}話", "第${s}季 · 共${count}集")
+    }
     val episodesHeader get() = pick("Danh sách tập", "Episodes", "에피소드", "エピソード", "剧集列表")
     val streamsHeader get() = pick("Nguồn phát", "Streams", "재생 소스", "ストリーム", "播放源")
     val streamsEmpty get() = pick("Chưa có nguồn phát cho tập này.", "No streams found for this title.", "재생 가능한 소스가 없습니다.", "再生ソースが見つかりません。", "暂无可用播放源。")
@@ -159,9 +163,34 @@ object I18n {
     val detailLoadError get() = pick("Không tải được chi tiết phim.", "Failed to load details.", "상세 정보를 불러올 수 없습니다.", "詳細を読み込めませんでした。", "无法加载详情。")
     val playerOpenError get() = pick("Không mở được trình phát.", "Could not open player.", "플레이어를 열 수 없습니다.", "プレーヤーを開けません。", "无法打开播放器。")
     fun episodeShort(ep: Int) = pick("Tập $ep", "Ep $ep", "${ep}화", "第${ep}話", "第${ep}集")
+    fun isRedundantEpisodeTitle(ep: Int, title: String, season: Int? = null): Boolean {
+        val clean = title.trim()
+        if (clean.isEmpty()) return true
+        if (clean.equals(episodeShort(ep), ignoreCase = true)) return true
+        if (Regex("^0*$ep$").matches(clean)) return true
+        if (Regex("^(?:tập|tap)\\s*0*$ep$", RegexOption.IGNORE_CASE).matches(clean)) return true
+        if (Regex("^(?:episode|ep\\.?|e)\\s*0*$ep$", RegexOption.IGNORE_CASE).matches(clean)) return true
+        if (Regex("^(?:제\\s*)?0*$ep\\s*화$").matches(clean)) return true
+        if (Regex("^第?\\s*0*$ep\\s*[話集]$").matches(clean)) return true
+        if (season != null) {
+            if (Regex(
+                    "^(?:s0*$season\\s*[·.\\-:\\s]*e(?:p(?:isode)?)?\\s*0*$ep|season\\s*0*$season\\s*[·.\\-:\\s]*(?:episode|ep\\.?|e)\\s*0*$ep|(?:phần|mùa)\\s*0*$season\\s*[·.\\-:\\s]*(?:tập|tap)\\s*0*$ep)$",
+                    RegexOption.IGNORE_CASE
+                ).matches(clean)
+            ) {
+                return true
+            }
+            if (Regex("^시즌\\s*0*$season\\s*[·.\\-\\s]*0*$ep\\s*화$").matches(clean)) return true
+            if (Regex("^S0*$season\\s*[・·.\\-\\s]*第?0*$ep\\s*話$").matches(clean)) return true
+            if (Regex("^第0*$season\\s*季\\s*[·.\\-\\s]*第?0*$ep\\s*集$").matches(clean)) return true
+        }
+        return false
+    }
+
     fun seasonEpFull(s: Int, e: Int, title: String): String {
         val base = pick("Phần $s · Tập $e", "S$s · E$e", "시즌 $s · ${e}화", "S$s・第${e}話", "第${s}季 · 第${e}集")
-        return if (title.isBlank()) base else "$base · $title"
+        val clean = title.trim()
+        return if (isRedundantEpisodeTitle(e, clean, s)) base else "$base · $clean"
     }
 
     // Discover, Library, Search
@@ -578,6 +607,7 @@ object I18n {
     val aiDubSaveBtn get() = pick("✓ Lưu", "✓ Save", "✓ 저장", "✓ 保存", "✓ 保存")
     fun aiDubActiveToast(voice: String) = pick("🎙 Đang bật AI thuyết minh ($voice)", "🎙 AI Voice Dubbing active ($voice)", "🎙 AI 더빙 활성화 ($voice)", "🎙 AI吹替を有効化 ($voice)", "🎙 已开启 AI 配音 ($voice)")
     val aiDubFallbackToast get() = pick("Chưa thấy máy chủ VieNeu trên PC — đang dùng giọng dự phòng trên TV", "VieNeu PC server offline — using TV fallback voice", "PC VieNeu 서버 미응답 — TV 기본 음성 사용", "PCのVieNeuサーバー未応答 — TV音声を使用", "未检测到电脑 VieNeu 服务 — 正在使用电视备用语音")
+    val aiDubTvOfflineToast get() = pick("🎙 Đang dùng giọng đọc dự phòng trên TV", "🎙 Using TV built-in fallback voice", "🎙 TV 기본 음성 사용 중", "🎙 TV内蔵の代替音声を使用中", "🎙 正在使用电视内置备用语音")
     val aiDubTestOk get() = pick("✓ Kết nối VieNeu-TTS thành công!", "✓ Connected to VieNeu-TTS server!", "✓ VieNeu-TTS 서버 연결 성공!", "✓ VieNeu-TTS サーバー接続成功！", "✓ VieNeu-TTS 服务连接成功！")
     val aiDubTestFail get() = pick("✕ Không tìm thấy máy chủ VieNeu trên LAN (hãy mở start-vieneu-dub.bat trên PC)", "✕ VieNeu server not found on LAN (start start-vieneu-dub.bat on PC)", "✕ LAN에서 VieNeu 서버를 찾을 수 없습니다", "✕ LAN上にVieNeuサーバーが見つかりません", "✕ 未在局域网发现 VieNeu 服务（请在电脑运行 start-vieneu-dub.bat）")
     fun otaBadge(ver: String) = pick("⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver")

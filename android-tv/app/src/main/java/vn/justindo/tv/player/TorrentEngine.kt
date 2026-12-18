@@ -22,7 +22,13 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Torrents played on the TV itself, with no streaming server anywhere: libtorrent fetches the file
@@ -39,27 +45,25 @@ import java.util.concurrent.Executors
 object TorrentEngine {
     private const val TAG = "dxbi-torrent"
     private const val METADATA_TIMEOUT_S = 30
-    private const val READ_AHEAD_PIECES = 16
+    private const val READ_AHEAD_PIECES = 8
     private const val FIRST_PIECE_WAIT_MS = 35_000L
     private const val PIECE_WAIT_MS = 60_000L
+    private const val REANNOUNCE_INTERVAL_MS = 25_000L
+    private const val MIN_HEALTHY_PEERS = 15
     const val SCHEME = "dxbi-torrent"
 
-    // Well-known open trackers (HTTPS/HTTP on 443/80 + live UDP to bypass ISP UDP throttling)
+    // Đã lọc bỏ các tracker chết/timeout từ thực tế đo trên mạng VN; chỉ giữ tracker sống ổn định
     private val OPEN_TRACKERS = listOf(
-        "https://tracker.tamersunion.org:443/announce",
-        "https://tracker.renfei.net:443/announce",
-        "https://tracker.gbitt.info:443/announce",
-        "http://tracker.opentrackr.org:1337/announce",
-        "http://tracker.openbittorrent.com:80/announce",
         "udp://tracker.opentrackr.org:1337/announce",
+        "http://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
-        "udp://exodus.desync.com:6969/announce",
         "udp://open.demonii.com:1337/announce",
         "udp://tracker.dler.org:6969/announce",
-        "udp://movies.zsw.ca:6969/announce",
         "udp://explodie.org:6969/announce",
-        "udp://p4p.arenabg.com:1337/announce",
+        "https://tracker.renfei.net:443/announce",
+        "https://tracker.gbitt.info:443/announce",
+        "http://tracker.openbittorrent.com:80/announce",
     )
 
     private var session: SessionManager? = null
@@ -69,6 +73,10 @@ object TorrentEngine {
     private val worker = Executors.newSingleThreadExecutor()
     private val fetchExecutor = Executors.newFixedThreadPool(2)
     private val prefetchExecutor = Executors.newFixedThreadPool(2)
+    private val trackerDnsExecutor = Executors.newFixedThreadPool(4)
+    private val peerMonitorScheduler = Executors.newSingleThreadScheduledExecutor()
+    private val trackerDns = DohOkHttpDns()
+    private var peerMonitorFuture: ScheduledFuture<*>? = null
     private val stateLock = Any()
     @Volatile private var lastDhtSavedAtMs = 0L
 
@@ -87,9 +95,12 @@ object TorrentEngine {
         val startedAtMs: Long = System.currentTimeMillis()
         val firstPiece: Int = (offset / pieceLength.coerceAtLeast(1)).toInt()
         val lastPiece: Int = ((offset + size - 1).coerceAtLeast(offset) / pieceLength.coerceAtLeast(1)).toInt()
+        val totalPieces: Int = info.numPieces().coerceAtLeast(lastPiece + 1)
         val windowPieces: Int = ((96L * 1024L * 1024L) / pieceLength.coerceAtLeast(1)).toInt().coerceIn(24, 160)
         private val unlocked = BooleanArray((lastPiece - firstPiece + 1).coerceAtLeast(1))
         private var lastWindowPiece: Int = -1
+        private var streamingPhaseStarted: Boolean = false
+        @Volatile var firstPieceLogged: Boolean = false
         @Volatile var closed = false
 
         @Synchronized
@@ -103,24 +114,120 @@ object TorrentEngine {
         }
 
         @Synchronized
+        fun enterBootstrapPhase() {
+            if (closed) return
+            streamingPhaseStarted = false
+            lastWindowPiece = -1
+            handle.prioritizePieces(buildBootstrapPiecePriorities(totalPieces, firstPiece, lastPiece))
+            handle.setPieceDeadline(firstPiece, 0)
+            if (firstPiece + 1 <= lastPiece) handle.setPieceDeadline(firstPiece + 1, 50)
+            if (lastPiece > firstPiece + 1) handle.setPieceDeadline(lastPiece, 250)
+        }
+
+        @Synchronized
         fun unlockWindow(fromPiece: Int) {
             if (closed) return
             val safeFrom = fromPiece.coerceIn(firstPiece, lastPiece)
+            if (!streamingPhaseStarted) {
+                // Pha 1 (Bootstrap): chỉ giữ đúng firstPiece/firstPiece+1/lastPiece để đua xong header thật nhanh
+                if (safeFrom <= firstPiece && !handle.havePiece(firstPiece)) {
+                    handle.setPieceDeadline(firstPiece, 0)
+                    return
+                }
+                streamingPhaseStarted = true
+                lastWindowPiece = safeFrom
+                handle.prioritizePieces(
+                    buildSlidingWindowPriorities(totalPieces, firstPiece, lastPiece, safeFrom, windowPieces)
+                )
+                val deadlineEnd = minOf(lastPiece, safeFrom + READ_AHEAD_PIECES)
+                for (p in safeFrom..deadlineEnd) {
+                    handle.setPieceDeadline(p, (p - safeFrom) * 120)
+                }
+                return
+            }
             if (safeFrom == lastWindowPiece) return
+            val jump = abs(safeFrom - lastWindowPiece)
+            if (jump >= 4) {
+                // Khi tua hoặc nhảy xa: hạ toàn bộ mảnh cũ ngoài cửa sổ mới về IGNORE để dồn 100% băng thông
+                handle.prioritizePieces(
+                    buildSlidingWindowPriorities(totalPieces, firstPiece, lastPiece, safeFrom, windowPieces)
+                )
+            } else {
+                // Trượt tuần tự: xóa mảnh vừa đi qua (trừ đầu/cuối), mở dần biên trước
+                for (p in lastWindowPiece until safeFrom) {
+                    if (p != firstPiece && p != lastPiece) {
+                        handle.piecePriority(p, Priority.IGNORE)
+                    }
+                }
+                val oldEnd = minOf(lastPiece, lastWindowPiece + windowPieces)
+                val newEnd = minOf(lastPiece, safeFrom + windowPieces)
+                for (p in (oldEnd + 1)..newEnd) {
+                    handle.piecePriority(p, Priority.DEFAULT)
+                }
+                handle.piecePriority(safeFrom, Priority.TOP_PRIORITY)
+                for (p in (safeFrom + 1)..minOf(lastPiece, safeFrom + 3)) {
+                    handle.piecePriority(p, Priority.SIX)
+                }
+            }
             lastWindowPiece = safeFrom
-            val newlyUnlocked = collectPiecesToUnlock(firstPiece, lastPiece, windowPieces, safeFrom, unlocked)
-            for (p in newlyUnlocked) {
-                handle.piecePriority(p, Priority.DEFAULT)
-            }
-            handle.piecePriority(safeFrom, Priority.TOP_PRIORITY)
-            for (p in (safeFrom + 1)..minOf(lastPiece, safeFrom + 3)) {
-                handle.piecePriority(p, Priority.SIX)
-            }
             val deadlineEnd = minOf(lastPiece, safeFrom + READ_AHEAD_PIECES)
             for (p in safeFrom..deadlineEnd) {
-                handle.setPieceDeadline(p, 150 + (p - safeFrom) * 120)
+                handle.setPieceDeadline(p, (p - safeFrom) * 120)
             }
         }
+    }
+
+    internal fun rewriteUdpTrackerWithIp(trackerUrl: String, resolvedIp: String?): String? {
+        val trimmed = trackerUrl.trim()
+        if (!trimmed.startsWith("udp://", ignoreCase = true)) return trimmed
+        val ip = resolvedIp?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val host = uri.host ?: return null
+        if (host == ip) return trimmed
+        val portPart = if (uri.port > 0) ":${uri.port}" else ""
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+        return "udp://$ip$portPart$path$query"
+    }
+
+    internal fun buildBootstrapPiecePriorities(
+        totalPieces: Int,
+        firstPiece: Int,
+        lastPiece: Int
+    ): Array<Priority> {
+        if (totalPieces <= 0) return emptyArray()
+        val f = firstPiece.coerceIn(0, totalPieces - 1)
+        val l = lastPiece.coerceIn(f, totalPieces - 1)
+        val arr = Array(totalPieces) { Priority.IGNORE }
+        arr[f] = Priority.TOP_PRIORITY
+        arr[(f + 1).coerceAtMost(l)] = Priority.TOP_PRIORITY
+        arr[l] = Priority.TOP_PRIORITY
+        return arr
+    }
+
+    internal fun buildSlidingWindowPriorities(
+        totalPieces: Int,
+        firstPiece: Int,
+        lastPiece: Int,
+        fromPiece: Int,
+        windowPieces: Int
+    ): Array<Priority> {
+        if (totalPieces <= 0) return emptyArray()
+        val f = firstPiece.coerceIn(0, totalPieces - 1)
+        val l = lastPiece.coerceIn(f, totalPieces - 1)
+        val safeFrom = fromPiece.coerceIn(f, l)
+        val winEnd = minOf(l, safeFrom + windowPieces.coerceAtLeast(1))
+        val arr = Array(totalPieces) { Priority.IGNORE }
+        arr[f] = Priority.SIX
+        arr[l] = Priority.SIX
+        for (p in safeFrom..winEnd) {
+            arr[p] = Priority.DEFAULT
+        }
+        arr[safeFrom] = Priority.TOP_PRIORITY
+        for (p in (safeFrom + 1)..minOf(l, safeFrom + 3)) {
+            arr[p] = Priority.SIX
+        }
+        return arr
     }
 
     internal fun collectPiecesToUnlock(
@@ -145,6 +252,7 @@ object TorrentEngine {
 
     @Volatile private var active: Active? = null
     @Volatile private var opening: String? = null
+    @Volatile private var openingToken: Long = 0L
     @Volatile private var failure: String? = null
 
     /** Set up once: the download folder (emptied) and the session */
@@ -156,7 +264,7 @@ object TorrentEngine {
         dir.mkdirs()
         metaDir = File(context.cacheDir, "torrent-meta").apply { mkdirs() }
         val settings = SettingsPack().apply {
-            listenInterfaces("0.0.0.0:0,[::]:0")
+            listenInterfaces("0.0.0.0:6881")
             connectionsLimit(250)
             activeDownloads(10)
             maxPeerlistSize(1000)
@@ -169,6 +277,9 @@ object TorrentEngine {
                     "dht.aelitis.com:6881," +
                     "dht.libtorrent.org:25401"
             )
+            setString(settings_pack.string_types.peer_fingerprint.swigValue(), "-qB4600-")
+            setString(settings_pack.string_types.user_agent.swigValue(), "qBittorrent/4.6.0")
+            setBoolean(settings_pack.bool_types.allow_multiple_connections_per_ip.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true)
             setBoolean(settings_pack.bool_types.use_dht_as_fallback.swigValue(), false)
@@ -180,9 +291,11 @@ object TorrentEngine {
             setBoolean(settings_pack.bool_types.enable_outgoing_tcp.swigValue(), true)
             setBoolean(settings_pack.bool_types.enable_incoming_tcp.swigValue(), true)
             setBoolean(settings_pack.bool_types.prioritize_partial_pieces.swigValue(), true)
+            setInteger(settings_pack.int_types.out_enc_policy.swigValue(), 1)
+            setInteger(settings_pack.int_types.in_enc_policy.swigValue(), 1)
             setInteger(settings_pack.int_types.connection_speed.swigValue(), 60)
-            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 7)
-            setInteger(settings_pack.int_types.request_timeout.swigValue(), 15)
+            setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 4)
+            setInteger(settings_pack.int_types.request_timeout.swigValue(), 6)
             setInteger(settings_pack.int_types.tracker_receive_timeout.swigValue(), 10)
             setInteger(settings_pack.int_types.num_want.swigValue(), 120)
             setInteger(settings_pack.int_types.file_pool_size.swigValue(), 16)
@@ -259,6 +372,36 @@ object TorrentEngine {
             .take(30)
             .toList() + OPEN_TRACKERS).distinct()
 
+    private fun resolveTrackersFast(rawTrackers: List<String>): List<String> {
+        val udpHosts = rawTrackers.asSequence()
+            .filter { it.startsWith("udp://", ignoreCase = true) }
+            .mapNotNull { runCatching { URI(it).host }.getOrNull() }
+            .distinct()
+            .toList()
+        val resolvedMap = ConcurrentHashMap<String, String>()
+        if (udpHosts.isNotEmpty()) {
+            val latch = CountDownLatch(udpHosts.size)
+            for (h in udpHosts) {
+                trackerDnsExecutor.execute {
+                    try {
+                        trackerDns.resolveIpv4OrNull(h)?.let { ip -> resolvedMap[h] = ip }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            runCatching { latch.await(1800L, TimeUnit.MILLISECONDS) }
+        }
+        return rawTrackers.mapNotNull { tr ->
+            if (tr.startsWith("udp://", ignoreCase = true)) {
+                val h = runCatching { URI(tr).host }.getOrNull()
+                rewriteUdpTrackerWithIp(tr, h?.let { resolvedMap[it] })
+            } else {
+                tr
+            }
+        }.distinct()
+    }
+
     /**
      * Starts fetching [infoHash] (file [fileIdx], or the biggest video in it when -1) and returns the
      * address the player reads it from. Getting the torrent's details from peers happens in the
@@ -277,19 +420,22 @@ object TorrentEngine {
         }
         if (needsStart) {
             close()
-            synchronized(stateLock) {
+            val token = synchronized(stateLock) {
+                openingToken++
                 opening = hash
                 failure = null
+                openingToken
             }
-            fetchExecutor.execute { start(hash, fileIdx, trackers, nameHint) }
+            fetchExecutor.execute { start(hash, fileIdx, trackers, nameHint, token) }
         }
         return "http://127.0.0.1:${server!!.listeningPort}/t/$hash"
     }
 
-    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String) {
+    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, token: Long) {
         val s = session ?: return
+        val tOpenMs = System.currentTimeMillis()
         try {
-            if (synchronized(stateLock) { opening != hash }) return
+            if (synchronized(stateLock) { openingToken != token }) return
             val allTrackers = sanitizeTrackers(trackers)
             val magnet = buildString {
                 append("magnet:?xt=urn:btih:").append(hash)
@@ -310,13 +456,14 @@ object TorrentEngine {
                         old?.forEach { it.delete() }
                     }
                 }
-            if (synchronized(stateLock) { opening != hash }) return
+            if (synchronized(stateLock) { openingToken != token }) return
             if (bytes == null) {
                 synchronized(stateLock) {
-                    if (opening == hash) failure = I18n.torrentNoSeeders
+                    if (openingToken == token) failure = I18n.torrentNoSeeders
                 }
                 return
             }
+            val tMetaMs = System.currentTimeMillis() - tOpenMs
             val info = TorrentInfo.bdecode(bytes)
             val files = info.files()
             val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(info, nameHint)
@@ -324,42 +471,31 @@ object TorrentEngine {
             val needed = minOf(files.fileSize(pick), 512L * 1024L * 1024L) + 180L * 1024L * 1024L
             if (avail < needed) {
                 synchronized(stateLock) {
-                    if (opening == hash) failure = I18n.torrentLowStorage(needed / 1048576)
+                    if (openingToken == token) failure = I18n.torrentLowStorage(needed / 1048576)
                 }
                 return
             }
-            if (synchronized(stateLock) { opening != hash }) return
+            if (synchronized(stateLock) { openingToken != token }) return
             // only the file being watched is downloaded into an isolated session directory
             val saveDir = File(dir, "${hash}_${System.nanoTime()}").apply { mkdirs() }
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
             s.download(info, saveDir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
             val handle = s.find(Sha1Hash.parseHex(hash)) ?: run {
                 runCatching { saveDir.deleteRecursively() }
-                synchronized(stateLock) { if (opening == hash) failure = I18n.torrentInitError }
+                synchronized(stateLock) { if (openingToken == token) failure = I18n.torrentInitError }
                 return
             }
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            // the torrent's details don't carry the trackers: give them back, and ask them for peers now
-            for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
-            handle.forceReannounce()
+            // Xóa sạch 85+ tracker rác nhồi sẵn trong .torrent, giải DNS sang IPv4 trước khi nạp
+            val resolvedTrackers = resolveTrackersFast(allTrackers)
+            runCatching { handle.replaceTrackers(resolvedTrackers.map { AnnounceEntry(it) }) }
+            handle.forceReannounce(0, -1, TorrentHandle.IGNORE_MIN_INTERVAL)
             handle.forceDHTAnnounce()
+
             val a = Active(hash, handle, info, pick, File(saveDir, files.filePath(pick)), saveDir)
-            val farStart = a.firstPiece + a.windowPieces + 1
-            val farEnd = a.lastPiece - 3
-            if (farStart <= farEnd) {
-                for (p in farStart..farEnd) handle.piecePriority(p, Priority.IGNORE)
-            }
-            for (p in a.firstPiece..minOf(a.lastPiece, a.firstPiece + 4)) {
-                handle.piecePriority(p, Priority.TOP_PRIORITY)
-            }
-            for (p in maxOf(a.firstPiece, a.lastPiece - 2)..a.lastPiece) {
-                handle.piecePriority(p, Priority.TOP_PRIORITY)
-                handle.setPieceDeadline(p, 400)
-            }
-            a.markTailUnlocked()
-            a.unlockWindow(a.firstPiece)
+            a.enterBootstrapPhase()
             val accepted = synchronized(stateLock) {
-                if (opening != hash) {
+                if (openingToken != token) {
                     false
                 } else {
                     active = a
@@ -372,14 +508,39 @@ object TorrentEngine {
                 runCatching { saveDir.deleteRecursively() }
                 return
             }
-            Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB), dhtNodes=${s.dhtNodes()}")
+            schedulePeerMonitor(a)
+            Log.i(TAG, "t_meta=${tMetaMs}ms trackers=${resolvedTrackers.size} playing ${files.filePath(pick)} (${a.size / 1048576} MB), dhtNodes=${s.dhtNodes()}")
             persistDhtStateIfReady(force = false)
         } catch (e: Exception) {
             Log.w(TAG, "couldn't open $hash", e)
             synchronized(stateLock) {
-                if (opening == hash) failure = I18n.torrentOpenError
+                if (openingToken == token) failure = I18n.torrentOpenError
             }
         }
+    }
+
+    private fun schedulePeerMonitor(a: Active) {
+        peerMonitorFuture?.cancel(false)
+        peerMonitorFuture = peerMonitorScheduler.scheduleWithFixedDelay({
+            if (a.closed || active !== a) {
+                peerMonitorFuture?.cancel(false)
+                return@scheduleWithFixedDelay
+            }
+            runCatching {
+                val st = a.handle.status()
+                val peers = st.numPeers()
+                if (!a.firstPieceLogged && a.handle.havePiece(a.firstPiece)) {
+                    a.firstPieceLogged = true
+                    val tFirst = System.currentTimeMillis() - a.startedAtMs
+                    val rateMb = st.downloadPayloadRate() / 1048576.0
+                    Log.i(TAG, "t_first_piece=${tFirst}ms peers=$peers rate=${"%.2f".format(rateMb)} MB/s")
+                }
+                if (peers < MIN_HEALTHY_PEERS) {
+                    a.handle.forceReannounce(0, -1, TorrentHandle.IGNORE_MIN_INTERVAL)
+                    a.handle.forceDHTAnnounce()
+                }
+            }
+        }, 5L, REANNOUNCE_INTERVAL_MS / 1000L, TimeUnit.SECONDS)
     }
 
     // Stremio sends the file to play; when it doesn't, the biggest non-sample video file is the film/episode
@@ -396,7 +557,10 @@ object TorrentEngine {
 
     /** Stops the download and deletes only its isolated session directory */
     fun close() {
+        peerMonitorFuture?.cancel(false)
+        peerMonitorFuture = null
         val a = synchronized(stateLock) {
+            openingToken++
             opening = null
             val prev = active
             active = null
@@ -488,15 +652,22 @@ object TorrentEngine {
     // ---- Reading the file as it arrives ----
 
     /** Waits until [piece] is downloaded (asking for it, and the next few, urgently) */
-    private fun await(a: Active, piece: Int): Boolean {
+    private fun await(a: Active, piece: Int, isCancelled: () -> Boolean = { false }): Boolean {
         a.unlockWindow(piece)
-        if (a.handle.havePiece(piece)) return true
-        val lastPiece = ((a.offset + a.size - 1) / a.pieceLength).toInt()
-        for (p in piece..minOf(lastPiece, piece + READ_AHEAD_PIECES)) a.handle.setPieceDeadline(p, (p - piece) * 200)
+        if (a.handle.havePiece(piece)) {
+            if (!a.firstPieceLogged && piece == a.firstPiece) {
+                a.firstPieceLogged = true
+                val st = runCatching { a.handle.status() }.getOrNull()
+                Log.i(TAG, "t_first_piece=${System.currentTimeMillis() - a.startedAtMs}ms peers=${st?.numPeers() ?: 0}")
+            }
+            return true
+        }
+        val lastPiece = a.lastPiece
+        for (p in piece..minOf(lastPiece, piece + READ_AHEAD_PIECES)) a.handle.setPieceDeadline(p, (p - piece) * 150)
         val hasPayload = runCatching { a.handle.status().totalPayloadDownload() > 0L }.getOrDefault(false)
         val waitMs = if (!hasPayload) FIRST_PIECE_WAIT_MS else PIECE_WAIT_MS
         val until = System.currentTimeMillis() + waitMs
-        while (!a.closed && System.currentTimeMillis() < until) {
+        while (!a.closed && !isCancelled() && System.currentTimeMillis() < until) {
             if (a.handle.havePiece(piece)) return true
             Thread.sleep(60)
         }
@@ -507,6 +678,7 @@ object TorrentEngine {
     private class PieceStream(private val a: Active, start: Long, private val end: Long) : InputStream() {
         private var pos = start
         private var raf: RandomAccessFile? = null
+        @Volatile private var cancelled = false
 
         override fun read(): Int {
             val one = ByteArray(1)
@@ -514,9 +686,9 @@ object TorrentEngine {
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (pos > end || a.closed) return -1
+            if (pos > end || a.closed || cancelled) return -1
             val piece = ((a.offset + pos) / a.pieceLength).toInt()
-            if (!await(a, piece)) return -1
+            if (!await(a, piece) { cancelled }) return -1
             // as far as the end of this piece (the next may not be here yet)
             val pieceEnd = (piece.toLong() + 1) * a.pieceLength - a.offset
             val n = minOf(len.toLong(), end - pos + 1, pieceEnd - pos).toInt()
@@ -524,7 +696,7 @@ object TorrentEngine {
             file.seek(pos)
             var got = file.read(b, off, n)
             var retries = 0
-            while (got <= 0 && !a.closed && pos <= end && retries < 40) {
+            while (got <= 0 && !a.closed && !cancelled && pos <= end && retries < 40) {
                 retries++
                 Thread.sleep(50)
                 file.seek(pos)
@@ -535,6 +707,7 @@ object TorrentEngine {
         }
 
         override fun close() {
+            cancelled = true
             try { raf?.close() } catch (_: Exception) { }
         }
     }

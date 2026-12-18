@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -19,6 +19,7 @@ static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static GTX_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
 static LIVE_DIRTY_COUNT: AtomicI64 = AtomicI64::new(0);
 static TR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static FLUSH_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 const GTX_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 
@@ -41,6 +42,10 @@ pub fn init_translation_cache(data_dir: &Path) {
 }
 
 fn flush_translation_cache() {
+    let _flush_guard = match FLUSH_LOCK.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
     let Some(path) = CACHE_PATH.get() else {
         return;
     };
@@ -138,7 +143,7 @@ fn looks_non_english_romance(s: &str) -> bool {
         .to_lowercase()
         .chars()
         .map(|c| match c {
-            '.' | ',' | '!' | '?' | ':' | ';' | '"' | '(' | ')' => ' ',
+            '.' | ',' | '!' | '?' | ':' | ';' | '"' | '(' | ')' | '¿' | '¡' => ' ',
             _ => c,
         })
         .collect();
@@ -146,8 +151,8 @@ fn looks_non_english_romance(s: &str) -> bool {
     const MARKERS: &[&str] = &[
         " de ", " del ", " en ", " el ", " la ", " un ", " una ", " los ", " las ", " otro ",
         " otra ", " para ", " por ", " con ", " que ", " nombre ", " pour ", " avec ", " dans ",
-        " une ", " des ", " les ", " le ", " sur ", " della ", " degli ", " nella ", " phim ",
-        " tap ", " phan ", " está ", " estás ", " más ", " cómo ", " qué ", " sí ", " aquí ",
+        " une ", " des ", " les ", " le ", " sur ", " della ", " degli ", " nella ",
+        " está ", " estás ", " más ", " cómo ", " qué ", " sí ", " aquí ",
         " allá ", " también ", " dónde ", " quién ", " rápido ", " muy ", " bien ", " déjà ",
         " très ", " bientôt ", " être ", " voilà ", " aussi ", " mais ", " oui ", " c'est ",
         " n'est ", " j'ai ", " d'accord ", " não ", " você ", " então ", " também ", " perché ",
@@ -155,6 +160,12 @@ fn looks_non_english_romance(s: &str) -> bool {
     ];
     let hits = MARKERS.iter().filter(|m| padded.contains(**m)).count();
     hits >= 2 || (hits >= 1 && s.split_whitespace().count() <= 6)
+}
+
+fn looks_romanized_vietnamese_ascii(s: &str) -> bool {
+    let padded = format!(" {} ", s.to_ascii_lowercase());
+    const ROMANIZED_VI: &[&str] = &[" phim ", " tap ", " phan "];
+    ROMANIZED_VI.iter().any(|w| padded.contains(*w))
 }
 
 fn has_vi_common_words(s: &str) -> bool {
@@ -209,7 +220,8 @@ fn looks_vietnamese(s: &str) -> bool {
 }
 
 pub fn needs_translation(text: &str, app_lang: &str) -> bool {
-    let trimmed = text.trim();
+    let normalized = to_nfc(text.trim());
+    let trimmed = normalized.as_str();
     if trimmed.is_empty() {
         return false;
     }
@@ -226,6 +238,7 @@ pub fn needs_translation(text: &str, app_lang: &str) -> bool {
             count_vi_strict_unique_chars(trimmed) > 0
                 || has_non_latin_script(trimmed)
                 || looks_non_english_romance(trimmed)
+                || looks_romanized_vietnamese_ascii(trimmed)
                 || trimmed
                     .split_whitespace()
                     .filter(|w| has_non_ascii_alpha(w))
@@ -716,7 +729,16 @@ pub fn parse_sub_cues(raw: &str) -> Vec<SrtCue> {
             i += 1;
             let mut body_lines = Vec::new();
             while i < lines.len() && !lines[i].trim().is_empty() {
-                let no_ass = RE_ASS_TAG.replace_all(lines[i].trim(), "");
+                let cur_trimmed = lines[i].trim();
+                if normalize_timing_line(cur_trimmed).is_some()
+                    || (cur_trimmed.chars().all(|c| c.is_ascii_digit())
+                        && lines
+                            .get(i + 1)
+                            .is_some_and(|nx| normalize_timing_line(nx.trim()).is_some()))
+                {
+                    break;
+                }
+                let no_ass = RE_ASS_TAG.replace_all(cur_trimmed, "");
                 let stripped = RE_TAG.replace_all(&no_ass, "");
                 let clean = stripped
                     .trim()
@@ -750,7 +772,8 @@ pub fn format_srt_cues(cues: &[SrtCue]) -> String {
 }
 
 pub fn prepare_live_cue_segments(raw: &str) -> (Vec<String>, bool) {
-    let no_ass = RE_ASS_TAG.replace_all(raw, "");
+    let with_ass_newlines = raw.replace("\\N", "\n").replace("\\n", "\n");
+    let no_ass = RE_ASS_TAG.replace_all(&with_ass_newlines, "");
     let cleaned_tags = RE_TAG.replace_all(&no_ass, "");
     let normalized = cleaned_tags.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<String> = normalized
@@ -829,13 +852,11 @@ pub async fn translate_live_cue(
     (to_nfc(&joined), any_changed)
 }
 
-/// Dịch nhanh theo lô tối đa 16 câu phụ đề trong cửa sổ đệm trước để giữ ngữ cảnh và hạn chế gọi mạng rời rạc.
-pub async fn translate_live_cue_batch(
+async fn translate_live_cue_chunk_16(
     client: &reqwest::Client,
     texts: &[String],
     app_lang: &str,
 ) -> Vec<(String, bool)> {
-    const MAX_LIVE_BATCH_CUES: usize = 16;
     const MAX_GTX_BATCH_LINES: usize = 12;
     const MAX_GTX_BATCH_CHARS: usize = 1400;
 
@@ -855,11 +876,10 @@ pub async fn translate_live_cue_batch(
     }
 
     let tl = target_gtx_code(app_lang);
-    let process_count = texts.len().min(MAX_LIVE_BATCH_CUES);
-    let mut slots: Vec<CueSlot> = Vec::with_capacity(process_count);
+    let mut slots: Vec<CueSlot> = Vec::with_capacity(texts.len());
     let mut pending_refs: Vec<(usize, usize, String)> = Vec::new();
 
-    for (cue_idx, raw) in texts.iter().take(process_count).enumerate() {
+    for (cue_idx, raw) in texts.iter().enumerate() {
         let (segments, is_dialog) = prepare_live_cue_segments(raw);
         let mut seg_slots = Vec::with_capacity(segments.len());
         for (seg_idx, seg) in segments.into_iter().enumerate() {
@@ -944,6 +964,7 @@ pub async fn translate_live_cue_batch(
                 }
             }
 
+            let mut remaining: Vec<(usize, usize, String)> = Vec::new();
             for (cue_idx, seg_idx, _) in sub {
                 let seg_slot = &mut slots[cue_idx].segments[seg_idx];
                 if !seg_slot.pending {
@@ -955,13 +976,36 @@ pub async fn translate_live_cue_batch(
                     seg_slot.pending = false;
                     continue;
                 }
-                if let Some(tr) = call_gtx(client, &seg_slot.src, tl).await {
-                    cache_put(tl, &seg_slot.src, &tr);
-                    seg_slot.changed = tr != seg_slot.src;
-                    seg_slot.out = tr;
-                    any_new_cache = true;
+                remaining.push((cue_idx, seg_idx, seg_slot.src.clone()));
+            }
+            if !remaining.is_empty() {
+                let sem = Arc::new(tokio::sync::Semaphore::new(4));
+                let mut futs = Vec::with_capacity(remaining.len());
+                for (cue_idx, seg_idx, src) in remaining {
+                    let c = client.clone();
+                    let code = tl.to_string();
+                    let s = Arc::clone(&sem);
+                    futs.push(tokio::spawn(async move {
+                        let _permit = s.acquire_owned().await.ok();
+                        let tr = call_gtx(&c, &src, &code).await;
+                        (cue_idx, seg_idx, tr)
+                    }));
                 }
-                seg_slot.pending = false;
+                for h in futs {
+                    if let Ok((cue_idx, seg_idx, Some(tr))) = h.await {
+                        let seg_slot = &mut slots[cue_idx].segments[seg_idx];
+                        cache_put(tl, &seg_slot.src, &tr);
+                        seg_slot.changed = tr != seg_slot.src;
+                        seg_slot.out = tr;
+                        seg_slot.pending = false;
+                        any_new_cache = true;
+                    }
+                }
+                for slot in &mut slots {
+                    for seg_slot in &mut slot.segments {
+                        seg_slot.pending = false;
+                    }
+                }
             }
         }
     }
@@ -988,8 +1032,21 @@ pub async fn translate_live_cue_batch(
         };
         out.push((to_nfc(&joined), any_changed));
     }
-    for extra in texts.iter().skip(process_count) {
-        out.push((to_nfc(extra.trim()), false));
+    out
+}
+
+/// Dịch nhanh theo lô các câu phụ đề trong cửa sổ đệm trước để giữ ngữ cảnh và hạn chế gọi mạng rời rạc.
+pub async fn translate_live_cue_batch(
+    client: &reqwest::Client,
+    texts: &[String],
+    app_lang: &str,
+) -> Vec<(String, bool)> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(16) {
+        out.extend(translate_live_cue_chunk_16(client, chunk, app_lang).await);
     }
     out
 }
@@ -1071,14 +1128,68 @@ pub async fn translate_subtitle_url_to_file(
             }));
         }
         for h in handles {
-            if let Ok((items, Some(translated))) = h.await {
-                let parts: Vec<&str> = translated.split('\n').collect();
-                if parts.len() == items.len() {
-                    for ((idx, _), tr_line) in items.iter().zip(parts.iter()) {
-                        let clean = to_nfc(tr_line.trim());
-                        if !clean.is_empty() {
-                            cues[*idx].text = clean;
-                            translated_count += 1;
+            if let Ok((items, opt_translated)) = h.await {
+                let mut matched = false;
+                if let Some(translated) = opt_translated {
+                    let parts: Vec<&str> = translated.split('\n').collect();
+                    if parts.len() == items.len() {
+                        for ((idx, _), tr_line) in items.iter().zip(parts.iter()) {
+                            let clean = to_nfc(tr_line.trim());
+                            if !clean.is_empty() {
+                                cues[*idx].text = clean;
+                                translated_count += 1;
+                            }
+                        }
+                        matched = true;
+                    }
+                }
+                if !matched {
+                    // Fallback chia nhỏ cụm 5 câu hoặc từng câu qua call_gtx (kèm MyMemory)
+                    for sub_chunk in items.chunks(5) {
+                        if gtx_in_cooldown() {
+                            for (idx, line_txt) in sub_chunk {
+                                if let Some(tr) = call_mymemory(client, line_txt, tl).await {
+                                    let clean = to_nfc(tr.trim());
+                                    if !clean.is_empty() {
+                                        cues[*idx].text = clean;
+                                        translated_count += 1;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let joined_sub = sub_chunk
+                            .iter()
+                            .map(|(_, t)| t.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let sub_tr = if sub_chunk.len() >= 2 {
+                            call_gtx_once(client, &joined_sub, tl).await
+                        } else {
+                            None
+                        };
+                        let sub_parts = sub_tr
+                            .as_deref()
+                            .map(|t| t.split('\n').collect::<Vec<_>>())
+                            .filter(|p| p.len() == sub_chunk.len());
+                        if let Some(parts) = sub_parts {
+                            for ((idx, _), tr_line) in sub_chunk.iter().zip(parts.iter()) {
+                                let clean = to_nfc(tr_line.trim());
+                                if !clean.is_empty() {
+                                    cues[*idx].text = clean;
+                                    translated_count += 1;
+                                }
+                            }
+                        } else {
+                            for (idx, line_txt) in sub_chunk {
+                                if let Some(tr) = call_gtx(client, line_txt, tl).await {
+                                    let clean = to_nfc(tr.trim());
+                                    if !clean.is_empty() {
+                                        cues[*idx].text = clean;
+                                        translated_count += 1;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1086,8 +1197,8 @@ pub async fn translate_subtitle_url_to_file(
         }
     }
 
-    // Không bao giờ ghi tệp gốc chưa dịch ra đĩa và báo giả là đã dịch xong
-    if translated_count * 2 < cues.len() {
+    // Không bao giờ ghi tệp gốc chưa dịch đủ >= 90% ra đĩa để tránh cache hỏng vĩnh viễn
+    if translated_count * 10 < cues.len() * 9 {
         return Err(
             "Dịch toàn bộ tệp chưa đủ câu — tự chuyển sang AI dịch trực tiếp 0ms.".to_string(),
         );
@@ -1226,12 +1337,21 @@ mod tests {
             "Không sao đâu",
             "Đi về nhà",
             "Làm gì vậy?",
+            "Phim này hay",
         ] {
             assert!(
                 !needs_translation(vi, "vi"),
                 "Expected needs_translation=false for: {vi}"
             );
         }
+        // NFD tiếng Việt vẫn phải nhận diện đúng là tiếng Việt
+        assert!(!needs_translation("Pho\u{0300}ng na\u{0300}y ra\u{0302}\u{0301}t \u{0111}e\u{0323}p", "vi"));
+
+        let no_blank_srt = "1\n00:00:01,000 --> 00:00:02,000\nLine one\n2\n00:00:03,000 --> 00:00:04,000\nLine two\n";
+        let parsed = parse_sub_cues(no_blank_srt);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].text, "Line one");
+        assert_eq!(parsed[1].text, "Line two");
     }
 
     #[test]

@@ -179,7 +179,7 @@ impl AuthCloud {
     }
 
     pub fn status(&self) -> AuthStatus {
-        let guard = self.session.read().expect("session lock");
+        let guard = self.session.read().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(s) if !s.auth_key.is_empty() => AuthStatus {
                 logged_in: true,
@@ -195,12 +195,12 @@ impl AuthCloud {
     }
 
     pub fn addons(&self) -> Vec<AddonEntry> {
-        let guard = self.session.read().expect("session lock");
+        let guard = self.session.read().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().map(|s| s.addons.clone()).unwrap_or_default()
     }
 
     pub fn auth_key(&self) -> Option<String> {
-        let guard = self.session.read().expect("session lock");
+        let guard = self.session.read().unwrap_or_else(|e| e.into_inner());
         guard
             .as_ref()
             .map(|s| s.auth_key.clone())
@@ -208,17 +208,17 @@ impl AuthCloud {
     }
 
     pub fn library_snapshot(&self) -> Vec<LibraryItem> {
-        let guard = self.library.read().expect("library lock");
+        let guard = self.library.read().unwrap_or_else(|e| e.into_inner());
         guard.values().cloned().collect()
     }
 
     pub fn library_item(&self, id: &str) -> Option<LibraryItem> {
-        let guard = self.library.read().expect("library lock");
+        let guard = self.library.read().unwrap_or_else(|e| e.into_inner());
         guard.get(id).cloned()
     }
 
     pub fn is_in_library(&self, id: &str) -> bool {
-        let guard = self.library.read().expect("library lock");
+        let guard = self.library.read().unwrap_or_else(|e| e.into_inner());
         guard.get(id).is_some_and(|it| !it.removed && !it.temp)
     }
 
@@ -291,10 +291,17 @@ impl AuthCloud {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let addons = self
-            .fetch_addons_internal(&auth_key)
-            .await
-            .unwrap_or_default();
+        let addons = match self.fetch_addons_internal(&auth_key).await {
+            Ok(list) if !list.is_empty() => list,
+            _ => {
+                let prev = self.addons();
+                if !prev.is_empty() {
+                    prev
+                } else {
+                    self.fetch_addons_internal(&auth_key).await.unwrap_or_default()
+                }
+            }
+        };
         let session = SessionData {
             auth_key,
             email: user_email.clone(),
@@ -303,7 +310,7 @@ impl AuthCloud {
             updated_at_ms: Utc::now().timestamp_millis(),
         };
         self.persist_session(Some(&session));
-        *self.session.write().expect("session write") = Some(session);
+        *self.session.write().unwrap_or_else(|e| e.into_inner()) = Some(session);
 
         let _ = self.pull_library().await;
         Ok(AuthStatus {
@@ -315,8 +322,8 @@ impl AuthCloud {
 
     pub fn logout(&self) -> AuthStatus {
         self.persist_session(None);
-        *self.session.write().expect("session write") = None;
-        self.library.write().expect("library write").clear();
+        *self.session.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.library.write().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = fs::remove_file(Self::library_path(&self.data_dir));
         AuthStatus {
             logged_in: false,
@@ -379,7 +386,7 @@ impl AuthCloud {
             .auth_key()
             .ok_or_else(|| "Chưa đăng nhập Stremio.".to_string())?;
         let addons = self.fetch_addons_internal(&auth_key).await?;
-        let mut guard = self.session.write().expect("session write");
+        let mut guard = self.session.write().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = guard.as_mut() {
             s.addons = addons.clone();
             s.updated_at_ms = Utc::now().timestamp_millis();
@@ -418,7 +425,7 @@ impl AuthCloud {
             .filter_map(|v| serde_json::from_value::<LibraryItem>(v.clone()).ok())
             .collect();
 
-        let mut guard = self.library.write().expect("library write");
+        let mut guard = self.library.write().unwrap_or_else(|e| e.into_inner());
         for item in &items {
             // Giữ bản mới hơn nếu máy vừa xem hoặc vừa sửa mà Cloud chưa kịp trả về
             if let Some(existing) = guard.get(&item.id) {
@@ -439,7 +446,7 @@ impl AuthCloud {
         let clean_duration = upd.duration.max(0);
 
         let updated = {
-            let mut guard = self.library.write().expect("library write");
+            let mut guard = self.library.write().unwrap_or_else(|e| e.into_inner());
             let mut item = guard
                 .get(upd.item_id)
                 .cloned()
@@ -466,11 +473,15 @@ impl AuthCloud {
             item.removed = false;
             item.state.last_watched = now_iso;
             item.state.time_offset = clean_offset;
+            let trimmed_vid = upd.video_id.trim();
+            if !trimmed_vid.is_empty() {
+                if item.state.video_id.as_deref() != Some(trimmed_vid) && clean_duration == 0 {
+                    item.state.duration = 0;
+                }
+                item.state.video_id = Some(trimmed_vid.to_string());
+            }
             if clean_duration > 0 {
                 item.state.duration = clean_duration;
-            }
-            if !upd.video_id.trim().is_empty() {
-                item.state.video_id = Some(upd.video_id.to_string());
             }
             if finished {
                 item.state.flagged_watched = 1;
@@ -515,7 +526,7 @@ impl AuthCloud {
     ) -> Result<bool, String> {
         let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let (updated, now_in_lib) = {
-            let mut guard = self.library.write().expect("library write");
+            let mut guard = self.library.write().unwrap_or_else(|e| e.into_inner());
             let currently_in = guard.get(item_id).is_some_and(|it| !it.removed && !it.temp);
             let target_in = !currently_in;
             let mut item = guard.get(item_id).cloned().unwrap_or_else(|| LibraryItem {
@@ -574,7 +585,7 @@ impl AuthCloud {
     pub async fn dismiss_continue_watching(&self, item_id: &str) -> Result<bool, String> {
         let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let updated = {
-            let mut guard = self.library.write().expect("library write");
+            let mut guard = self.library.write().unwrap_or_else(|e| e.into_inner());
             let Some(mut item) = guard.get(item_id).cloned() else {
                 return Ok(false);
             };
@@ -613,7 +624,7 @@ impl AuthCloud {
     ) -> Result<bool, String> {
         let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let updated = {
-            let mut guard = self.library.write().expect("library write");
+            let mut guard = self.library.write().unwrap_or_else(|e| e.into_inner());
             let mut item = guard.get(item_id).cloned().unwrap_or_else(|| LibraryItem {
                 id: item_id.to_string(),
                 name: name.to_string(),
@@ -731,7 +742,7 @@ impl AuthCloud {
         let sorted = sort_addons(updated_list);
         self.push_addons_to_cloud(&sorted).await?;
 
-        let mut guard = self.session.write().expect("session write");
+        let mut guard = self.session.write().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = guard.as_mut() {
             s.addons = sorted;
             s.updated_at_ms = Utc::now().timestamp_millis();
@@ -751,7 +762,7 @@ impl AuthCloud {
         }
         self.push_addons_to_cloud(&updated_list).await?;
 
-        let mut guard = self.session.write().expect("session write");
+        let mut guard = self.session.write().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = guard.as_mut() {
             s.addons = updated_list;
             s.updated_at_ms = Utc::now().timestamp_millis();

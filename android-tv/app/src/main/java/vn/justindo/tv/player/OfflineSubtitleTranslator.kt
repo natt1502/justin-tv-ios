@@ -174,6 +174,24 @@ class OfflineSubtitleTranslator {
                 )
         }
 
+        private fun matchLangToken(token: String): String? = when (token) {
+            "vi", "vie", "vietnamese", "tiếng việt" -> TranslateLanguage.VIETNAMESE
+            "en", "eng", "english", "tiếng anh" -> TranslateLanguage.ENGLISH
+            "ko", "kor", "korean", "한국어", "tiếng hàn" -> TranslateLanguage.KOREAN
+            "ja", "jpn", "japanese", "日本語", "tiếng nhật" -> TranslateLanguage.JAPANESE
+            "zh", "zho", "chi", "cmn", "chinese", "中文", "tiếng trung" -> TranslateLanguage.CHINESE
+            "fr", "fra", "fre", "french", "tiếng pháp" -> TranslateLanguage.FRENCH
+            "es", "spa", "spanish", "tiếng tây ban nha" -> TranslateLanguage.SPANISH
+            "de", "deu", "ger", "german", "tiếng đức" -> TranslateLanguage.GERMAN
+            "th", "tha", "thai", "tiếng thái" -> TranslateLanguage.THAI
+            "id", "ind", "indonesian" -> TranslateLanguage.INDONESIAN
+            "ru", "rus", "russian", "tiếng nga" -> TranslateLanguage.RUSSIAN
+            "pt", "por", "portuguese" -> TranslateLanguage.PORTUGUESE
+            "it", "ita", "italian" -> TranslateLanguage.ITALIAN
+            "ar", "ara", "arabic" -> TranslateLanguage.ARABIC
+            else -> null
+        }
+
         fun normalizeLangCode(raw: String?): String? {
             val trimmed = raw?.trim()?.lowercase()?.replace('_', '-') ?: return null
             val norm = trimmed
@@ -184,42 +202,9 @@ class OfflineSubtitleTranslator {
                 .trim()
             if (norm.isEmpty() || norm == "und" || norm == "unknown" || norm == "auto") return null
 
-            return when (norm) {
-                "vi", "vie", "vietnamese", "tiếng việt" -> TranslateLanguage.VIETNAMESE
-                "en", "eng", "english", "tiếng anh" -> TranslateLanguage.ENGLISH
-                "ko", "kor", "korean", "한국어", "tiếng hàn" -> TranslateLanguage.KOREAN
-                "ja", "jpn", "japanese", "日本語", "tiếng nhật" -> TranslateLanguage.JAPANESE
-                "zh", "zho", "chi", "cmn", "chinese", "中文", "tiếng trung" -> TranslateLanguage.CHINESE
-                "fr", "fra", "fre", "french", "tiếng pháp" -> TranslateLanguage.FRENCH
-                "es", "spa", "spanish", "tiếng tây ban nha" -> TranslateLanguage.SPANISH
-                "de", "deu", "ger", "german", "tiếng đức" -> TranslateLanguage.GERMAN
-                "th", "tha", "thai", "tiếng thái" -> TranslateLanguage.THAI
-                "id", "ind", "indonesian" -> TranslateLanguage.INDONESIAN
-                "ru", "rus", "russian", "tiếng nga" -> TranslateLanguage.RUSSIAN
-                "pt", "por", "portuguese" -> TranslateLanguage.PORTUGUESE
-                "it", "ita", "italian" -> TranslateLanguage.ITALIAN
-                "ar", "ara", "arabic" -> TranslateLanguage.ARABIC
-                else -> {
-                    val base = norm.substringBefore('-')
-                    when (base) {
-                        "vi", "vie" -> TranslateLanguage.VIETNAMESE
-                        "en", "eng" -> TranslateLanguage.ENGLISH
-                        "ko", "kor" -> TranslateLanguage.KOREAN
-                        "ja", "jpn" -> TranslateLanguage.JAPANESE
-                        "zh", "zho", "chi", "cmn" -> TranslateLanguage.CHINESE
-                        "fr", "fra", "fre" -> TranslateLanguage.FRENCH
-                        "es", "spa" -> TranslateLanguage.SPANISH
-                        "de", "deu", "ger" -> TranslateLanguage.GERMAN
-                        "th", "tha" -> TranslateLanguage.THAI
-                        "id", "ind" -> TranslateLanguage.INDONESIAN
-                        "ru", "rus" -> TranslateLanguage.RUSSIAN
-                        "pt", "por" -> TranslateLanguage.PORTUGUESE
-                        "it", "ita" -> TranslateLanguage.ITALIAN
-                        "ar", "ara" -> TranslateLanguage.ARABIC
-                        else -> TranslateLanguage.fromLanguageTag(base)
-                    }
-                }
-            }
+            matchLangToken(norm)?.let { return it }
+            val base = norm.substringBefore('-').trim()
+            return matchLangToken(base) ?: TranslateLanguage.fromLanguageTag(base)
         }
     }
 }

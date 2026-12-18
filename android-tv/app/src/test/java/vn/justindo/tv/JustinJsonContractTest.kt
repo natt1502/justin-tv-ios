@@ -709,4 +709,109 @@ class JustinJsonContractTest {
             vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain("Chào bạn", "")
         )
     }
+
+    @Test
+    fun testSeasonEpFullDeduplicatesRedundantEpisodeTitle() {
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Tập 8"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Tập 08"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Episode 8"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "8화"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "第8話"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Phần 1 · Tập 8"))
+        assertEquals("Phần 1 · Tập 8 · Lời tỏ tình", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Lời tỏ tình"))
+        assertEquals(
+            "Tập 8",
+            vn.justindo.tv.player.PlaybackBus.formatEpisodeLabel(
+                vn.justindo.tv.player.PlaybackBus.EpisodeItem("id", 1, 8, "Episode 08")
+            )
+        )
+        assertEquals(
+            "Tập 8 · Lời tỏ tình",
+            vn.justindo.tv.player.PlaybackBus.formatEpisodeLabel(
+                vn.justindo.tv.player.PlaybackBus.EpisodeItem("id", 1, 8, "Lời tỏ tình")
+            )
+        )
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Mùa 1 · Tập 8"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "Season 1 · Ep 8"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "8"))
+        assertEquals("Phần 1 · Tập 8", vn.justindo.tv.core.I18n.seasonEpFull(1, 8, "시즌 1 · 8화"))
+        assertEquals("Ngoại truyện", vn.justindo.tv.core.I18n.seasonLabel(0))
+    }
+
+    @Test
+    fun testTorrentBootstrapSlidingWindowAndUdpRewrite() {
+        assertEquals(
+            "udp://1.2.3.4:1337/announce",
+            vn.justindo.tv.player.TorrentEngine.rewriteUdpTrackerWithIp(
+                "udp://tracker.opentrackr.org:1337/announce",
+                "1.2.3.4"
+            )
+        )
+        assertNull(
+            vn.justindo.tv.player.TorrentEngine.rewriteUdpTrackerWithIp(
+                "udp://dead.tracker:1337/announce",
+                null
+            )
+        )
+        assertEquals(
+            "https://tracker.renfei.net:443/announce",
+            vn.justindo.tv.player.TorrentEngine.rewriteUdpTrackerWithIp(
+                "https://tracker.renfei.net:443/announce",
+                null
+            )
+        )
+
+        val boot = vn.justindo.tv.player.TorrentEngine.buildBootstrapPiecePriorities(
+            totalPieces = 100,
+            firstPiece = 0,
+            lastPiece = 99
+        )
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[0])
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[1])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, boot[2])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, boot[50])
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[99])
+
+        val slide = vn.justindo.tv.player.TorrentEngine.buildSlidingWindowPriorities(
+            totalPieces = 100,
+            firstPiece = 0,
+            lastPiece = 99,
+            fromPiece = 40,
+            windowPieces = 10
+        )
+        assertEquals(org.libtorrent4j.Priority.SIX, slide[0])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, slide[20])
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, slide[40])
+        assertEquals(org.libtorrent4j.Priority.SIX, slide[41])
+        assertEquals(org.libtorrent4j.Priority.DEFAULT, slide[48])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, slide[60])
+        assertEquals(org.libtorrent4j.Priority.SIX, slide[99])
+    }
+
+    @Test
+    fun testMultilineBilingualSpanAndSdhLangAndOtaSemverScan() {
+        val tr = "Dòng một\nDòng hai"
+        val orig = "Line one\nLine two"
+        val plainTopTr = vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain(tr, orig, "translated_top")
+        val spanTopTr = vn.justindo.tv.player.LiveSubtitleTranslator.computeBilingualSecondarySpan(tr, orig, "translated_top")!!
+        assertEquals(orig, plainTopTr.substring(spanTopTr.first, spanTopTr.second))
+
+        val plainTopOrig = vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain(tr, orig, "original_top")
+        val spanTopOrig = vn.justindo.tv.player.LiveSubtitleTranslator.computeBilingualSecondarySpan(tr, orig, "original_top")!!
+        assertEquals(orig, plainTopOrig.substring(spanTopOrig.first, spanTopOrig.second))
+
+        assertEquals("en", OfflineSubtitleTranslator.normalizeLangCode("English - SDH"))
+        assertTrue(vn.justindo.tv.core.AppUpdater.isNewer("3.9.0+build1", "3.8.0"))
+        assertEquals("justin-tv-3.9.0.apk", vn.justindo.tv.core.AppUpdater.apkFileNameForVersion("v3.9.0"))
+
+        val releasesJson = """
+            [
+              {"tag_name":"v2.9.9","draft":false,"prerelease":false,"body":"old patch","assets":[{"name":"justin-tv-rust.apk","browser_download_url":"https://example.com/old.apk","size":20000000}]},
+              {"tag_name":"v3.9.0","draft":false,"prerelease":false,"body":"new rel","assets":[{"name":"justin-tv.apk","browser_download_url":"https://example.com/new.apk","size":34000000}]}
+            ]
+        """.trimIndent()
+        val found = vn.justindo.tv.core.AppUpdater.parseLatestRustRelease(releasesJson, "3.8.1")
+        assertNotNull(found)
+        assertEquals("3.9.0", found!!.version)
+    }
 }

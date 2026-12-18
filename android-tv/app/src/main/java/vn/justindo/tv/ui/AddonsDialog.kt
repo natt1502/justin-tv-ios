@@ -109,7 +109,8 @@ object AddonsDialog {
                 }
                 val info = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
                 val nameTv = TextView(context).apply {
-                    val ver = if (ad.version.isNotBlank()) " v${ad.version}" else ""
+                    val cleanVer = ad.version.trim().removePrefix("v").removePrefix("V")
+                    val ver = if (cleanVer.isNotBlank()) " v$cleanVer" else ""
                     text = "${ad.name}$ver"
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                     typeface = Typeface.DEFAULT_BOLD

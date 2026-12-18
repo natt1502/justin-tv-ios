@@ -86,6 +86,30 @@ pub fn norm_lang(lang: &str) -> String {
     if low == "pob" || low == "pb" || low == "pt-br" {
         return "pob".to_string();
     }
+    if low == "fr" || low == "fra" || low == "fre" || low.starts_with("fr-") {
+        return "fra".to_string();
+    }
+    if low == "es" || low == "spa" || low.starts_with("es-") {
+        return "spa".to_string();
+    }
+    if low == "de" || low == "deu" || low == "ger" || low.starts_with("de-") {
+        return "deu".to_string();
+    }
+    if low == "pt" || low == "por" || low.starts_with("pt-") {
+        return "por".to_string();
+    }
+    if low == "it" || low == "ita" || low.starts_with("it-") {
+        return "ita".to_string();
+    }
+    if low == "ru" || low == "rus" || low.starts_with("ru-") {
+        return "rus".to_string();
+    }
+    if low == "th" || low == "tha" || low.starts_with("th-") {
+        return "tha".to_string();
+    }
+    if low == "id" || low == "ind" || low.starts_with("id-") {
+        return "ind".to_string();
+    }
     low
 }
 
@@ -106,7 +130,24 @@ fn extract_release_group(name: &str) -> Option<String> {
         .captures(trimmed)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_ascii_lowercase())
-        .filter(|g| !matches!(g.as_str(), "dl" | "rip" | "x264" | "x265" | "h264" | "h265"))
+        .filter(|g| {
+            !matches!(
+                g.as_str(),
+                "dl" | "rip"
+                    | "x264"
+                    | "x265"
+                    | "h264"
+                    | "h265"
+                    | "hevc"
+                    | "hdr"
+                    | "hdr10"
+                    | "dv"
+                    | "ray"
+                    | "aac"
+                    | "ddp"
+                    | "atmos"
+            )
+        })
 }
 
 fn detect_format_family(text: &str) -> Option<&'static str> {
@@ -321,7 +362,7 @@ pub fn merge_and_rank_subtitles(
         let (score, rip_matched_flag, release_hint) =
             score_subtitle_candidate(stream_filename, false, &cand);
         let is_hash_match = cand.is_hash_match;
-        let rip_matched = !is_hash_match && (rip_matched_flag || score >= 1500);
+        let rip_matched = !is_hash_match && rip_matched_flag;
         ranked.push(Ranked {
             url: cand.url.trim().to_string(),
             nlang,
@@ -515,23 +556,27 @@ pub async fn fetch_subtitles(
             let mut list = Vec::new();
             if let Ok(resp) = c
                 .get(&primary_url)
-                .timeout(Duration::from_millis(2800))
+                .timeout(Duration::from_millis(4500))
                 .send()
                 .await
             {
-                if let Ok(json) = resp.json::<Value>().await {
-                    list = parse_subtitles_array(&json, &addon_name);
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<Value>().await {
+                        list = parse_subtitles_array(&json, &addon_name);
+                    }
                 }
             }
             if list.is_empty() && has_extra {
                 if let Ok(resp) = c
                     .get(&fallback_url)
-                    .timeout(Duration::from_millis(2200))
+                    .timeout(Duration::from_millis(3500))
                     .send()
                     .await
                 {
-                    if let Ok(json) = resp.json::<Value>().await {
-                        list = parse_subtitles_array(&json, &addon_name);
+                    if resp.status().is_success() {
+                        if let Ok(json) = resp.json::<Value>().await {
+                            list = parse_subtitles_array(&json, &addon_name);
+                        }
                     }
                 }
             }
