@@ -75,7 +75,7 @@ object SubtitleSanitizer {
             "subdl" in low || "subsource" in low || "subsense" in low
     }
 
-    fun interceptor(): Interceptor = Interceptor { chain ->
+    fun interceptor(onSubtitlePayload: ((String, String) -> Unit)? = null): Interceptor = Interceptor { chain ->
         val req = chain.request()
         val urlStr = req.url.toString()
         val res = chain.proceed(req)
@@ -92,6 +92,7 @@ object SubtitleSanitizer {
         val raw = body.string()
         val converted = convertMicroDvdToSrt(raw)
         val payload = converted ?: raw
+        onSubtitlePayload?.invoke(urlStr, payload)
         val mediaType = if (converted != null) {
             "application/x-subrip; charset=utf-8".toMediaTypeOrNull()
         } else {

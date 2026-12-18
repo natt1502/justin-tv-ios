@@ -135,6 +135,37 @@ class LiveSubtitleTranslator(
         offlineTranslator?.close()
     }
 
+    suspend fun translateLineForLookahead(
+        rawText: String,
+        targetLang: String = targetLangProvider()
+    ): String? {
+        val raw = stripAssTags(rawText).trim()
+        if (raw.isEmpty()) return null
+        val cacheKey = "$targetLang|$raw"
+        memCache.get(cacheKey)?.let { return it }
+        val offlineText = if (offlineEnabledProvider() && offlineTranslator != null) {
+            offlineTranslator.translate(raw, sourceLangProvider(), targetLang)
+        } else null
+        if (!offlineText.isNullOrBlank()) {
+            memCache.put(cacheKey, offlineText)
+            return offlineText
+        }
+        val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
+            try {
+                JustinCore.translateCue(raw, targetLang).first
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (!tr.isNullOrBlank()) {
+            memCache.put(cacheKey, tr)
+            return tr
+        }
+        return null
+    }
+
     override fun onCues(cueGroup: CueGroup) {
         lastOriginal = cueGroup
         val gen = generation.incrementAndGet()

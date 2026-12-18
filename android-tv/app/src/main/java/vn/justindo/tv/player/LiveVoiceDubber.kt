@@ -4,10 +4,12 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -46,7 +48,8 @@ class LiveVoiceDubber(
     private val context: Context,
     private val scope: CoroutineScope,
     private val exoProvider: () -> ExoPlayer?,
-    private val onStatusMessage: (String) -> Unit = {}
+    private val onStatusMessage: (String) -> Unit = {},
+    private val lookaheadTranslator: (suspend (String) -> String?)? = null
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -68,6 +71,7 @@ class LiveVoiceDubber(
         private set
 
     private val edgeTts = EdgeNeuralTts(client)
+    private val prefetchEdgeTts = EdgeNeuralTts(client)
     private val neuralVoiceBackoffUntil = ConcurrentHashMap<String, Long>()
     private val neuralFailStreak = ConcurrentHashMap<String, Int>()
     @Volatile private var closed = false
@@ -78,8 +82,13 @@ class LiveVoiceDubber(
     @Volatile private var activeCall: Call? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeMediaPlayer: MediaPlayer? = null
-    private val cloudMp3Cache = LruCache<String, ByteArray>(128)
+    @Volatile private var timelineCues: List<TimedDubCue> = emptyList()
+    @Volatile private var timelineNeedsTranslate: Boolean = false
+    private val cloudMp3Cache = LruCache<String, ByteArray>(256)
     private var activeJob: Job? = null
+    private var lookaheadJob: Job? = null
+    private var lanProbeJob: Job? = null
+    private var warmupJob: Job? = null
     private var lastSpokenText = ""
     private var lastSpokenAtMs = 0L
     private var modeNotified = ""
@@ -89,10 +98,27 @@ class LiveVoiceDubber(
     @Volatile private var ttsInitializing = false
     @Volatile private var pendingTtsAction: ((TextToSpeech) -> Unit)? = null
 
+    init {
+        if (enabled) {
+            startBackgroundPrep()
+        }
+    }
+
     fun resetLanBackoff() {
         lanOfflineUntilMs = 0L
         discoveredBaseUrl = null
         modeNotified = ""
+        if (enabled && !closed) {
+            startBackgroundPrep()
+        }
+    }
+
+    fun setTimeline(cues: List<TimedDubCue>, needsTranslate: Boolean) {
+        timelineCues = cues
+        timelineNeedsTranslate = needsTranslate
+        if (enabled && playing && !closed) {
+            startLookaheadLoop()
+        }
     }
 
     fun setEnabled(on: Boolean) {
@@ -100,10 +126,13 @@ class LiveVoiceDubber(
         enabled = on
         prefs.edit().putBoolean(KEY_ENABLED, on).apply()
         if (!on) {
+            lookaheadJob?.cancel()
+            lookaheadJob = null
             stopCurrentSpeech()
         } else {
             modeNotified = ""
             onStatusMessage(I18n.aiDubActiveToast(DubVoiceCatalog.resolveVoice(voice).shortName))
+            startBackgroundPrep()
         }
     }
 
@@ -117,6 +146,7 @@ class LiveVoiceDubber(
         if (enabled) {
             stopCurrentSpeech()
             onStatusMessage(I18n.aiDubActiveToast(resolved.shortName))
+            startBackgroundPrep()
         }
     }
 
@@ -127,6 +157,7 @@ class LiveVoiceDubber(
         modeNotified = ""
         if (enabled) {
             stopCurrentSpeech()
+            startLookaheadLoop()
         }
     }
 
@@ -149,19 +180,18 @@ class LiveVoiceDubber(
             var ok = false
             try {
                 val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, clean)
-                val bytes = synthesizeEdgeWithFallback(profile, prosody, clean)
+                val bytes = synthesizeEdgeWithFallback(profile, prosody, clean, tts = edgeTts, liveMode = true)
                     ?: fetchCloudTtsMp3(clean)
                 if (bytes != null && generation.get() == gen && !closed) {
-                    val cacheDir = File(context.cacheDir, "dub_tts").apply { mkdirs() }
-                    val tmp = File(cacheDir, "preview_$gen.mp3")
-                    if (runCatching { tmp.writeBytes(bytes) }.isSuccess) {
-                        ok = true
-                        try {
-                            playMp3File(tmp, speed = 1.0f, gen = gen, ignoreEnabledFlag = true)
-                        } finally {
-                            runCatching { tmp.delete() }
-                        }
-                    }
+                    ok = true
+                    playMp3Bytes(
+                        bytes = bytes,
+                        textLen = clean.length,
+                        slotBudgetMs = 0L,
+                        elapsedFetchMs = 0L,
+                        gen = gen,
+                        ignoreEnabledFlag = true
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -175,12 +205,116 @@ class LiveVoiceDubber(
 
     fun onPlaybackStateChanged(isPlaying: Boolean) {
         playing = isPlaying
-        if (!isPlaying) stopCurrentSpeech()
+        if (!isPlaying) {
+            lookaheadJob?.cancel()
+            lookaheadJob = null
+            stopCurrentSpeech()
+        } else if (enabled && !closed) {
+            startLookaheadLoop()
+        }
     }
 
     fun onSeek() {
         lastSpokenText = ""
         stopCurrentSpeech()
+        if (enabled && playing && !closed) {
+            startLookaheadLoop()
+        }
+    }
+
+    private fun customServerUrl(): String =
+        prefs.getString(KEY_SERVER_URL, "")?.trim()?.trimEnd('/').orEmpty()
+
+    private fun startBackgroundPrep() {
+        if (closed || !enabled) return
+        val now = System.currentTimeMillis()
+        if (lanProbeJob?.isActive != true &&
+            customServerUrl().isEmpty() &&
+            discoveredBaseUrl == null &&
+            now >= lanOfflineUntilMs
+        ) {
+            lanProbeJob = scope.launch(Dispatchers.IO) {
+                val found = discoverLanServer(550)
+                if (found != null) {
+                    discoveredBaseUrl = found
+                } else {
+                    lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
+                }
+            }
+        }
+
+        warmupJob?.cancel()
+        warmupJob = scope.launch(Dispatchers.IO) {
+            val profile = DubVoiceCatalog.resolveVoice(voice)
+            edgeTts.warmup(2200L)
+            val backoffUntil = neuralVoiceBackoffUntil[profile.edgeVoice] ?: 0L
+            if (!closed && enabled &&
+                DubVoiceCatalog.isSlowRegionalVoice(profile.edgeVoice) &&
+                System.currentTimeMillis() >= backoffUntil
+            ) {
+                val probeStyle = DubVoiceCatalog.resolveStyle(style)
+                val probeProsody = DubVoiceCatalog.computeProsody(profile, probeStyle, "Xin chào")
+                val probeAudio = edgeTts.synthesize(
+                    shortVoiceName = profile.edgeVoice,
+                    prosody = probeProsody,
+                    text = "Xin chào",
+                    timeoutMs = 1350L,
+                    allowRetry = false
+                )
+                if (probeAudio == null || probeAudio.isEmpty()) {
+                    neuralVoiceBackoffUntil[profile.edgeVoice] = System.currentTimeMillis() + NEURAL_BACKOFF_MS
+                } else {
+                    cloudMp3Cache.put(edgeCacheKey(profile.edgeVoice, probeProsody, "Xin chào"), probeAudio)
+                }
+            }
+        }
+        startLookaheadLoop()
+    }
+
+    private fun startLookaheadLoop() {
+        lookaheadJob?.cancel()
+        if (!enabled || !playing || closed || timelineCues.isEmpty()) {
+            lookaheadJob = null
+            return
+        }
+        lookaheadJob = scope.launch(Dispatchers.IO) {
+            prefetchEdgeTts.warmup(2200L)
+            while (enabled && playing && !closed) {
+                val cues = timelineCues
+                if (cues.isEmpty()) break
+                val posMs = withContext(Dispatchers.Main) { exoProvider()?.currentPosition ?: -1L }
+                if (posMs >= 0L) {
+                    val upcoming = DubSubtitleTimeline.findUpcomingCues(
+                        cues = cues,
+                        positionMs = posMs,
+                        lookaheadMs = 24_000L,
+                        maxCount = 4
+                    )
+                    for (cue in upcoming) {
+                        if (!enabled || !playing || closed) break
+                        val spoken = if (timelineNeedsTranslate && lookaheadTranslator != null) {
+                            lookaheadTranslator.invoke(cue.text) ?: continue
+                        } else {
+                            cue.text
+                        }
+                        val clean = cleanForSpeech(spoken)
+                        if (clean.isBlank()) continue
+                        val profile = DubVoiceCatalog.resolveVoice(voice)
+                        val styleObj = DubVoiceCatalog.resolveStyle(style)
+                        val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, clean)
+                        if (lookupCachedEdgeMp3(profile, prosody, clean) != null) continue
+                        synthesizeEdgeWithFallback(
+                            profile = profile,
+                            prosody = prosody,
+                            text = clean,
+                            tts = prefetchEdgeTts,
+                            liveMode = false
+                        )
+                    }
+                }
+                delay(400L)
+            }
+        }
     }
 
     fun onCues(cueGroup: CueGroup) {
@@ -194,45 +328,83 @@ class LiveVoiceDubber(
         lastSpokenText = text
         lastSpokenAtMs = now
 
+        val cueStartMs = SystemClock.elapsedRealtime()
         val gen = generation.incrementAndGet()
         activeJob?.cancel()
         activeCall?.cancel()
+        edgeTts.cancelActiveTurn()
         stopAudioTrackOnly()
 
         activeJob = scope.launch {
             try {
-                // Tier 1: VieNeu-TTS LAN (when configured or discovered on LAN)
-                val profile = DubVoiceCatalog.resolveVoice(voice)
-                val baseUrl = if (System.currentTimeMillis() >= lanOfflineUntilMs) resolveServerUrl() else null
-                val pcm = if (baseUrl != null) {
-                    val fetched = fetchLanWav(baseUrl, text, profile.vieneuVoice)
-                    if (fetched == null && generation.get() == gen) {
-                        lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
+                val cuesSnapshot = timelineCues
+                val slotBudgetMs = if (cuesSnapshot.isNotEmpty()) {
+                    val pos = if (Looper.myLooper() == Looper.getMainLooper()) {
+                        exoProvider()?.currentPosition ?: -1L
+                    } else {
+                        withContext(Dispatchers.Main) { exoProvider()?.currentPosition ?: -1L }
                     }
-                    fetched
-                } else {
-                    if (baseUrl == null && System.currentTimeMillis() >= lanOfflineUntilMs) {
-                        lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
-                    }
-                    null
-                }
+                    if (pos >= 0L) DubSubtitleTimeline.slotBudgetMsFor(cuesSnapshot, pos) else 0L
+                } else 0L
 
-                if (generation.get() != gen || closed || !enabled || !playing) return@launch
-                if (pcm != null) {
-                    playPcmWithDucking(pcm, text.length, gen)
+                val profile = DubVoiceCatalog.resolveVoice(voice)
+                val styleObj = DubVoiceCatalog.resolveStyle(style)
+                val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, text)
+
+                // Fast 0 ms cache-hit path: play immediately from RAM without hitting LAN/network
+                val cachedMp3 = lookupCachedEdgeMp3(profile, prosody, text)
+                if (cachedMp3 != null) {
+                    if (generation.get() != gen || closed || !enabled || !playing) return@launch
+                    notifyNeuralModeIfNeeded(profile)
+                    setExoVolume(duckPct / 100f)
+                    try {
+                        playMp3Bytes(
+                            bytes = cachedMp3,
+                            textLen = text.length,
+                            slotBudgetMs = slotBudgetMs,
+                            elapsedFetchMs = 0L,
+                            gen = gen
+                        )
+                    } finally {
+                        restoreVolumeIfLatest(gen)
+                    }
                     return@launch
                 }
 
-                // Tier 2: Microsoft Edge Neural TTS (24kHz expressive SSML MP3 on TV)
-                if (speakWithEdgeNeuralTts(profile, text, gen)) return@launch
-
-                // Tier 3: Emergency Cloud TTS MP3 fallback
-                if (System.currentTimeMillis() >= cloudOfflineUntilMs) {
-                    if (speakWithCloudTts(text, gen)) return@launch
+                // Tier 1: VieNeu-TTS LAN (only when already configured/discovered asynchronously — 0 ms probe delay)
+                val lanBaseUrl = customServerUrl().ifEmpty { discoveredBaseUrl.orEmpty() }
+                if (lanBaseUrl.isNotEmpty()) {
+                    val pcm = fetchLanWav(lanBaseUrl, text, profile.vieneuVoice)
+                    if (pcm != null) {
+                        if (generation.get() != gen || closed || !enabled || !playing) return@launch
+                        val fetchMs = SystemClock.elapsedRealtime() - cueStartMs
+                        if (fetchMs > LIVE_STALE_CUE_MS && slotBudgetMs in 1L..2500L) return@launch
+                        playPcmWithDucking(pcm, text.length, slotBudgetMs, fetchMs, gen)
+                        return@launch
+                    } else if (generation.get() == gen) {
+                        discoveredBaseUrl = null
+                        lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
+                    }
                 }
 
-                // Tier 3: Android TextToSpeech fallback
-                if (generation.get() == gen && !closed && enabled && playing) {
+                if (generation.get() != gen || closed || !enabled || !playing) return@launch
+
+                // Tier 2: Microsoft Edge Neural TTS (24kHz expressive SSML MP3, single fast timeout + instant fallback)
+                if (speakWithEdgeNeuralTts(profile, styleObj, prosody, text, slotBudgetMs, cueStartMs, gen)) {
+                    return@launch
+                }
+
+                // Tier 3: Fast Cloud TTS MP3 safety valve (~230 ms) when cue is still fresh
+                val elapsedAfterEdge = SystemClock.elapsedRealtime() - cueStartMs
+                if (elapsedAfterEdge < LIVE_STALE_CUE_MS && System.currentTimeMillis() >= cloudOfflineUntilMs) {
+                    if (speakWithCloudTts(text, slotBudgetMs, cueStartMs, gen)) return@launch
+                }
+
+                // Tier 4: Android TextToSpeech fallback
+                val elapsedBeforeAndroid = SystemClock.elapsedRealtime() - cueStartMs
+                if (elapsedBeforeAndroid < LIVE_STALE_CUE_MS &&
+                    generation.get() == gen && !closed && enabled && playing
+                ) {
                     speakWithAndroidFallback(text, gen)
                 }
             } catch (ce: CancellationException) {
@@ -247,8 +419,15 @@ class LiveVoiceDubber(
     fun release() {
         closed = true
         enabled = false
+        lookaheadJob?.cancel()
+        lookaheadJob = null
+        lanProbeJob?.cancel()
+        lanProbeJob = null
+        warmupJob?.cancel()
+        warmupJob = null
         stopCurrentSpeech()
         edgeTts.close()
+        prefetchEdgeTts.close()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching {
             androidTts?.stop()
@@ -310,16 +489,12 @@ class LiveVoiceDubber(
         }
     }
 
-    private suspend fun resolveServerUrl(): String? {
-        val custom = prefs.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
-        if (custom.isNotEmpty()) return custom.trimEnd('/')
-        discoveredBaseUrl?.let { return it }
-        val found = withContext(Dispatchers.IO) { discoverLanServer(550) }
-        if (found != null) {
-            discoveredBaseUrl = found
-            return found
+    private fun notifyNeuralModeIfNeeded(profile: DubVoiceProfile) {
+        val modeKey = "neural:${profile.id}"
+        if (modeNotified != modeKey) {
+            modeNotified = modeKey
+            onStatusMessage(I18n.aiDubNeuralToast(profile.shortName))
         }
-        return null
     }
 
     private suspend fun fetchLanWav(baseUrl: String, text: String, chosenVoice: String): WavPcm? =
@@ -347,13 +522,17 @@ class LiveVoiceDubber(
             }
         }
 
-    private suspend fun playPcmWithDucking(wav: WavPcm, textLen: Int, gen: Long) {
+    private suspend fun playPcmWithDucking(
+        wav: WavPcm,
+        textLen: Int,
+        slotBudgetMs: Long,
+        elapsedFetchMs: Long,
+        gen: Long
+    ) {
         if (wav.bitsPerSample != 16 || wav.dataLength <= 0) return
-        val speed = when {
-            textLen > 110 -> 1.25f
-            textLen > 65 -> 1.18f
-            else -> 1.05f
-        }
+        val audioDurationMs = ((wav.dataLength.toLong() * 1000L) /
+            (wav.sampleRate.toLong() * wav.channels.coerceAtLeast(1) * 2L)).toInt()
+        val speed = DubSubtitleTimeline.computeAutoFitSpeed(audioDurationMs, slotBudgetMs, elapsedFetchMs, textLen)
         val channelMask = if (wav.channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
             .coerceAtLeast(16_384)
@@ -407,19 +586,49 @@ class LiveVoiceDubber(
         restoreVolumeIfLatest(gen)
     }
 
-    private suspend fun synthesizeEdgeWithFallback(
+    private fun edgeCacheKey(edgeVoice: String, prosody: ProsodyParams, text: String): String =
+        "edge:$edgeVoice:${prosody.rate}:${prosody.pitch}:${prosody.volume}:$text"
+
+    private fun lookupCachedEdgeMp3(
         profile: DubVoiceProfile,
         prosody: ProsodyParams,
         text: String
+    ): ByteArray? {
+        val primaryKey = edgeCacheKey(profile.edgeVoice, prosody, text)
+        cloudMp3Cache.get(primaryKey)?.let { return it }
+        if (profile.fallbackEdgeVoice != profile.edgeVoice) {
+            val fbKey = edgeCacheKey(profile.fallbackEdgeVoice, prosody, text)
+            cloudMp3Cache.get(fbKey)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun synthesizeEdgeWithFallback(
+        profile: DubVoiceProfile,
+        prosody: ProsodyParams,
+        text: String,
+        tts: EdgeNeuralTts = edgeTts,
+        liveMode: Boolean = true
     ): ByteArray? {
         val now = System.currentTimeMillis()
         val primaryBackoff = neuralVoiceBackoffUntil[profile.edgeVoice] ?: 0L
         val useFallbackFirst = now < primaryBackoff
         val chosenVoice = if (useFallbackFirst) profile.fallbackEdgeVoice else profile.edgeVoice
-        val cacheKey = "edge:$chosenVoice:${prosody.rate}:${prosody.pitch}:${prosody.volume}:$text"
+        val cacheKey = edgeCacheKey(chosenVoice, prosody, text)
         cloudMp3Cache.get(cacheKey)?.let { return it }
 
-        val firstAudio = edgeTts.synthesize(chosenVoice, prosody, text)
+        val timeoutMs = when {
+            !liveMode -> 3000L
+            DubVoiceCatalog.isSlowRegionalVoice(chosenVoice) -> 1250L
+            else -> 1650L
+        }
+        val firstAudio = tts.synthesize(
+            shortVoiceName = chosenVoice,
+            prosody = prosody,
+            text = text,
+            timeoutMs = timeoutMs,
+            allowRetry = !liveMode
+        )
         if (firstAudio != null && firstAudio.isNotEmpty()) {
             neuralFailStreak.remove(chosenVoice)
             cloudMp3Cache.put(cacheKey, firstAudio)
@@ -429,12 +638,18 @@ class LiveVoiceDubber(
         if (!useFallbackFirst && profile.fallbackEdgeVoice != profile.edgeVoice) {
             val streak = (neuralFailStreak[profile.edgeVoice] ?: 0) + 1
             neuralFailStreak[profile.edgeVoice] = streak
-            if (streak >= 2) {
-                neuralVoiceBackoffUntil[profile.edgeVoice] = System.currentTimeMillis() + 45_000L
+            if (liveMode || streak >= 1) {
+                neuralVoiceBackoffUntil[profile.edgeVoice] = System.currentTimeMillis() + NEURAL_BACKOFF_MS
             }
-            val fbKey = "edge:${profile.fallbackEdgeVoice}:${prosody.rate}:${prosody.pitch}:${prosody.volume}:$text"
+            val fbKey = edgeCacheKey(profile.fallbackEdgeVoice, prosody, text)
             cloudMp3Cache.get(fbKey)?.let { return it }
-            val fbAudio = edgeTts.synthesize(profile.fallbackEdgeVoice, prosody, text)
+            val fbAudio = tts.synthesize(
+                shortVoiceName = profile.fallbackEdgeVoice,
+                prosody = prosody,
+                text = text,
+                timeoutMs = if (liveMode) 1500L else 2800L,
+                allowRetry = !liveMode
+            )
             if (fbAudio != null && fbAudio.isNotEmpty()) {
                 cloudMp3Cache.put(fbKey, fbAudio)
                 return fbAudio
@@ -443,26 +658,26 @@ class LiveVoiceDubber(
         return null
     }
 
-    private suspend fun speakWithEdgeNeuralTts(profile: DubVoiceProfile, text: String, gen: Long): Boolean {
-        val styleObj = DubVoiceCatalog.resolveStyle(style)
-        val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, text)
-        val bytes = synthesizeEdgeWithFallback(profile, prosody, text) ?: return false
+    private suspend fun speakWithEdgeNeuralTts(
+        profile: DubVoiceProfile,
+        @Suppress("UNUSED_PARAMETER") styleObj: DubEmotionStyle,
+        prosody: ProsodyParams,
+        text: String,
+        slotBudgetMs: Long,
+        cueStartMs: Long,
+        gen: Long
+    ): Boolean {
+        val bytes = synthesizeEdgeWithFallback(profile, prosody, text, tts = edgeTts, liveMode = true) ?: return false
         if (generation.get() != gen || closed || !enabled || !playing) return true
 
-        val cacheDir = File(context.cacheDir, "dub_tts").apply { mkdirs() }
-        val tmp = File(cacheDir, "edge_$gen.mp3")
-        if (runCatching { tmp.writeBytes(bytes) }.isFailure) return false
+        val elapsedFetchMs = SystemClock.elapsedRealtime() - cueStartMs
+        if (elapsedFetchMs > LIVE_STALE_CUE_MS && slotBudgetMs in 1L..2500L) return true
 
-        val modeKey = "neural:${profile.id}"
-        if (modeNotified != modeKey) {
-            modeNotified = modeKey
-            onStatusMessage(I18n.aiDubNeuralToast(profile.shortName))
-        }
+        notifyNeuralModeIfNeeded(profile)
         setExoVolume(duckPct / 100f)
         try {
-            playMp3File(tmp, speed = 1.0f, gen = gen)
+            playMp3Bytes(bytes, text.length, slotBudgetMs, elapsedFetchMs, gen)
         } finally {
-            runCatching { tmp.delete() }
             restoreVolumeIfLatest(gen)
         }
         return true
@@ -483,7 +698,7 @@ class LiveVoiceDubber(
                 if (!resp.isSuccessful) return@withContext null
                 val bytes = resp.body?.bytes() ?: return@withContext null
                 if (bytes.size <= 256) return@withContext null
-                cloudMp3Cache.put("gtts:$chunk", bytes)
+                cloudMp3Cache.put(gttsKey, bytes)
                 bytes
             }
         } catch (_: Throwable) {
@@ -493,99 +708,140 @@ class LiveVoiceDubber(
         }
     }
 
-    private suspend fun speakWithCloudTts(text: String, gen: Long): Boolean {
+    private suspend fun speakWithCloudTts(
+        text: String,
+        slotBudgetMs: Long,
+        cueStartMs: Long,
+        gen: Long
+    ): Boolean {
         val chunks = splitForCloudTts(text, 180)
         if (chunks.isEmpty()) return false
-        val speed = when {
-            text.length > 110 -> 1.24f
-            text.length > 65 -> 1.16f
-            else -> 1.08f
-        }
-        val mp3Files = ArrayList<File>(chunks.size)
-        val cacheDir = File(context.cacheDir, "dub_tts").apply { mkdirs() }
-        for ((idx, chunk) in chunks.withIndex()) {
+        val mp3Payloads = ArrayList<ByteArray>(chunks.size)
+        for (chunk in chunks) {
             if (generation.get() != gen || closed || !enabled || !playing) return true
             val bytes = fetchCloudTtsMp3(chunk)
             if (bytes == null) {
                 cloudOfflineUntilMs = System.currentTimeMillis() + 30_000L
                 return false
             }
-            val tmp = File(cacheDir, "c_${gen}_$idx.mp3")
-            runCatching { tmp.writeBytes(bytes) }.onFailure { return false }
-            mp3Files.add(tmp)
+            mp3Payloads.add(bytes)
         }
+        val elapsedFetchMs = SystemClock.elapsedRealtime() - cueStartMs
+        if (elapsedFetchMs > LIVE_STALE_CUE_MS && slotBudgetMs in 1L..2500L) return true
+
         if (modeNotified != "cloud") {
             modeNotified = "cloud"
             onStatusMessage(I18n.aiDubCloudToast)
         }
         setExoVolume(duckPct / 100f)
         try {
-            for (file in mp3Files) {
+            val perChunkBudget = if (slotBudgetMs > 0L) (slotBudgetMs / mp3Payloads.size).coerceAtLeast(1_000L) else 0L
+            for ((idx, payload) in mp3Payloads.withIndex()) {
                 if (generation.get() != gen || closed || !enabled || !playing) break
-                playMp3File(file, speed, gen)
+                val fetchDelay = if (idx == 0) elapsedFetchMs else 0L
+                playMp3Bytes(payload, text.length, perChunkBudget, fetchDelay, gen)
             }
         } finally {
-            mp3Files.forEach { runCatching { it.delete() } }
             restoreVolumeIfLatest(gen)
         }
         return true
     }
 
-    private suspend fun playMp3File(
-        file: File,
-        speed: Float,
+    private class ByteArrayMediaDataSource(private val data: ByteArray) : MediaDataSource() {
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position < 0L || position >= data.size) return -1
+            val pos = position.toInt()
+            val count = minOf(size, data.size - pos)
+            System.arraycopy(data, pos, buffer, offset, count)
+            return count
+        }
+
+        override fun getSize(): Long = data.size.toLong()
+        override fun close() {}
+    }
+
+    private suspend fun playMp3Bytes(
+        bytes: ByteArray,
+        textLen: Int,
+        slotBudgetMs: Long,
+        elapsedFetchMs: Long,
         gen: Long,
         ignoreEnabledFlag: Boolean = false
-    ) =
-        suspendCancellableCoroutine<Unit> { cont ->
-            mainHandler.post {
-                val activeOk = ignoreEnabledFlag || (enabled && playing)
-                if (generation.get() != gen || closed || !activeOk) {
-                    if (cont.isActive) cont.resume(Unit)
-                    return@post
-                }
-                stopMediaPlayerOnly()
-                val mp = MediaPlayer()
-                activeMediaPlayer = mp
-                try {
-                    mp.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    mp.setDataSource(file.absolutePath)
-                    mp.setOnPreparedListener { ready ->
-                        val stillActive = ignoreEnabledFlag || (enabled && playing)
-                        if (generation.get() != gen || closed || !stillActive) {
-                            stopMediaPlayerOnly()
-                            if (cont.isActive) cont.resume(Unit)
-                            return@setOnPreparedListener
-                        }
-                        if (kotlin.math.abs(speed - 1.0f) > 0.02f) {
-                            runCatching { ready.playbackParams = PlaybackParams().setSpeed(speed) }
-                        }
-                        ready.start()
-                    }
-                    mp.setOnCompletionListener {
-                        if (activeMediaPlayer === mp) stopMediaPlayerOnly()
+    ) {
+        var fallbackTempFile: File? = null
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                mainHandler.post {
+                    val activeOk = ignoreEnabledFlag || (enabled && playing)
+                    if (generation.get() != gen || closed || !activeOk) {
                         if (cont.isActive) cont.resume(Unit)
+                        return@post
                     }
-                    mp.setOnErrorListener { _, _, _ ->
-                        if (activeMediaPlayer === mp) stopMediaPlayerOnly()
-                        if (cont.isActive) cont.resume(Unit)
-                        true
-                    }
-                    mp.prepareAsync()
-                } catch (_: Throwable) {
                     stopMediaPlayerOnly()
-                    if (cont.isActive) cont.resume(Unit)
-                }
-                cont.invokeOnCancellation {
-                    mainHandler.post { stopMediaPlayerOnly() }
+                    val mp = MediaPlayer()
+                    activeMediaPlayer = mp
+                    try {
+                        mp.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        val inMemoryOk = runCatching {
+                            mp.setDataSource(ByteArrayMediaDataSource(bytes))
+                        }.isSuccess
+                        if (!inMemoryOk) {
+                            val dir = File(context.cacheDir, "dub_tts").apply { mkdirs() }
+                            val tmp = File(dir, "fallback_$gen.mp3")
+                            tmp.writeBytes(bytes)
+                            fallbackTempFile = tmp
+                            mp.setDataSource(tmp.absolutePath)
+                        }
+                        mp.setOnPreparedListener { ready ->
+                            val stillActive = ignoreEnabledFlag || (enabled && playing)
+                            if (generation.get() != gen || closed || !stillActive) {
+                                stopMediaPlayerOnly()
+                                if (cont.isActive) cont.resume(Unit)
+                                return@setOnPreparedListener
+                            }
+                            val fitSpeed = if (ignoreEnabledFlag) {
+                                1.0f
+                            } else {
+                                DubSubtitleTimeline.computeAutoFitSpeed(
+                                    audioDurationMs = ready.duration,
+                                    slotBudgetMs = slotBudgetMs,
+                                    elapsedFetchMs = elapsedFetchMs,
+                                    textLength = textLen
+                                )
+                            }
+                            if (kotlin.math.abs(fitSpeed - 1.0f) > 0.02f) {
+                                runCatching { ready.playbackParams = PlaybackParams().setSpeed(fitSpeed) }
+                            }
+                            ready.start()
+                        }
+                        mp.setOnCompletionListener {
+                            if (activeMediaPlayer === mp) stopMediaPlayerOnly()
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                        mp.setOnErrorListener { _, _, _ ->
+                            if (activeMediaPlayer === mp) stopMediaPlayerOnly()
+                            if (cont.isActive) cont.resume(Unit)
+                            true
+                        }
+                        mp.prepareAsync()
+                    } catch (_: Throwable) {
+                        stopMediaPlayerOnly()
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                    cont.invokeOnCancellation {
+                        mainHandler.post { stopMediaPlayerOnly() }
+                    }
                 }
             }
+        } finally {
+            fallbackTempFile?.let { runCatching { it.delete() } }
         }
+    }
 
     private fun speakWithAndroidFallback(text: String, gen: Long) {
         if (modeNotified != "android") {
@@ -601,7 +857,7 @@ class LiveVoiceDubber(
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) = restoreVolumeIfLatest(gen)
             })
-            val rate = if (text.length > 80) 1.18f else 1.05f
+            val rate = if (text.length > 80) 1.24f else 1.12f
             tts.setSpeechRate(rate)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dub_$gen")
         }
@@ -666,7 +922,9 @@ class LiveVoiceDubber(
         const val DEFAULT_VOICE = DubVoiceCatalog.DEFAULT_VOICE_ID
         const val DEFAULT_STYLE = DubVoiceCatalog.DEFAULT_STYLE_ID
         const val DEFAULT_DUCK_PCT = 35
-        private const val LAN_OFFLINE_BACKOFF_MS = 60_000L
+        private const val LAN_OFFLINE_BACKOFF_MS = 10L * 60 * 1_000L
+        private const val NEURAL_BACKOFF_MS = 10L * 60 * 1_000L
+        private const val LIVE_STALE_CUE_MS = 2_100L
         private const val UDP_DISCOVER_PORT = 8766
 
         fun splitForCloudTts(text: String, maxChars: Int = 180): List<String> {

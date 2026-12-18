@@ -47,7 +47,7 @@ object DubVoiceCatalog {
         ),
         DubVoiceProfile(
             id = "namminh",
-            shortName = "Nam Minh",
+            shortName = "Hải Đăng",
             edgeVoice = "vi-VN-NamMinhNeural",
             fallbackEdgeVoice = "en-US-BrianMultilingualNeural",
             basePitchHz = -2,
@@ -69,7 +69,7 @@ object DubVoiceCatalog {
             id = "thienminh",
             shortName = "Thiện Minh",
             edgeVoice = "vi-VN-NamMinhNeural",
-            fallbackEdgeVoice = "en-US-AndrewMultilingualNeural",
+            fallbackEdgeVoice = "en-US-BrianMultilingualNeural",
             basePitchHz = -7,
             baseRatePct = -3,
             vieneuVoice = "Thiện Minh",
@@ -119,7 +119,7 @@ object DubVoiceCatalog {
             id = "brian_ml",
             shortName = "Brian",
             edgeVoice = "en-US-BrianMultilingualNeural",
-            fallbackEdgeVoice = "en-US-AndrewMultilingualNeural",
+            fallbackEdgeVoice = "en-US-AvaMultilingualNeural",
             basePitchHz = -1,
             baseRatePct = 3,
             vieneuVoice = "Thái Sơn",
@@ -136,6 +136,7 @@ object DubVoiceCatalog {
 
     private val LEGACY_MAP: Map<String, String> = mapOf(
         "hải đăng" to "namminh",
+        "nam minh" to "namminh",
         "mai anh" to "hoaimy",
         "thiện minh" to "thienminh",
         "thùy dung" to "thuydung",
@@ -209,6 +210,11 @@ object DubVoiceCatalog {
             pitch = formatSigned(clampedPitch, "Hz"),
             volume = formatSigned(clampedVol, "%")
         )
+    }
+
+    fun isSlowRegionalVoice(edgeVoice: String): Boolean {
+        val v = edgeVoice.trim()
+        return v.startsWith("vi-VN-", ignoreCase = true) || v.contains("Andrew", ignoreCase = true)
     }
 
     private fun formatSigned(value: Int, suffix: String): String {

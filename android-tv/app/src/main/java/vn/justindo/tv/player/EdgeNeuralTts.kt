@@ -32,16 +32,24 @@ class EdgeNeuralTts(private val client: OkHttpClient) {
         val done: CompletableDeferred<ByteArray?> = CompletableDeferred()
     )
 
+    suspend fun warmup(timeoutMs: Long = 2200L): Boolean {
+        return ensureSocket(timeoutMs) != null
+    }
+
     suspend fun synthesize(
         shortVoiceName: String,
         prosody: ProsodyParams,
         text: String,
-        timeoutMs: Long = 3600L
+        timeoutMs: Long = 3600L,
+        allowRetry: Boolean = true
     ): ByteArray? {
         if (text.isBlank()) return null
         return turnMutex.withLock {
+            val t0 = System.currentTimeMillis()
             val first = executeTurn(shortVoiceName, prosody, text, timeoutMs)
             if (first != null && first.isNotEmpty()) return@withLock first
+            val elapsed = System.currentTimeMillis() - t0
+            if (!allowRetry && elapsed >= 400L) return@withLock null
             closeSocket()
             executeTurn(shortVoiceName, prosody, text, timeoutMs)
         }

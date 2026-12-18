@@ -130,6 +130,7 @@ class PlayerActivity : AppCompatActivity() {
     private var companionCallbacks: PlayerCompanionCallbacks? = null
     private var activeTextSourceLang: String? = null
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
+    private val parsedSubTimelines = java.util.concurrent.ConcurrentHashMap<String, List<TimedDubCue>>()
     @Volatile private var subtitleDelayMs = 0L
     @Volatile private var currentSubStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT
     private var subLayoutListener: View.OnLayoutChangeListener? = null
@@ -334,7 +335,15 @@ class PlayerActivity : AppCompatActivity() {
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
             .addInterceptor(HlsAdFilter.interceptor { hlsAdBlock })
-            .addInterceptor(SubtitleSanitizer.interceptor())
+            .addInterceptor(
+                SubtitleSanitizer.interceptor { url, payload ->
+                    val cues = DubSubtitleTimeline.parseSrtOrVtt(payload)
+                    if (cues.isNotEmpty()) {
+                        parsedSubTimelines[url] = cues
+                        handler.post { syncActiveDubTimeline() }
+                    }
+                }
+            )
             .build()
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
@@ -394,7 +403,8 @@ class PlayerActivity : AppCompatActivity() {
             context = this,
             scope = lifecycleScope,
             exoProvider = { player },
-            onStatusMessage = { msg -> showFlashBanner(msg, 3500L) }
+            onStatusMessage = { msg -> showFlashBanner(msg, 3500L) },
+            lookaheadTranslator = { raw -> liveTranslator?.translateLineForLookahead(raw) }
         )
         controls = PlayerControls(
             this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock },
@@ -628,6 +638,7 @@ class PlayerActivity : AppCompatActivity() {
                     exo.seekTo(exo.currentPosition)
                 }
                 lastText = text
+                syncActiveDubTimeline()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1275,8 +1286,48 @@ class PlayerActivity : AppCompatActivity() {
         if (voice != null) dub.setVoice(voice)
         dub.resetLanBackoff()
         dub.setEnabled(true)
+        syncActiveDubTimeline()
         if (trackSwitched || needsViTranslate) {
             exo.seekTo(exo.currentPosition)
+        }
+    }
+
+    private fun syncActiveDubTimeline() {
+        val dub = voiceDubber ?: return
+        val exo = player ?: return
+        val selectedFmt = exo.currentTracks.groups
+            .asSequence()
+            .filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).asSequence().filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it) } }
+            .firstOrNull()
+        val selectedId = selectedFmt?.id
+        val uriStr = selectedId?.let { id ->
+            loadedSubConfigs.firstOrNull { it.id == id }?.uri?.toString()
+        } ?: subtitleSourcesMeta.firstOrNull()?.first
+
+        val needsTr = liveTranslator?.enabled == true
+        if (uriStr.isNullOrBlank()) {
+            dub.setTimeline(emptyList(), needsTr)
+            return
+        }
+        val cached = parsedSubTimelines[uriStr]
+        if (cached != null) {
+            dub.setTimeline(cached, needsTr)
+            return
+        }
+        if (uriStr.startsWith("file:")) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val rawText = runCatching { java.io.File(Uri.parse(uriStr).path ?: return@runCatching "").readText() }.getOrNull().orEmpty()
+                val parsed = DubSubtitleTimeline.parseSrtOrVtt(rawText)
+                if (parsed.isNotEmpty()) {
+                    parsedSubTimelines[uriStr] = parsed
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (!closed) voiceDubber?.setTimeline(parsed, liveTranslator?.enabled == true)
+                    }
+                }
+            }
+        } else {
+            dub.setTimeline(emptyList(), needsTr)
         }
     }
 
@@ -1287,6 +1338,12 @@ class PlayerActivity : AppCompatActivity() {
             val path = runCatching {
                 JustinCore.translateSubtitle(subUrl, targetLang, outFile.absolutePath)
             }.getOrNull() ?: return@launch
+            runCatching {
+                val parsed = DubSubtitleTimeline.parseSrtOrVtt(java.io.File(path).readText())
+                if (parsed.isNotEmpty()) {
+                    parsedSubTimelines[java.io.File(path).toURI().toString()] = parsed
+                }
+            }
             if (closed || userPickedTextTrack || appliedAutoSubTier >= 40 || liveTranslator?.bilingual == true) return@launch
             val currentTextId = player?.currentTracks?.groups
                 ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
