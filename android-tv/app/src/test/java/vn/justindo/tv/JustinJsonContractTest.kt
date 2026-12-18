@@ -667,4 +667,20 @@ class JustinJsonContractTest {
         assertTrue(chunks.size >= 2)
         assertTrue(chunks.all { it.isNotBlank() && it.length <= 120 })
     }
+
+    @Test
+    fun testBilingualSubtitleFormatting() {
+        assertEquals(
+            "Chào bạn\nHello",
+            vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain("Chào bạn", "Hello")
+        )
+        assertEquals(
+            "Hello",
+            vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain("Hello", "Hello")
+        )
+        assertEquals(
+            "Chào bạn",
+            vn.justindo.tv.player.LiveSubtitleTranslator.buildBilingualPlain("Chào bạn", "")
+        )
+    }
 }

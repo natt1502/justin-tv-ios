@@ -228,6 +228,14 @@ object SettingsDialog {
             hdmiPassthroughBtn.text = I18n.hdmiPassthroughRow(hdmiPassthroughOn)
         }
 
+        var bilingualSubOn = justinPrefs.getBoolean("bilingual_sub", false)
+        lateinit var bilingualSubBtn: TextView
+        bilingualSubBtn = UiStyles.createActionButton(context, I18n.bilingualSubRow(bilingualSubOn), primary = false) {
+            bilingualSubOn = !bilingualSubOn
+            justinPrefs.edit().putBoolean("bilingual_sub", bilingualSubOn).apply()
+            bilingualSubBtn.text = I18n.bilingualSubRow(bilingualSubOn)
+        }
+
         var offlineAiSubOn = justinPrefs.getBoolean("offline_ai_sub", false)
         lateinit var offlineAiSubBtn: TextView
         offlineAiSubBtn = UiStyles.createActionButton(
@@ -415,6 +423,7 @@ object SettingsDialog {
         root.addView(autoSkipBtn, lp)
         root.addView(autoFrameRateBtn, lp)
         root.addView(hdmiPassthroughBtn, lp)
+        root.addView(bilingualSubBtn, lp)
         root.addView(offlineAiSubBtn, lp)
         root.addView(clearOfflineBtn, lp)
         root.addView(aiDubBtn, lp)

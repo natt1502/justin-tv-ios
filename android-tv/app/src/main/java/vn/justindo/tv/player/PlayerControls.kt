@@ -65,6 +65,8 @@ class PlayerControls(
     private val aiTranslateSubLabel: (() -> String?) = { null },
     private val aiTranslateSubActive: (() -> Boolean) = { false },
     private val onAiTranslateSub: (() -> Unit)? = null,
+    private val bilingualSubActive: (() -> Boolean) = { false },
+    private val onToggleBilingualSub: (() -> Unit)? = null,
     private val aiDubVoice: (() -> String) = { LiveVoiceDubber.DEFAULT_VOICE },
     private val aiDubActive: (() -> Boolean) = { false },
     private val onToggleAiDub: (() -> Unit)? = null,
@@ -457,6 +459,11 @@ class PlayerControls(
             aiTranslateSubLabel()?.let { aiLabel ->
                 row(aiLabel, aiTranslateSubActive()) {
                     onAiTranslateSub?.invoke()
+                }
+            }
+            if (onToggleBilingualSub != null) {
+                row(I18n.bilingualSubPlayerToggle(bilingualSubActive()), bilingualSubActive()) {
+                    onToggleBilingualSub.invoke()
                 }
             }
             if (onToggleAiDub != null) {

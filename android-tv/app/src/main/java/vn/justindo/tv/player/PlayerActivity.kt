@@ -165,7 +165,9 @@ class PlayerActivity : AppCompatActivity() {
                 offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
                 offlineTranslator = offlineTranslator,
                 onFinalCues = { cues -> voiceDubber?.onCues(cues) }
-            )
+            ).also {
+                it.setBilingual(getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false))
+            }
             liveTranslator = translator
             super.buildTextRenderers(context, translator, outputLooper, extensionRendererMode, own)
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
@@ -304,6 +306,9 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         stream.optJSONObject("subtitleStyle")?.let { styleSubtitles(it) }
+        if (getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)) {
+            playerView.subtitleView?.setApplyEmbeddedFontSizes(true)
+        }
 
         val url = stream.optSafeString("url")
         if (url.isEmpty()) {
@@ -396,6 +401,8 @@ class PlayerActivity : AppCompatActivity() {
             aiTranslateSubLabel = { aiTranslatePromptLabel() },
             aiTranslateSubActive = { liveTranslator?.enabled == true },
             onAiTranslateSub = { toggleLiveAiSubtitles() },
+            bilingualSubActive = { liveTranslator?.bilingual == true },
+            onToggleBilingualSub = { toggleBilingualSubtitles() },
             aiDubVoice = { voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE },
             aiDubActive = { voiceDubber?.enabled == true },
             onToggleAiDub = {
@@ -510,6 +517,7 @@ class PlayerActivity : AppCompatActivity() {
             // A subtitle switched on mid-line only shows from its next line: a seek to where we are
             // brings the current one up straight away
             override fun onTracksChanged(tracks: Tracks) {
+                val bilingualPref = getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)
                 if (!userPickedTextTrack && !defaultSubtitlesOff && subtitleLanguage != null) {
                     var bestTier = 0
                     var bestGroup: Tracks.Group? = null
@@ -530,16 +538,26 @@ class PlayerActivity : AppCompatActivity() {
                             val isTarget = matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage)
                             val (extScore, extHashMatch) = fmt.id?.let { externalSubMeta[it] } ?: (0 to false)
 
-                            val (rankedTier, needsAi) = rankSubtitleTrack(
-                                isExternal = isExt,
-                                isStreamSource = fmt.id?.startsWith("stream:") == true,
-                                isTargetLang = isTarget,
-                                isForced = isForced,
-                                isTranslatableText = isTextMime,
-                                isEnglish = isEnglish,
-                                extScore = extScore,
-                                extHashMatch = extHashMatch
-                            )
+                            val (rankedTier, needsAi) = if (bilingualPref && !isTarget && isTextMime) {
+                                when {
+                                    !isExt && !isForced && isEnglish -> 60 to true
+                                    !isExt && !isForced -> 56 to true
+                                    isExt && isEnglish && (extHashMatch || extScore >= 1200) -> 54 to true
+                                    isExt && isEnglish -> 52 to true
+                                    else -> 48 to true
+                                }
+                            } else {
+                                rankSubtitleTrack(
+                                    isExternal = isExt,
+                                    isStreamSource = fmt.id?.startsWith("stream:") == true,
+                                    isTargetLang = isTarget,
+                                    isForced = isForced,
+                                    isTranslatableText = isTextMime,
+                                    isEnglish = isEnglish,
+                                    extScore = extScore,
+                                    extHashMatch = extHashMatch
+                                )
+                            }
                             if (rankedTier > bestTier) {
                                 bestTier = rankedTier
                                 bestGroup = g
@@ -554,11 +572,14 @@ class PlayerActivity : AppCompatActivity() {
                         liveTranslator?.setEnabled(bestNeedsLiveAi)
                         if (bestNeedsLiveAi) {
                             val target = targetSubAppLang()
-                            showFlashBanner(I18n.liveAiSubActiveToast(target.nativeName), 4000L)
+                            showFlashBanner(
+                                if (bilingualPref) I18n.bilingualSubOnToast else I18n.liveAiSubActiveToast(target.nativeName),
+                                4000L
+                            )
                             val selFmt = bestGroup.getTrackFormat(bestIdx)
                             val extId = selFmt.id
                             val (extScore, extHash) = extId?.let { externalSubMeta[it] } ?: (0 to false)
-                            if ((extHash || extScore >= 1200) && !fullSubTranslationStarted && extId != null) {
+                            if (!bilingualPref && (extHash || extScore >= 1200) && !fullSubTranslationStarted && extId != null) {
                                 val subIdx = extId.substringAfterLast(':', "").toIntOrNull()
                                 val subUrl = subIdx?.let { subtitleSourcesMeta.getOrNull(it)?.first }
                                 if (!subUrl.isNullOrBlank()) {
@@ -1204,6 +1225,82 @@ class PlayerActivity : AppCompatActivity() {
                 subLabel = "✨ ${I18n.current.nativeName} (AI 0ms)",
                 toastMsg = I18n.liveAiSubActiveToast(I18n.current.nativeName)
             )
+        }
+    }
+
+    private fun toggleBilingualSubtitles() {
+        val exo = player ?: return
+        val tr = liveTranslator ?: return
+        val target = targetSubAppLang()
+        val prefs = getSharedPreferences("justin_prefs", MODE_PRIVATE)
+        if (tr.bilingual) {
+            tr.setBilingual(false)
+            prefs.edit().putBoolean("bilingual_sub", false).apply()
+            playerView.subtitleView?.setApplyEmbeddedFontSizes(false)
+            showFlashBanner(I18n.bilingualSubOffToast, 2500L)
+            return
+        }
+
+        var selectedForeignOk = false
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (idx in 0 until g.length) {
+                if (g.isTrackSelected(idx)) {
+                    val fmt = g.getTrackFormat(idx)
+                    if (LiveSubtitleTranslator.isTranslatableFormat(fmt) &&
+                        !matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)
+                    ) {
+                        selectedForeignOk = true
+                    }
+                }
+            }
+        }
+        var switched = false
+        if (!selectedForeignOk) {
+            var bestScore = 0
+            var bestGroup: Tracks.Group? = null
+            var bestIdx = -1
+            for (g in exo.currentTracks.groups) {
+                if (g.type != C.TRACK_TYPE_TEXT) continue
+                for (idx in 0 until g.length) {
+                    if (!g.isTrackSupported(idx)) continue
+                    val fmt = g.getTrackFormat(idx)
+                    if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
+                    if (matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)) continue
+                    val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
+                    val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+                    val sc = when {
+                        !isExt && isEng -> 50
+                        !isExt -> 40
+                        isEng -> 30
+                        else -> 20
+                    }
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestGroup = g
+                        bestIdx = idx
+                    }
+                }
+            }
+            if (bestGroup == null) {
+                prefs.edit().putBoolean("bilingual_sub", false).apply()
+                showFlashBanner(I18n.bilingualNoForeignSubToast, 3200L)
+                return
+            }
+            userPickedTextTrack = true
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIdx))
+                .build()
+            switched = true
+        }
+        prefs.edit().putBoolean("bilingual_sub", true).apply()
+        tr.setBilingual(true)
+        tr.setEnabled(true)
+        playerView.subtitleView?.setApplyEmbeddedFontSizes(true)
+        showFlashBanner(I18n.bilingualSubOnToast, 3000L)
+        if (switched) {
+            exo.seekTo(exo.currentPosition)
         }
     }
 

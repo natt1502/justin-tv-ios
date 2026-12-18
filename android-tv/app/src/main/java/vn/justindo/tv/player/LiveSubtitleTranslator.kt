@@ -1,7 +1,12 @@
 package vn.justindo.tv.player
 
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.util.LruCache
 import androidx.annotation.OptIn
@@ -45,6 +50,10 @@ class LiveSubtitleTranslator(
     var enabled: Boolean = false
         private set
 
+    @Volatile
+    var bilingual: Boolean = false
+        private set
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
     private val memCache = LruCache<String, String>(2048)
@@ -55,6 +64,13 @@ class LiveSubtitleTranslator(
     fun setEnabled(on: Boolean) {
         if (enabled == on) return
         enabled = on
+        val orig = lastOriginal ?: return
+        mainHandler.post { onCues(orig) }
+    }
+
+    fun setBilingual(on: Boolean) {
+        if (bilingual == on) return
+        bilingual = on
         val orig = lastOriginal ?: return
         mainHandler.post { onCues(orig) }
     }
@@ -87,11 +103,13 @@ class LiveSubtitleTranslator(
         }
 
         val targetLang = targetLangProvider()
-        val cachedCues = tryBuildFromCache(cueGroup.cues, targetLang)
-        if (cachedCues != null) {
-            val outGroup = CueGroup(cachedCues, cueGroup.presentationTimeUs)
+        val showBilingual = bilingual
+        val cachedPair = tryBuildFromCache(cueGroup.cues, targetLang, showBilingual)
+        if (cachedPair != null) {
+            val outGroup = CueGroup(cachedPair.first, cueGroup.presentationTimeUs)
+            val speechGroup = CueGroup(cachedPair.second, cueGroup.presentationTimeUs)
             downstream.onCues(outGroup)
-            onFinalCues?.invoke(outGroup)
+            onFinalCues?.invoke(speechGroup)
             return
         }
 
@@ -110,14 +128,16 @@ class LiveSubtitleTranslator(
                     async {
                         val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
                         if (raw.isEmpty()) {
-                            return@async Triple(cue, false, null as Pair<String, String>?)
+                            return@async Triple(cue to cue, false, null as Pair<String, String>?)
                         }
                         val cacheKey = "$targetLang|$raw"
                         val cached = memCache.get(cacheKey)
                         if (cached != null) {
                             val changed = cached != raw
+                            val disp = cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual)).build()
+                            val spk = cue.buildUpon().setText(cached).build()
                             return@async Triple(
-                                cue.buildUpon().setText(cached).build(),
+                                disp to spk,
                                 changed,
                                 if (changed) raw to cached else null
                             )
@@ -128,8 +148,10 @@ class LiveSubtitleTranslator(
                         if (offlineText != null) {
                             memCache.put(cacheKey, offlineText)
                             val changed = offlineText != raw
+                            val disp = cue.buildUpon().setText(formatDisplayText(offlineText, raw, showBilingual)).build()
+                            val spk = cue.buildUpon().setText(offlineText).build()
                             return@async Triple(
-                                cue.buildUpon().setText(offlineText).build(),
+                                disp to spk,
                                 changed,
                                 if (changed) raw to offlineText else null
                             )
@@ -145,20 +167,24 @@ class LiveSubtitleTranslator(
                         }
                         if (tr != null && tr.first.isNotBlank()) {
                             memCache.put(cacheKey, tr.first)
+                            val disp = cue.buildUpon().setText(formatDisplayText(tr.first, raw, showBilingual)).build()
+                            val spk = cue.buildUpon().setText(tr.first).build()
                             Triple(
-                                cue.buildUpon().setText(tr.first).build(),
+                                disp to spk,
                                 tr.second,
                                 if (tr.second) raw to tr.first else null
                             )
                         } else {
-                            Triple(cue, false, null)
+                            Triple(cue to cue, false, null)
                         }
                     }
                 }.awaitAll()
             }
             val outCues = ArrayList<Cue>(translatedItems.size)
-            for ((outCue, changed, sample) in translatedItems) {
-                outCues.add(outCue)
+            val speechCues = ArrayList<Cue>(translatedItems.size)
+            for ((cuePair, changed, sample) in translatedItems) {
+                outCues.add(cuePair.first)
+                speechCues.add(cuePair.second)
                 if (changed) {
                     anyChanged = true
                     if (logSample == null && sample != null) logSample = sample
@@ -168,8 +194,9 @@ class LiveSubtitleTranslator(
             fallbackJob.cancel()
             if (generation.get() == gen && enabled) {
                 val outGroup = CueGroup(outCues, cueGroup.presentationTimeUs)
+                val speechGroup = CueGroup(speechCues, cueGroup.presentationTimeUs)
                 downstream.onCues(outGroup)
-                onFinalCues?.invoke(outGroup)
+                onFinalCues?.invoke(speechGroup)
                 if (anyChanged && !notifiedFirst) {
                     notifiedFirst = true
                     logSample?.let { (src, dst) ->
@@ -181,18 +208,32 @@ class LiveSubtitleTranslator(
         }
     }
 
-    private fun tryBuildFromCache(cues: List<Cue>, targetLang: String): List<Cue>? {
-        val out = ArrayList<Cue>(cues.size)
+    private fun tryBuildFromCache(cues: List<Cue>, targetLang: String, showBilingual: Boolean): Pair<List<Cue>, List<Cue>>? {
+        val displayOut = ArrayList<Cue>(cues.size)
+        val speechOut = ArrayList<Cue>(cues.size)
         for (cue in cues) {
             val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
             if (raw.isEmpty()) {
-                out.add(cue)
+                displayOut.add(cue)
+                speechOut.add(cue)
                 continue
             }
             val cached = memCache.get("$targetLang|$raw") ?: return null
-            out.add(cue.buildUpon().setText(cached).build())
+            displayOut.add(cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual)).build())
+            speechOut.add(cue.buildUpon().setText(cached).build())
         }
-        return out
+        return displayOut to speechOut
+    }
+
+    private fun formatDisplayText(translated: String, original: String, showBilingual: Boolean): CharSequence {
+        if (!showBilingual) return translated
+        val plain = buildBilingualPlain(translated, original)
+        val splitIdx = plain.indexOf('\n')
+        if (splitIdx < 0) return plain
+        return SpannableStringBuilder(plain).apply {
+            setSpan(RelativeSizeSpan(0.80f), splitIdx + 1, plain.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Color.parseColor("#D6DCE5")), splitIdx + 1, plain.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
     }
 
     companion object {
@@ -202,6 +243,13 @@ class LiveSubtitleTranslator(
         private val RE_ASS_INLINE = Regex("\\{\\\\[^}]*\\}")
 
         private fun stripAssTags(raw: String): String = RE_ASS_INLINE.replace(raw, "")
+
+        internal fun buildBilingualPlain(translated: String, original: String): String {
+            val tr = translated.trim()
+            val orig = original.trim()
+            if (orig.isEmpty() || tr.equals(orig, ignoreCase = true)) return tr
+            return "$tr\n$orig"
+        }
 
         /** Bỏ qua các định dạng phụ đề dạng ảnh bitmap (PGS/VobSub/DVB) vì không có chuỗi văn bản để dịch */
         fun isTranslatableMime(sampleMime: String?, codecs: String?): Boolean {

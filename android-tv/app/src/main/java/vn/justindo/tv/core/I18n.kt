@@ -496,4 +496,17 @@ object I18n {
     fun otaBadge(ver: String) = pick("⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver")
     val aiDubNoTextSubToast get() = pick("Phim này chưa có phụ đề chữ để AI đọc thuyết minh", "No text subtitles available for AI voice dubbing", "AI 더빙용 텍스트 자막이 없습니다", "AI吹替用のテキスト字幕がありません", "此影片没有可供 AI 配音的文本字幕")
     val aiDubCloudToast get() = pick("🎙 Đang bật Thuyết minh AI (Giọng Việt Cloud)", "🎙 AI Voice Dubbing active (Cloud Vietnamese)", "🎙 AI 더빙 활성화 (클라우드 음성)", "🎙 AI吹替を有効化 (クラウド音声)", "🎙 已开启 AI 配音 (云端语音)")
+    fun bilingualSubRow(on: Boolean) = if (on) {
+        pick("🔤 Phụ đề Song ngữ (Việt + Gốc): BẬT", "🔤 Bilingual Subtitles: ON", "🔤 이중 자막 (번역 + 원문): 켜짐", "🔤 二言語字幕: オン", "🔤 双语字幕（译文 + 原文）：开启")
+    } else {
+        pick("🔤 Phụ đề Song ngữ (Việt + Gốc): TẮT", "🔤 Bilingual Subtitles: OFF", "🔤 이중 자막 (번역 + 원문): 꺼짐", "🔤 二言語字幕: オフ", "🔤 双语字幕（译文 + 原文）：关闭")
+    }
+    fun bilingualSubPlayerToggle(active: Boolean) = if (active) {
+        pick("🔤 Phụ đề Song ngữ: ĐANG BẬT", "🔤 Bilingual Subtitles: ON", "🔤 이중 자막: 켜짐", "🔤 二言語字幕: オン", "🔤 双语字幕：已开启")
+    } else {
+        pick("🔤 Phụ đề Song ngữ: TẮT", "🔤 Bilingual Subtitles: OFF", "🔤 이중 자막: 꺼짐", "🔤 二言語字幕: オフ", "🔤 双语字幕：已关闭")
+    }
+    val bilingualSubOnToast get() = pick("🔤 Đã bật Phụ đề Song ngữ (Việt + Gốc)", "🔤 Bilingual subtitles enabled", "🔤 이중 자막이 켜졌습니다", "🔤 二言語字幕をオンにしました", "🔤 已开启双语字幕")
+    val bilingualSubOffToast get() = pick("Đã tắt Phụ đề Song ngữ", "Bilingual subtitles disabled", "이중 자막이 꺼졌습니다", "二言語字幕をオフにしました", "已关闭双语字幕")
+    val bilingualNoForeignSubToast get() = pick("Phim chưa có phụ đề ngoại ngữ gốc để ghép song ngữ", "No foreign text subtitle found for bilingual mode", "이중 자막용 원어 자막이 없습니다", "二言語字幕用の原語字幕がありません", "未找到可用于双语字幕的外语文本字幕")
 }
