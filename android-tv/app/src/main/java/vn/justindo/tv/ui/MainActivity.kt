@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
                     pendingDeepLinkQuery = null
                     openRemoteSearch(q)
                 }
-                checkOtaQuietly(delayForIntro = true)
+                checkOtaQuietly(delayForIntro = true, force = true)
             } else {
                 showLogin()
             }
@@ -187,7 +187,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         AppUpdater.resumePendingInstallIfReady(this)
         if (!loggedIn) return
-        checkOtaQuietly(delayForIntro = false)
+        checkOtaQuietly(delayForIntro = false, force = false)
         when (activeTab) {
             Tab.HOME -> {
                 homeView.setAnimationsActive(true)
@@ -298,11 +298,11 @@ class MainActivity : AppCompatActivity() {
         updateBadgeBtn.visibility = View.VISIBLE
     }
 
-    private fun checkOtaQuietly(delayForIntro: Boolean) {
+    private fun checkOtaQuietly(delayForIntro: Boolean, force: Boolean = false) {
         AppUpdater.latestAvailable?.let { showUpdateBadge(it) }
-        if (!AppUpdater.shouldRunSilentCheck(this)) return
+        if (!force && !AppUpdater.shouldRunSilentCheck(this)) return
         lifecycleScope.launch {
-            val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+            val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME, this@MainActivity) }
             res.onSuccess { info ->
                 AppUpdater.markCheckedNow(this@MainActivity)
                 if (info != null && !isFinishing && !isDestroyed) {

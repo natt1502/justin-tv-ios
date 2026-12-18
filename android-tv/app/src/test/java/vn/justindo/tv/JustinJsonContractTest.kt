@@ -602,6 +602,32 @@ class JustinJsonContractTest {
     }
 
     @Test
+    fun testAppUpdaterProgressValidationAndPendingPreservation() {
+        assertEquals(-1, AppUpdater.computeDownloadPercent(0L, 0L))
+        assertEquals(50, AppUpdater.computeDownloadPercent(17_200_000L, 34_400_000L))
+        assertEquals(100, AppUpdater.computeDownloadPercent(40_000_000L, 34_400_000L))
+
+        assertFalse(AppUpdater.isValidDownloadedApk(500_000L, 34_000_000L))
+        assertFalse(AppUpdater.isValidDownloadedApk(33_000_000L, 34_000_000L))
+        assertTrue(AppUpdater.isValidDownloadedApk(34_000_000L, 34_000_000L))
+        assertTrue(AppUpdater.isValidDownloadedApk(20_000_000L, 0L))
+
+        assertTrue(
+            AppUpdater.shouldPreservePendingApk(
+                "justin-tv.apk",
+                "/data/user/0/vn.justindo.tv/cache/updates/justin-tv.apk"
+            )
+        )
+        assertFalse(
+            AppUpdater.shouldPreservePendingApk(
+                "justin-tv.apk.part",
+                "/data/user/0/vn.justindo.tv/cache/updates/justin-tv.apk"
+            )
+        )
+        assertFalse(AppUpdater.shouldPreservePendingApk("justin-tv.apk", null))
+    }
+
+    @Test
     fun testTorrentMetaCacheUrlValidation() {
         assertEquals(
             "https://itorrents.org/torrent/2EAB842037FFE9D6E1B265F84ED34D2C72DB9915.torrent",

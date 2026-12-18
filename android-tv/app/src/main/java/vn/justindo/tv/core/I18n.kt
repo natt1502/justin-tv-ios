@@ -471,6 +471,45 @@ object I18n {
     val otaDownloadInstall get() = pick("Tải & Cài đặt ngay", "Download & Install", "다운로드 및 설치", "ダウンロードしてインストール", "立即下载并安装")
     val otaLater get() = pick("Để sau", "Later", "나중에", "後で", "稍后")
     val otaDownloading get() = pick("Đang tải bản cập nhật…", "Downloading update…", "업데이트 다운로드 중…", "アップデートをダウンロード中…", "正在下载更新…")
+    fun otaDownloadProgress(percent: Int, downloadedMb: String, totalMb: String, speedMb: String) = pick(
+        "Đang tải… $percent% ($downloadedMb / $totalMb MB · $speedMb MB/s)",
+        "Downloading… $percent% ($downloadedMb / $totalMb MB · $speedMb MB/s)",
+        "다운로드 중… $percent% ($downloadedMb / $totalMb MB · $speedMb MB/s)",
+        "ダウンロード中… $percent% ($downloadedMb / $totalMb MB · $speedMb MB/s)",
+        "正在下载… $percent% ($downloadedMb / $totalMb MB · $speedMb MB/s)"
+    )
+    fun otaDownloadProgressIndeterminate(downloadedMb: String, speedMb: String) = pick(
+        "Đang tải… $downloadedMb MB ($speedMb MB/s)",
+        "Downloading… $downloadedMb MB ($speedMb MB/s)",
+        "다운로드 중… $downloadedMb MB ($speedMb MB/s)",
+        "ダウンロード中… $downloadedMb MB ($speedMb MB/s)",
+        "正在下载… $downloadedMb MB ($speedMb MB/s)"
+    )
+    val otaCancel get() = pick("Hủy tải", "Cancel", "취소", "キャンセル", "取消")
+    val otaRetry get() = pick("Thử lại", "Retry", "다시 시도", "再試行", "重试")
+    val otaOpenInstaller get() = pick("Mở trình cài đặt", "Open Installer", "설치 프로그램 열기", "インストーラーを開く", "打开安装程序")
+    val otaOpenPermSettings get() = pick("Mở cài đặt cấp quyền", "Open Permission Settings", "권한 설정 열기", "権限設定を開く", "打开权限设置")
+    val otaInstalling get() = pick(
+        "Tải xong! Đang mở trình cài đặt Android… Nếu chưa hiện, bấm nút bên dưới.",
+        "Download complete! Opening Android installer… Press the button below if it did not open.",
+        "다운로드 완료! Android 설치 프로그램을 여는 중… 열리지 않으면 아래 버튼을 누르세요.",
+        "ダウンロード完了！Androidインストーラーを開いています… 開かない場合は下のボタンを押してください。",
+        "下载完成！正在打开 Android 安装程序… 如未弹出，请点击下方按钮。"
+    )
+    fun otaDownloadFailed(reason: String) = pick(
+        "Tải bản cập nhật thất bại: $reason",
+        "Update download failed: $reason",
+        "업데이트 다운로드 실패: $reason",
+        "アップデートのダウンロードに失敗しました: $reason",
+        "更新下载失败：$reason"
+    )
+    fun otaInstallFailed(reason: String) = pick(
+        "Không mở được trình cài đặt: $reason",
+        "Could not open installer: $reason",
+        "설치 프로그램을 열 수 없습니다: $reason",
+        "インストーラーを開けませんでした: $reason",
+        "无法打开安装程序：$reason"
+    )
     val otaNeedInstallPerm get() = pick("Hãy cấp quyền Cài đặt ứng dụng cho Justin TV rồi bấm lại", "Allow installing apps for Justin TV and try again", "앱 설치 권한을 허용한 후 다시 시도하세요", "インストール権限を許可して再試行してください", "请允许安装未知应用权限后重试")
     val errBadHttp get() = pick("máy chủ nguồn từ chối kết nối", "source server refused connection", "서버 연결 거부됨", "サーバー接続が拒否されました", "片源服务器拒绝连接")
     val errNetwork get() = pick("kết nối mạng bị gián đoạn hoặc nguồn quá chậm", "network interrupted or source too slow", "네트워크 중단 또는 소스 지연", "通信エラーまたはソース低速", "网络中断或片源过慢")

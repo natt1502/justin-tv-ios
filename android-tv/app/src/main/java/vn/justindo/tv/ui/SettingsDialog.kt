@@ -524,7 +524,7 @@ object SettingsDialog {
             otaBtn.isEnabled = false
             otaBtn.text = I18n.otaChecking
             scope.launch {
-                val res = runCatchingCancellable { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+                val res = runCatchingCancellable { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME, context) }
                 val act = context as? Activity
                 if (act != null && (act.isFinishing || act.isDestroyed)) return@launch
                 if (dialog.isShowing) {
