@@ -122,7 +122,8 @@ object RemoteCompanionServer {
         }
         val delta = obj.optLong("deltaMs", 0L)
         val voice = obj.optString("voice", "")
-        return RemoteCompanionBridge.dispatchPlayer(action, delta, voice)
+        val deltaPct = obj.optInt("deltaPct", 0)
+        return RemoteCompanionBridge.dispatchPlayer(action, delta, voice, deltaPct)
     }
 
     private data class HttpReq(val method: String, val path: String, val body: String)

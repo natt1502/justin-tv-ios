@@ -16,6 +16,8 @@ interface PlayerCompanionCallbacks {
     fun toggleAiSub()
     fun toggleDub()
     fun setDubVoice(voice: String)
+    fun toggleBilingualSub() {}
+    fun adjustSubtitleOffset(deltaPct: Int) {}
 }
 
 object RemoteCompanionBridge {
@@ -68,7 +70,7 @@ object RemoteCompanionBridge {
         return ref.get()
     }
 
-    fun dispatchPlayer(action: String, deltaMs: Long = 0L, voice: String = ""): Boolean {
+    fun dispatchPlayer(action: String, deltaMs: Long = 0L, voice: String = "", deltaPct: Int = 0): Boolean {
         val cb = playerCallbacks?.get() ?: return false
         val h = mainHandler ?: return false
         h.post {
@@ -80,6 +82,8 @@ object RemoteCompanionBridge {
                     "toggle_ai_sub" -> cb.toggleAiSub()
                     "toggle_dub" -> cb.toggleDub()
                     "set_dub_voice" -> if (voice.isNotBlank()) cb.setDubVoice(voice)
+                    "toggle_bilingual" -> cb.toggleBilingualSub()
+                    "sub_offset_delta" -> cb.adjustSubtitleOffset(deltaPct)
                 }
             }
         }

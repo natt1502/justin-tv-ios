@@ -10,8 +10,10 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -38,15 +40,11 @@ import vn.justindo.tv.core.runCatchingCancellable
 import vn.justindo.tv.player.DubVoiceCatalog
 import vn.justindo.tv.player.LiveVoiceDubber
 import vn.justindo.tv.player.OfflineSubtitleTranslator
+import vn.justindo.tv.player.SubtitleStyleController
 import java.net.HttpURLConnection
 import java.net.URL
 
 object SettingsDialog {
-
-    private val SUB_SIZES = listOf(85, 100, 125, 150)
-    private val SUB_COLORS = listOf("#FFFFFF", "#FFD54F", "#FFEE58", "#80DEEA")
-    private val SUB_MODES = listOf("outline", "box", "shadow")
-    private val SUB_OFFSETS = listOf(5, 9, 14)
 
     fun show(
         context: Context,
@@ -107,7 +105,10 @@ object SettingsDialog {
         }
 
         // Nhóm tùy chỉnh Phụ đề
+        val justinPrefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
         var subPrefs = SubtitleStylePrefs.load(context)
+        var bilingualSubOn = justinPrefs.getBoolean("bilingual_sub", false)
+
         val subHeading = TextView(context).apply {
             text = I18n.settingsSubSection
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -117,25 +118,66 @@ object SettingsDialog {
         }
 
         val previewBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+            setPadding(context.dp(14), context.dp(10), context.dp(14), context.dp(12))
             background = UiStyles.pillDrawable(context, Color.parseColor("#08080A"), UiColors.BORDER_SUBTLE, 1, 8)
         }
-        val previewText = TextView(context).apply {
-            text = I18n.subPreviewSample
+        val positionBadge = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(UiColors.TEXT_SECONDARY)
             gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, context.dp(6))
         }
+        val previewText = TextView(context).apply {
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.18f)
+        }
+        previewBox.addView(positionBadge)
         previewBox.addView(previewText)
 
         fun updatePreview() {
+            positionBadge.text = "${I18n.subAnchorName(subPrefs.positionAnchor)} · ${I18n.subOffsetName(subPrefs.offsetPercent)}"
             val scale = subPrefs.sizePercent / 100f
             previewText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * scale)
-            val color = runCatching { Color.parseColor(subPrefs.textColorHex) }.getOrDefault(Color.WHITE)
-            previewText.setTextColor(color)
+            previewText.typeface = if (subPrefs.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+
+            val opacity = subPrefs.textOpacityPercent.coerceIn(40, 100) / 100f
+            val basePrimary = runCatching { Color.parseColor(subPrefs.textColorHex) }.getOrDefault(Color.WHITE)
+            val primaryColor = Color.argb(
+                (Color.alpha(basePrimary) * opacity).toInt().coerceIn(0, 255),
+                Color.red(basePrimary),
+                Color.green(basePrimary),
+                Color.blue(basePrimary)
+            )
+            previewText.setTextColor(primaryColor)
+
+            if (!bilingualSubOn) {
+                previewText.text = I18n.subPreviewSample
+            } else {
+                val mainLine = I18n.subPreviewSample
+                val origLine = I18n.subPreviewSampleOrig
+                val joined = if (subPrefs.bilingualOrder == "original_top") "$origLine\n$mainLine" else "$mainLine\n$origLine"
+                val splitIdx = joined.indexOf('\n')
+                val (secStart, secEnd) = if (subPrefs.bilingualOrder == "original_top") (0 to splitIdx) else ((splitIdx + 1) to joined.length)
+                val baseSec = runCatching { Color.parseColor(subPrefs.bilingualColorHex) }.getOrDefault(Color.parseColor("#D6DCE5"))
+                val secColor = Color.argb(
+                    (Color.alpha(baseSec) * opacity).toInt().coerceIn(0, 255),
+                    Color.red(baseSec),
+                    Color.green(baseSec),
+                    Color.blue(baseSec)
+                )
+                val secScale = subPrefs.bilingualScalePercent.coerceIn(50, 120) / 100f
+                previewText.text = SpannableStringBuilder(joined).apply {
+                    setSpan(RelativeSizeSpan(secScale), secStart, secEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(secColor), secStart, secEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+
             when (subPrefs.styleMode) {
                 "box" -> {
-                    previewText.setBackgroundColor(Color.argb(184, 0, 0, 0))
+                    val boxAlpha = ((255 * subPrefs.boxOpacityPercent.coerceIn(20, 100) + 50) / 100).coerceIn(0, 255)
+                    previewText.setBackgroundColor(Color.argb(boxAlpha, 0, 0, 0))
                     previewText.setPadding(context.dp(8), context.dp(3), context.dp(8), context.dp(3))
                     previewText.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                 }
@@ -161,38 +203,135 @@ object SettingsDialog {
             }
         }
 
+        lateinit var anchorBtn: TextView
+        lateinit var offsetBtn: TextView
         lateinit var sizeBtn: TextView
         lateinit var colorBtn: TextView
+        lateinit var opacityBtn: TextView
         lateinit var modeBtn: TextView
-        lateinit var offsetBtn: TextView
+        lateinit var boxOpacityBtn: TextView
+        lateinit var boldBtn: TextView
+        lateinit var bilingualSubBtn: TextView
+        lateinit var biOrderBtn: TextView
+        lateinit var biScaleBtn: TextView
+        lateinit var biColorBtn: TextView
+        lateinit var resetSubBtn: TextView
 
-        sizeBtn = UiStyles.createActionButton(context, I18n.subSizeRow(subPrefs.sizePercent), primary = false) {
-            val idx = SUB_SIZES.indexOf(subPrefs.sizePercent).let { if (it < 0) 1 else (it + 1) % SUB_SIZES.size }
-            subPrefs = subPrefs.copy(sizePercent = SUB_SIZES[idx])
-            SubtitleStylePrefs.save(context, subPrefs)
-            sizeBtn.text = I18n.subSizeRow(subPrefs.sizePercent)
+        fun refreshAllSubButtonLabels() {
+            anchorBtn.text = "${I18n.subAnchorRow(subPrefs.positionAnchor)} ▸"
+            offsetBtn.text = "${I18n.subOffsetRow(subPrefs.offsetPercent)} ▸"
+            sizeBtn.text = "${I18n.subSizeRow(subPrefs.sizePercent)} ▸"
+            colorBtn.text = "${I18n.subColorRow(subPrefs.textColorHex)} ▸"
+            opacityBtn.text = "${I18n.subTextOpacityRow(subPrefs.textOpacityPercent)} ▸"
+            modeBtn.text = "${I18n.subModeRow(subPrefs.styleMode)} ▸"
+            boxOpacityBtn.text = "${I18n.subBoxOpacityRow(subPrefs.boxOpacityPercent)} ▸"
+            boldBtn.text = I18n.subBoldRow(subPrefs.bold)
+            bilingualSubBtn.text = I18n.bilingualSubRow(bilingualSubOn)
+            biOrderBtn.text = "${I18n.bilingualOrderRow(subPrefs.bilingualOrder)} ▸"
+            biScaleBtn.text = "${I18n.bilingualScaleRow(subPrefs.bilingualScalePercent)} ▸"
+            biColorBtn.text = "${I18n.bilingualColorRow(subPrefs.bilingualColorHex)} ▸"
             updatePreview()
         }
-        colorBtn = UiStyles.createActionButton(context, I18n.subColorRow(subPrefs.textColorHex), primary = false) {
-            val idx = SUB_COLORS.indexOfFirst { it.equals(subPrefs.textColorHex, ignoreCase = true) }.let { if (it < 0) 0 else (it + 1) % SUB_COLORS.size }
-            subPrefs = subPrefs.copy(textColorHex = SUB_COLORS[idx])
-            SubtitleStylePrefs.save(context, subPrefs)
-            colorBtn.text = I18n.subColorRow(subPrefs.textColorHex)
-            updatePreview()
+
+        anchorBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.ANCHORS.map { it to I18n.subAnchorName(it) }
+            showOptionPicker(context, I18n.subAnchorPickerTitle, opts, subPrefs.positionAnchor) { chosen ->
+                subPrefs = subPrefs.copy(positionAnchor = chosen)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
         }
-        modeBtn = UiStyles.createActionButton(context, I18n.subModeRow(subPrefs.styleMode), primary = false) {
-            val idx = SUB_MODES.indexOf(subPrefs.styleMode).let { if (it < 0) 0 else (it + 1) % SUB_MODES.size }
-            subPrefs = subPrefs.copy(styleMode = SUB_MODES[idx])
-            SubtitleStylePrefs.save(context, subPrefs)
-            modeBtn.text = I18n.subModeRow(subPrefs.styleMode)
-            updatePreview()
+        offsetBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val offsets = (SubtitleStyleController.SETTINGS_OFFSETS + subPrefs.offsetPercent).distinct().sorted()
+            val opts = offsets.map { it.toString() to I18n.subOffsetName(it) }
+            showOptionPicker(context, I18n.subOffsetPickerTitle, opts, subPrefs.offsetPercent.toString()) { chosen ->
+                subPrefs = subPrefs.copy(offsetPercent = chosen.toIntOrNull() ?: 5)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
         }
-        offsetBtn = UiStyles.createActionButton(context, I18n.subOffsetRow(subPrefs.offsetPercent), primary = false) {
-            val idx = SUB_OFFSETS.indexOf(subPrefs.offsetPercent).let { if (it < 0) 0 else (it + 1) % SUB_OFFSETS.size }
-            subPrefs = subPrefs.copy(offsetPercent = SUB_OFFSETS[idx])
-            SubtitleStylePrefs.save(context, subPrefs)
-            offsetBtn.text = I18n.subOffsetRow(subPrefs.offsetPercent)
+        sizeBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val sizes = (SubtitleStyleController.SIZES + subPrefs.sizePercent).distinct().sorted()
+            val opts = sizes.map { it.toString() to I18n.subSizeName(it) }
+            showOptionPicker(context, I18n.subSizePickerTitle, opts, subPrefs.sizePercent.toString()) { chosen ->
+                subPrefs = subPrefs.copy(sizePercent = chosen.toIntOrNull() ?: 100)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
         }
+        colorBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.COLORS.map { it to I18n.subColorName(it) }
+            showOptionPicker(context, I18n.subColorPickerTitle, opts, subPrefs.textColorHex.uppercase()) { chosen ->
+                subPrefs = subPrefs.copy(textColorHex = chosen)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        opacityBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.TEXT_OPACITIES.map { it.toString() to I18n.subTextOpacityName(it) }
+            showOptionPicker(context, I18n.subOpacityPickerTitle, opts, subPrefs.textOpacityPercent.toString()) { chosen ->
+                subPrefs = subPrefs.copy(textOpacityPercent = chosen.toIntOrNull() ?: 100)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        modeBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.MODES.map { it to I18n.subModeName(it) }
+            showOptionPicker(context, I18n.subModePickerTitle, opts, subPrefs.styleMode) { chosen ->
+                subPrefs = subPrefs.copy(styleMode = chosen)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        boxOpacityBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.BOX_OPACITIES.map { it.toString() to I18n.subBoxOpacityName(it) }
+            showOptionPicker(context, I18n.subBoxOpacityPickerTitle, opts, subPrefs.boxOpacityPercent.toString()) { chosen ->
+                subPrefs = subPrefs.copy(boxOpacityPercent = chosen.toIntOrNull() ?: 72)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        boldBtn = UiStyles.createActionButton(context, "", primary = false) {
+            subPrefs = subPrefs.copy(bold = !subPrefs.bold)
+            SubtitleStylePrefs.save(context, subPrefs)
+            refreshAllSubButtonLabels()
+        }
+        bilingualSubBtn = UiStyles.createActionButton(context, "", primary = false) {
+            bilingualSubOn = !bilingualSubOn
+            justinPrefs.edit().putBoolean("bilingual_sub", bilingualSubOn).apply()
+            refreshAllSubButtonLabels()
+        }
+        biOrderBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.BILINGUAL_ORDERS.map { it to I18n.bilingualOrderName(it) }
+            showOptionPicker(context, I18n.bilingualOrderPickerTitle, opts, subPrefs.bilingualOrder) { chosen ->
+                subPrefs = subPrefs.copy(bilingualOrder = chosen)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        biScaleBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.BILINGUAL_SCALES.map { it.toString() to "$it%" }
+            showOptionPicker(context, I18n.bilingualScalePickerTitle, opts, subPrefs.bilingualScalePercent.toString()) { chosen ->
+                subPrefs = subPrefs.copy(bilingualScalePercent = chosen.toIntOrNull() ?: 80)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        biColorBtn = UiStyles.createActionButton(context, "", primary = false) {
+            val opts = SubtitleStyleController.BILINGUAL_COLORS.map { it to I18n.subColorName(it) }
+            showOptionPicker(context, I18n.bilingualColorPickerTitle, opts, subPrefs.bilingualColorHex.uppercase()) { chosen ->
+                subPrefs = subPrefs.copy(bilingualColorHex = chosen)
+                SubtitleStylePrefs.save(context, subPrefs)
+                refreshAllSubButtonLabels()
+            }
+        }
+        resetSubBtn = UiStyles.createActionButton(context, I18n.subResetDefaultRow, primary = false) {
+            subPrefs = SubtitleStylePrefs.DEFAULT
+            SubtitleStylePrefs.save(context, subPrefs)
+            refreshAllSubButtonLabels()
+            Toast.makeText(context, I18n.subResetDoneToast, Toast.LENGTH_SHORT).show()
+        }
+        refreshAllSubButtonLabels()
 
         // Nhóm Trình phát & Rạp chiếu
         val cinemaHeading = TextView(context).apply {
@@ -202,7 +341,6 @@ object SettingsDialog {
             setTextColor(UiColors.ACCENT_RED)
             letterSpacing = 0.06f
         }
-        val justinPrefs = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
         val skipModes = listOf("off", "intro", "all")
         var autoSkipMode = justinPrefs.getString("autoSkip", "off") ?: "off"
         lateinit var autoSkipBtn: TextView
@@ -227,14 +365,6 @@ object SettingsDialog {
             hdmiPassthroughOn = !hdmiPassthroughOn
             justinPrefs.edit().putBoolean("hdmiPassthrough", hdmiPassthroughOn).apply()
             hdmiPassthroughBtn.text = I18n.hdmiPassthroughRow(hdmiPassthroughOn)
-        }
-
-        var bilingualSubOn = justinPrefs.getBoolean("bilingual_sub", false)
-        lateinit var bilingualSubBtn: TextView
-        bilingualSubBtn = UiStyles.createActionButton(context, I18n.bilingualSubRow(bilingualSubOn), primary = false) {
-            bilingualSubOn = !bilingualSubOn
-            justinPrefs.edit().putBoolean("bilingual_sub", bilingualSubOn).apply()
-            bilingualSubBtn.text = I18n.bilingualSubRow(bilingualSubOn)
         }
 
         var offlineAiSubOn = justinPrefs.getBoolean("offline_ai_sub", false)
@@ -442,10 +572,19 @@ object SettingsDialog {
         })
         root.addView(previewBox, lp)
         root.addView(defaultSubBtn, lp)
+        root.addView(anchorBtn, lp)
+        root.addView(offsetBtn, lp)
         root.addView(sizeBtn, lp)
         root.addView(colorBtn, lp)
+        root.addView(opacityBtn, lp)
         root.addView(modeBtn, lp)
-        root.addView(offsetBtn, lp)
+        root.addView(boxOpacityBtn, lp)
+        root.addView(boldBtn, lp)
+        root.addView(bilingualSubBtn, lp)
+        root.addView(biOrderBtn, lp)
+        root.addView(biScaleBtn, lp)
+        root.addView(biColorBtn, lp)
+        root.addView(resetSubBtn, lp)
 
         root.addView(cinemaHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)
@@ -454,7 +593,6 @@ object SettingsDialog {
         root.addView(autoSkipBtn, lp)
         root.addView(autoFrameRateBtn, lp)
         root.addView(hdmiPassthroughBtn, lp)
-        root.addView(bilingualSubBtn, lp)
         root.addView(offlineAiSubBtn, lp)
         root.addView(clearOfflineBtn, lp)
         root.addView(aiDubBtn, lp)

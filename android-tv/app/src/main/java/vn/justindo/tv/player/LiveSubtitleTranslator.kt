@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.SubtitleStylePrefs
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -42,6 +43,7 @@ class LiveSubtitleTranslator(
     private val sourceLangProvider: () -> String? = { null },
     private val offlineEnabledProvider: () -> Boolean = { false },
     private val offlineTranslator: OfflineSubtitleTranslator? = null,
+    private val styleProvider: () -> SubtitleStylePrefs = { SubtitleStylePrefs.DEFAULT },
     private val onFirstTranslated: (() -> Unit)? = null,
     private val onFinalCues: ((CueGroup) -> Unit)? = null
 ) : TextOutput {
@@ -54,6 +56,13 @@ class LiveSubtitleTranslator(
     var bilingual: Boolean = false
         private set
 
+    @Volatile
+    private var previewActive: Boolean = false
+    @Volatile
+    private var previewTranslated: String = ""
+    @Volatile
+    private var previewOriginal: String = ""
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
     private val memCache = LruCache<String, String>(2048)
@@ -64,15 +73,57 @@ class LiveSubtitleTranslator(
     fun setEnabled(on: Boolean) {
         if (enabled == on) return
         enabled = on
-        val orig = lastOriginal ?: return
-        mainHandler.post { onCues(orig) }
+        refreshCurrentCues()
     }
 
     fun setBilingual(on: Boolean) {
         if (bilingual == on) return
         bilingual = on
-        val orig = lastOriginal ?: return
-        mainHandler.post { onCues(orig) }
+        refreshCurrentCues()
+    }
+
+    fun setPreviewMode(active: Boolean, sampleTranslated: String = "", sampleOriginal: String = "") {
+        previewActive = active
+        if (sampleTranslated.isNotBlank()) previewTranslated = sampleTranslated
+        if (sampleOriginal.isNotBlank()) previewOriginal = sampleOriginal
+        mainHandler.post {
+            val orig = lastOriginal
+            val hasRealCues = orig != null && orig.cues.any { !it.text.isNullOrBlank() }
+            if (active) {
+                if (hasRealCues) {
+                    onCues(orig!!)
+                } else {
+                    emitGhostPreview()
+                }
+            } else {
+                if (hasRealCues) {
+                    onCues(orig!!)
+                } else {
+                    downstream.onCues(CueGroup(emptyList(), 0L))
+                }
+            }
+        }
+    }
+
+    fun refreshCurrentCues() {
+        mainHandler.post {
+            val orig = lastOriginal
+            val hasRealCues = orig != null && orig.cues.any { !it.text.isNullOrBlank() }
+            if (hasRealCues) {
+                onCues(orig!!)
+            } else if (previewActive) {
+                emitGhostPreview()
+            }
+        }
+    }
+
+    private fun emitGhostPreview() {
+        val sampleVi = previewTranslated.ifBlank { return }
+        val style = styleProvider()
+        val txt = formatDisplayText(sampleVi, previewOriginal, bilingual, style)
+        val baseCue = Cue.Builder().setText(txt).build()
+        val anchored = applyPositionAnchor(baseCue, style)
+        downstream.onCues(CueGroup(listOf(anchored), 0L))
     }
 
     fun release() {
@@ -89,22 +140,28 @@ class LiveSubtitleTranslator(
         val gen = generation.incrementAndGet()
         activeJob?.cancel()
 
-        if (!enabled || cueGroup.cues.isEmpty()) {
-            downstream.onCues(cueGroup)
+        val hasText = cueGroup.cues.any { !it.text.isNullOrBlank() }
+        if (cueGroup.cues.isEmpty() || !hasText) {
+            if (previewActive && previewTranslated.isNotBlank()) {
+                emitGhostPreview()
+            } else {
+                downstream.onCues(cueGroup)
+            }
             onFinalCues?.invoke(cueGroup)
             return
         }
 
-        val hasText = cueGroup.cues.any { !it.text.isNullOrBlank() }
-        if (!hasText) {
-            downstream.onCues(cueGroup)
+        val style = styleProvider()
+        if (!enabled) {
+            val anchored = cueGroup.cues.map { applyPositionAnchor(it, style) }
+            downstream.onCues(CueGroup(anchored, cueGroup.presentationTimeUs))
             onFinalCues?.invoke(cueGroup)
             return
         }
 
         val targetLang = targetLangProvider()
         val showBilingual = bilingual
-        val cachedPair = tryBuildFromCache(cueGroup.cues, targetLang, showBilingual)
+        val cachedPair = tryBuildFromCache(cueGroup.cues, targetLang, showBilingual, style)
         if (cachedPair != null) {
             val outGroup = CueGroup(cachedPair.first, cueGroup.presentationTimeUs)
             val speechGroup = CueGroup(cachedPair.second, cueGroup.presentationTimeUs)
@@ -117,24 +174,30 @@ class LiveSubtitleTranslator(
             val fallbackJob = launch {
                 delay(HOLD_BEFORE_ORIGINAL_MS)
                 if (generation.get() == gen && enabled) {
-                    downstream.onCues(cueGroup)
+                    val anchoredOrig = cueGroup.cues.map { applyPositionAnchor(it, styleProvider()) }
+                    downstream.onCues(CueGroup(anchoredOrig, cueGroup.presentationTimeUs))
                 }
             }
 
             var anyChanged = false
             var logSample: Pair<String, String>? = null
+            val curStyle = styleProvider()
             val translatedItems = coroutineScope {
                 cueGroup.cues.map { cue ->
                     async {
                         val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
                         if (raw.isEmpty()) {
-                            return@async Triple(cue to cue, false, null as Pair<String, String>?)
+                            val anc = applyPositionAnchor(cue, curStyle)
+                            return@async Triple(anc to cue, false, null as Pair<String, String>?)
                         }
                         val cacheKey = "$targetLang|$raw"
                         val cached = memCache.get(cacheKey)
                         if (cached != null) {
                             val changed = cached != raw
-                            val disp = cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual)).build()
+                            val disp = applyPositionAnchor(
+                                cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual, curStyle)).build(),
+                                curStyle
+                            )
                             val spk = cue.buildUpon().setText(cached).build()
                             return@async Triple(
                                 disp to spk,
@@ -148,7 +211,10 @@ class LiveSubtitleTranslator(
                         if (offlineText != null) {
                             memCache.put(cacheKey, offlineText)
                             val changed = offlineText != raw
-                            val disp = cue.buildUpon().setText(formatDisplayText(offlineText, raw, showBilingual)).build()
+                            val disp = applyPositionAnchor(
+                                cue.buildUpon().setText(formatDisplayText(offlineText, raw, showBilingual, curStyle)).build(),
+                                curStyle
+                            )
                             val spk = cue.buildUpon().setText(offlineText).build()
                             return@async Triple(
                                 disp to spk,
@@ -167,7 +233,10 @@ class LiveSubtitleTranslator(
                         }
                         if (tr != null && tr.first.isNotBlank()) {
                             memCache.put(cacheKey, tr.first)
-                            val disp = cue.buildUpon().setText(formatDisplayText(tr.first, raw, showBilingual)).build()
+                            val disp = applyPositionAnchor(
+                                cue.buildUpon().setText(formatDisplayText(tr.first, raw, showBilingual, curStyle)).build(),
+                                curStyle
+                            )
                             val spk = cue.buildUpon().setText(tr.first).build()
                             Triple(
                                 disp to spk,
@@ -175,7 +244,7 @@ class LiveSubtitleTranslator(
                                 if (tr.second) raw to tr.first else null
                             )
                         } else {
-                            Triple(cue to cue, false, null)
+                            Triple(applyPositionAnchor(cue, curStyle) to cue, false, null)
                         }
                     }
                 }.awaitAll()
@@ -208,31 +277,73 @@ class LiveSubtitleTranslator(
         }
     }
 
-    private fun tryBuildFromCache(cues: List<Cue>, targetLang: String, showBilingual: Boolean): Pair<List<Cue>, List<Cue>>? {
+    private fun tryBuildFromCache(
+        cues: List<Cue>,
+        targetLang: String,
+        showBilingual: Boolean,
+        style: SubtitleStylePrefs
+    ): Pair<List<Cue>, List<Cue>>? {
         val displayOut = ArrayList<Cue>(cues.size)
         val speechOut = ArrayList<Cue>(cues.size)
         for (cue in cues) {
             val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
             if (raw.isEmpty()) {
-                displayOut.add(cue)
+                displayOut.add(applyPositionAnchor(cue, style))
                 speechOut.add(cue)
                 continue
             }
             val cached = memCache.get("$targetLang|$raw") ?: return null
-            displayOut.add(cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual)).build())
+            val disp = applyPositionAnchor(
+                cue.buildUpon().setText(formatDisplayText(cached, raw, showBilingual, style)).build(),
+                style
+            )
+            displayOut.add(disp)
             speechOut.add(cue.buildUpon().setText(cached).build())
         }
         return displayOut to speechOut
     }
 
-    private fun formatDisplayText(translated: String, original: String, showBilingual: Boolean): CharSequence {
+    private fun formatDisplayText(
+        translated: String,
+        original: String,
+        showBilingual: Boolean,
+        style: SubtitleStylePrefs
+    ): CharSequence {
         if (!showBilingual) return translated
-        val plain = buildBilingualPlain(translated, original)
+        val plain = buildBilingualPlain(translated, original, style.bilingualOrder)
         val splitIdx = plain.indexOf('\n')
         if (splitIdx < 0) return plain
+
+        val (secStart, secEnd) = if (style.bilingualOrder == "original_top") {
+            0 to splitIdx
+        } else {
+            (splitIdx + 1) to plain.length
+        }
+        val scale = (style.bilingualScalePercent.coerceIn(50, 120)) / 100f
+        val baseSecColor = runCatching { Color.parseColor(style.bilingualColorHex) }
+            .getOrDefault(Color.parseColor("#D6DCE5"))
+        val opacity = style.textOpacityPercent.coerceIn(40, 100) / 100f
+        val secColor = Color.argb(
+            (Color.alpha(baseSecColor) * opacity).toInt().coerceIn(0, 255),
+            Color.red(baseSecColor),
+            Color.green(baseSecColor),
+            Color.blue(baseSecColor)
+        )
         return SpannableStringBuilder(plain).apply {
-            setSpan(RelativeSizeSpan(0.80f), splitIdx + 1, plain.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(Color.parseColor("#D6DCE5")), splitIdx + 1, plain.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(scale), secStart, secEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(secColor), secStart, secEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun applyPositionAnchor(cue: Cue, style: SubtitleStylePrefs): Cue {
+        return if (style.positionAnchor == "top") {
+            val topLine = (style.offsetPercent.coerceIn(0, 35) + 4) / 100f
+            cue.buildUpon()
+                .setLine(topLine, Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(Cue.ANCHOR_TYPE_START)
+                .build()
+        } else {
+            cue
         }
     }
 
@@ -244,11 +355,15 @@ class LiveSubtitleTranslator(
 
         private fun stripAssTags(raw: String): String = RE_ASS_INLINE.replace(raw, "")
 
-        internal fun buildBilingualPlain(translated: String, original: String): String {
+        internal fun buildBilingualPlain(
+            translated: String,
+            original: String,
+            order: String = "translated_top"
+        ): String {
             val tr = translated.trim()
             val orig = original.trim()
             if (orig.isEmpty() || tr.equals(orig, ignoreCase = true)) return tr
-            return "$tr\n$orig"
+            return if (order == "original_top") "$orig\n$tr" else "$tr\n$orig"
         }
 
         /** Bỏ qua các định dạng phụ đề dạng ảnh bitmap (PGS/VobSub/DVB) vì không có chuỗi văn bản để dịch */

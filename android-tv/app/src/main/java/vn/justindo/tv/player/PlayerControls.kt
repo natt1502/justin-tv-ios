@@ -2,6 +2,7 @@ package vn.justindo.tv.player
 
 import vn.justindo.tv.R
 import vn.justindo.tv.core.I18n
+import vn.justindo.tv.core.SubtitleStylePrefs
 
 import android.graphics.Color
 import android.os.Handler
@@ -73,6 +74,9 @@ class PlayerControls(
     private val onPickAiDubVoice: ((String) -> Unit)? = null,
     private val aiDubStyle: (() -> String) = { DubVoiceCatalog.DEFAULT_STYLE_ID },
     private val onPickAiDubStyle: ((String) -> Unit)? = null,
+    private val subStyleProvider: (() -> SubtitleStylePrefs) = { SubtitleStylePrefs.DEFAULT },
+    private val onUpdateSubStyle: ((SubtitleStylePrefs) -> Unit)? = null,
+    private val onSubStylePreviewMode: ((Boolean) -> Unit)? = null,
     private val leave: (Boolean) -> Unit,
 ) : Controls {
     private val root: View = activity.findViewById(R.id.controls)
@@ -93,6 +97,8 @@ class PlayerControls(
     private var lastFocus: View = play
     private var stats: TextView? = null
     private var showing = false
+    private var subStylePreviewActive = false
+    private val rowSteppers = HashMap<View, Pair<() -> Unit, () -> Unit>>()
 
     private val hide = Runnable { if (!panelOpen) hide() }
     private val tick = object : Runnable {
@@ -234,7 +240,7 @@ class PlayerControls(
     /** Pressing anything keeps them up a while longer */
     override fun poke() {
         handler.removeCallbacks(hide)
-        handler.postDelayed(hide, HIDE_AFTER_MS)
+        handler.postDelayed(hide, if (subStylePreviewActive) 22_000L else HIDE_AFTER_MS)
     }
 
     override fun hide() {
@@ -279,19 +285,46 @@ class PlayerControls(
     /** The remote stays inside an open menu: up and down move through it, sideways does nothing */
     override fun panelKey(code: Int): Boolean {
         if (!panelOpen) return false
+        val focused = panelRows.findFocus()
         val rows = (0 until panelRows.childCount).map { panelRows.getChildAt(it) }.filter { it.isFocusable }
-        val at = rows.indexOf(panelRows.findFocus())
+        val at = rows.indexOf(focused)
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> rows.getOrNull(at - 1)?.requestFocus()
-            KeyEvent.KEYCODE_DPAD_DOWN -> rows.getOrNull(at + 1)?.requestFocus()
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {}
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                rows.getOrNull(at - 1)?.requestFocus()
+                poke()
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                rows.getOrNull(at + 1)?.requestFocus()
+                poke()
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                focused?.let { rowSteppers[it]?.first?.invoke() }
+                poke()
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                focused?.let { rowSteppers[it]?.second?.invoke() }
+                poke()
+            }
             else -> return false
         }
         return true
     }
 
+    private fun exitSubStylePreviewMode() {
+        if (!subStylePreviewActive) return
+        subStylePreviewActive = false
+        activity.findViewById<View>(R.id.controls_bottom)?.animate()?.alpha(1f)?.setDuration(120)?.start()
+        if (showing) {
+            val upright = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            playerView.subtitleView?.translationY = -dp(if (upright) 0 else 110).toFloat()
+        }
+        onSubStylePreviewMode?.invoke(false)
+    }
+
     override fun closePanel(): Boolean {
         if (!panelOpen) return false
+        exitSubStylePreviewMode()
+        rowSteppers.clear()
         panel.visibility = View.GONE
         stats = null
         panelRows.removeAllViews()
@@ -300,7 +333,9 @@ class PlayerControls(
         return true
     }
 
-    private fun openPanel(from: View, title: String) {
+    private fun openPanel(from: View, title: String, keepStylePreview: Boolean = false) {
+        if (!keepStylePreview) exitSubStylePreviewMode()
+        rowSteppers.clear()
         opener = from
         panelOnLeft = from.id == R.id.ctl_episodes
         (panel.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { lp ->
@@ -457,6 +492,11 @@ class PlayerControls(
             row(I18n.subShiftLate1s, false, keepOpen = true) { shown(subtitleDelay(+1000)) }
         }
         if (type == C.TRACK_TYPE_TEXT) {
+            if (onUpdateSubStyle != null) {
+                row(I18n.subLiveStyleMenuRow, false, keepOpen = true) {
+                    showSubtitleStylePanel(from)
+                }
+            }
             if (anySelected) heading(I18n.subListHeading)
             aiTranslateSubLabel()?.let { aiLabel ->
                 row(aiLabel, aiTranslateSubActive()) {
@@ -567,6 +607,92 @@ class PlayerControls(
             row(I18n.dubStyleLabel(s.id), s.id == currentId) {
                 onPickAiDubStyle?.invoke(s.id)
             }
+        }
+        focusFirst()
+    }
+
+    private fun showSubtitleStylePanel(from: View) {
+        openPanel(from, I18n.subLiveStylePanelTitle, keepStylePreview = true)
+        if (!subStylePreviewActive) {
+            subStylePreviewActive = true
+            activity.findViewById<View>(R.id.controls_bottom)?.animate()?.alpha(0.15f)?.setDuration(120)?.start()
+            playerView.subtitleView?.translationY = 0f
+            onSubStylePreviewMode?.invoke(true)
+        }
+        poke()
+
+        val refreshers = ArrayList<() -> Unit>()
+        fun refreshAllLabels() {
+            for (fn in refreshers) fn()
+        }
+
+        fun stepper(labelFn: () -> String, onStep: (Int) -> Unit): TextView {
+            lateinit var tv: TextView
+            fun updateText() {
+                tv.text = "◀  ${labelFn()}  ▶"
+            }
+            tv = row("◀  ${labelFn()}  ▶", on = false, keepOpen = true) {
+                onStep(+1)
+                refreshAllLabels()
+            }
+            rowSteppers[tv] = ({ onStep(-1); refreshAllLabels() }) to ({ onStep(+1); refreshAllLabels() })
+            refreshers.add(::updateText)
+            return tv
+        }
+
+        fun mutate(transform: (SubtitleStylePrefs) -> SubtitleStylePrefs) {
+            val next = transform(subStyleProvider())
+            onUpdateSubStyle?.invoke(next)
+        }
+
+        stepper({ I18n.subAnchorRow(subStyleProvider().positionAnchor) }) { dir ->
+            mutate { SubtitleStyleController.stepAnchor(it, dir) }
+        }
+        stepper({ I18n.subOffsetRow(subStyleProvider().offsetPercent) }) { dir ->
+            mutate { SubtitleStyleController.stepOffset(it, dir, step = 2) }
+        }
+        stepper({ I18n.subSizeRow(subStyleProvider().sizePercent) }) { dir ->
+            mutate { SubtitleStyleController.stepSize(it, dir) }
+        }
+        stepper({ I18n.subColorRow(subStyleProvider().textColorHex) }) { dir ->
+            mutate { SubtitleStyleController.stepColor(it, dir) }
+        }
+        stepper({ I18n.subTextOpacityRow(subStyleProvider().textOpacityPercent) }) { dir ->
+            mutate { SubtitleStyleController.stepTextOpacity(it, dir) }
+        }
+        stepper({ I18n.subModeRow(subStyleProvider().styleMode) }) { dir ->
+            mutate { SubtitleStyleController.stepMode(it, dir) }
+        }
+        stepper({ I18n.subBoxOpacityRow(subStyleProvider().boxOpacityPercent) }) { dir ->
+            mutate { SubtitleStyleController.stepBoxOpacity(it, dir) }
+        }
+        stepper({ I18n.subBoldRow(subStyleProvider().bold) }) { _ ->
+            mutate { SubtitleStyleController.toggleBold(it) }
+        }
+
+        if (onToggleBilingualSub != null) {
+            heading("SONG NGỮ / BILINGUAL")
+            stepper({ I18n.bilingualSubPlayerToggle(bilingualSubActive()) }) { _ ->
+                onToggleBilingualSub.invoke()
+            }
+            stepper({ I18n.bilingualOrderRow(subStyleProvider().bilingualOrder) }) { dir ->
+                mutate { SubtitleStyleController.stepBilingualOrder(it, dir) }
+            }
+            stepper({ I18n.bilingualScaleRow(subStyleProvider().bilingualScalePercent) }) { dir ->
+                mutate { SubtitleStyleController.stepBilingualScale(it, dir) }
+            }
+            stepper({ I18n.bilingualColorRow(subStyleProvider().bilingualColorHex) }) { dir ->
+                mutate { SubtitleStyleController.stepBilingualColor(it, dir) }
+            }
+        }
+
+        row(I18n.subResetDefaultRow, on = false, keepOpen = true) {
+            onUpdateSubStyle?.invoke(SubtitleStylePrefs.DEFAULT)
+            refreshAllLabels()
+        }
+        row(I18n.subBackToTrackList, on = false, keepOpen = true) {
+            exitSubStylePreviewMode()
+            showTracks(from, C.TRACK_TYPE_TEXT, I18n.panelSubtitles)
         }
         focusFirst()
     }

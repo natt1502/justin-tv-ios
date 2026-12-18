@@ -434,10 +434,17 @@ data class SubtitleStylePrefs(
     val textColorHex: String = "#FFFFFF",
     val styleMode: String = "outline", // "outline" | "box" | "shadow"
     val offsetPercent: Int = 5,
-    val bold: Boolean = true
+    val bold: Boolean = true,
+    val boxOpacityPercent: Int = 72, // 45 | 72 | 90 (72% -> 0xB8)
+    val textOpacityPercent: Int = 100, // 100 | 85 | 70
+    val positionAnchor: String = "bottom", // "bottom" | "letterbox" | "top"
+    val bilingualOrder: String = "translated_top", // "translated_top" | "original_top"
+    val bilingualScalePercent: Int = 80, // 65 | 75 | 80 | 90 | 100
+    val bilingualColorHex: String = "#D6DCE5" // "#D6DCE5" | "#FFE082" | "#80DEEA" | "#FFFFFF"
 ) {
     fun toPlayerJson(): JSONObject {
-        val bg = if (styleMode == "box") "#B8000000" else "#00000000"
+        val boxAlpha = ((255 * boxOpacityPercent.coerceIn(20, 100) + 50) / 100).coerceIn(0, 255)
+        val bg = if (styleMode == "box") String.format("#%02X000000", boxAlpha) else "#00000000"
         val outline = if (styleMode == "outline") "#FF000000" else "#00000000"
         return JSONObject()
             .put("size", sizePercent)
@@ -445,19 +452,55 @@ data class SubtitleStylePrefs(
             .put("background", bg)
             .put("outline", outline)
             .put("bold", bold)
-            .put("opacity", 100)
+            .put("opacity", textOpacityPercent)
             .put("offset", offsetPercent)
+            .put("boxOpacity", boxOpacityPercent)
+            .put("positionAnchor", positionAnchor)
+            .put("bilingualOrder", bilingualOrder)
+            .put("bilingualScale", bilingualScalePercent)
+            .put("bilingualColor", bilingualColorHex)
     }
 
     companion object {
+        val DEFAULT = SubtitleStylePrefs()
+
+        fun fromPlayerJson(obj: JSONObject): SubtitleStylePrefs {
+            val bg = obj.optString("background", "#00000000")
+            val outline = obj.optString("outline", "#FF000000")
+            val inferredMode = when {
+                bg.length >= 9 && bg.substring(1, 3) != "00" -> "box"
+                outline.length >= 9 && outline.substring(1, 3) != "00" -> "outline"
+                else -> "shadow"
+            }
+            return SubtitleStylePrefs(
+                sizePercent = obj.optInt("size", 100).coerceIn(50, 300),
+                textColorHex = obj.optString("text", "#FFFFFF").ifBlank { "#FFFFFF" },
+                styleMode = inferredMode,
+                offsetPercent = obj.optInt("offset", 5).coerceIn(0, 35),
+                bold = obj.optBoolean("bold", true),
+                boxOpacityPercent = obj.optInt("boxOpacity", 72).coerceIn(20, 100),
+                textOpacityPercent = obj.optInt("opacity", 100).coerceIn(40, 100),
+                positionAnchor = obj.optString("positionAnchor", "bottom").ifBlank { "bottom" },
+                bilingualOrder = obj.optString("bilingualOrder", "translated_top").ifBlank { "translated_top" },
+                bilingualScalePercent = obj.optInt("bilingualScale", 80).coerceIn(50, 120),
+                bilingualColorHex = obj.optString("bilingualColor", "#D6DCE5").ifBlank { "#D6DCE5" }
+            )
+        }
+
         fun load(context: android.content.Context): SubtitleStylePrefs {
             val p = context.getSharedPreferences("justin_prefs", android.content.Context.MODE_PRIVATE)
             return SubtitleStylePrefs(
-                sizePercent = p.getInt("sub_size", 100),
+                sizePercent = p.getInt("sub_size", 100).coerceIn(50, 300),
                 textColorHex = p.getString("sub_color", "#FFFFFF") ?: "#FFFFFF",
                 styleMode = p.getString("sub_mode", "outline") ?: "outline",
-                offsetPercent = p.getInt("sub_offset", 5),
-                bold = p.getBoolean("sub_bold", true)
+                offsetPercent = p.getInt("sub_offset", 5).coerceIn(0, 35),
+                bold = p.getBoolean("sub_bold", true),
+                boxOpacityPercent = p.getInt("sub_box_opacity", 72).coerceIn(20, 100),
+                textOpacityPercent = p.getInt("sub_text_opacity", 100).coerceIn(40, 100),
+                positionAnchor = p.getString("sub_anchor", "bottom") ?: "bottom",
+                bilingualOrder = p.getString("sub_bi_order", "translated_top") ?: "translated_top",
+                bilingualScalePercent = p.getInt("sub_bi_scale", 80).coerceIn(50, 120),
+                bilingualColorHex = p.getString("sub_bi_color", "#D6DCE5") ?: "#D6DCE5"
             )
         }
 
@@ -469,6 +512,12 @@ data class SubtitleStylePrefs(
                 .putString("sub_mode", prefs.styleMode)
                 .putInt("sub_offset", prefs.offsetPercent)
                 .putBoolean("sub_bold", prefs.bold)
+                .putInt("sub_box_opacity", prefs.boxOpacityPercent)
+                .putInt("sub_text_opacity", prefs.textOpacityPercent)
+                .putString("sub_anchor", prefs.positionAnchor)
+                .putString("sub_bi_order", prefs.bilingualOrder)
+                .putInt("sub_bi_scale", prefs.bilingualScalePercent)
+                .putString("sub_bi_color", prefs.bilingualColorHex)
                 .apply()
         }
     }

@@ -7,6 +7,7 @@ import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.PlayerCompanionCallbacks
 import vn.justindo.tv.core.RemoteCompanionBridge
+import vn.justindo.tv.core.SubtitleStylePrefs
 import vn.justindo.tv.core.optNullableString
 import vn.justindo.tv.core.optSafeString
 
@@ -130,6 +131,9 @@ class PlayerActivity : AppCompatActivity() {
     private var activeTextSourceLang: String? = null
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     @Volatile private var subtitleDelayMs = 0L
+    @Volatile private var currentSubStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT
+    private var subLayoutListener: View.OnLayoutChangeListener? = null
+    private var subViewportRefresh: (() -> Unit)? = null
     private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
     // Up next: what's after this episode, how long the card counts down (0: never), the card's state
     private var nextTitle = ""
@@ -164,6 +168,7 @@ class PlayerActivity : AppCompatActivity() {
                 sourceLangProvider = { activeTextSourceLang },
                 offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
                 offlineTranslator = offlineTranslator,
+                styleProvider = { currentSubStyle },
                 onFinalCues = { cues -> voiceDubber?.onCues(cues) }
             ).also {
                 it.setBilingual(getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false))
@@ -305,7 +310,10 @@ class PlayerActivity : AppCompatActivity() {
             visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
 
-        stream.optJSONObject("subtitleStyle")?.let { styleSubtitles(it) }
+        currentSubStyle = runCatching { SubtitleStylePrefs.load(this) }.getOrElse {
+            stream.optJSONObject("subtitleStyle")?.let { SubtitleStylePrefs.fromPlayerJson(it) } ?: SubtitleStylePrefs.DEFAULT
+        }
+        applySubtitleStyleLive(currentSubStyle, persist = false)
         if (getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)) {
             playerView.subtitleView?.setApplyEmbeddedFontSizes(true)
         }
@@ -416,6 +424,13 @@ class PlayerActivity : AppCompatActivity() {
             onPickAiDubStyle = { chosenStyle ->
                 voiceDubber?.setStyle(chosenStyle)
                 showFlashBanner("🎭 ${I18n.dubStyleLabel(chosenStyle)}", 2500L)
+            },
+            subStyleProvider = { currentSubStyle },
+            onUpdateSubStyle = { updated ->
+                applySubtitleStyleLive(updated, persist = true)
+            },
+            onSubStylePreviewMode = { open ->
+                liveTranslator?.setPreviewMode(open, I18n.subGhostPreviewVi, I18n.subGhostPreviewOrig)
             },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
@@ -667,6 +682,10 @@ class PlayerActivity : AppCompatActivity() {
                     .put("isPlaying", p?.isPlaying == true)
                     .put("activeSub", subLabel)
                     .put("aiSubActive", liveTranslator?.enabled == true)
+                    .put("bilingualSub", liveTranslator?.bilingual == true)
+                    .put("subOffset", currentSubStyle.offsetPercent)
+                    .put("subAnchor", currentSubStyle.positionAnchor)
+                    .put("subSize", currentSubStyle.sizePercent)
                     .put("dubEnabled", voiceDubber?.enabled == true)
                     .put("dubVoice", voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE)
             }
@@ -705,6 +724,15 @@ class PlayerActivity : AppCompatActivity() {
             }
             override fun setDubVoice(voice: String) {
                 toggleOrEnableVoiceDubbing(forceEnable = true, voice = voice)
+            }
+            override fun toggleBilingualSub() {
+                toggleBilingualSubtitles()
+            }
+            override fun adjustSubtitleOffset(deltaPct: Int) {
+                if (deltaPct == 0) return
+                val dir = if (deltaPct > 0) 1 else -1
+                val step = kotlin.math.abs(deltaPct).coerceIn(1, 15)
+                applySubtitleStyleLive(SubtitleStyleController.stepOffset(currentSubStyle, dir, step), persist = true)
             }
         }
         companionCallbacks = cb
@@ -992,27 +1020,40 @@ class PlayerActivity : AppCompatActivity() {
             (subs.parent as? android.view.ViewGroup)?.removeView(subs)
             overlay.addView(subs, android.widget.FrameLayout.LayoutParams(0, 0))
         }
-        var last = android.graphics.Rect()
-        playerView.viewTreeObserver.addOnPreDrawListener {
-            // the frame as drawn (scaled about its centre, then moved), within the player
+        var lastVp = SubViewport(0, 0, 0, 0)
+        var lastAnchor = ""
+        fun syncViewport(): Boolean {
+            if (playerView.width <= 0 || playerView.height <= 0) return true
             val cx = frame.left + frame.width / 2f + frame.translationX
             val cy = frame.top + frame.height / 2f + frame.translationY
             val hw = frame.width * frame.scaleX / 2f
             val hh = frame.height * frame.scaleY / 2f
-            val shown = android.graphics.Rect(
-                maxOf(0, (cx - hw).toInt()), maxOf(0, (cy - hh).toInt()),
-                minOf(playerView.width, (cx + hw).toInt()), minOf(playerView.height, (cy + hh).toInt()),
+            val anchor = currentSubStyle.positionAnchor
+            val vp = SubtitleStyleController.computeSubtitleViewport(
+                playerW = playerView.width,
+                playerH = playerView.height,
+                videoLeft = (cx - hw).toInt(),
+                videoTop = (cy - hh).toInt(),
+                videoRight = (cx + hw).toInt(),
+                videoBottom = (cy + hh).toInt(),
+                positionAnchor = anchor
             )
-            if (shown.width() <= 0 || shown.height() <= 0 || shown == last) return@addOnPreDrawListener true
-            last = shown
+            if (vp.width <= 0 || vp.height <= 0 || (vp == lastVp && anchor == lastAnchor)) return true
+            lastVp = vp
+            lastAnchor = anchor
             subs.layoutParams = (subs.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
-                width = shown.width()
-                height = shown.height()
-                leftMargin = shown.left
-                topMargin = shown.top
+                width = vp.width
+                height = vp.height
+                leftMargin = vp.left
+                topMargin = vp.top
             }
-            false // drawn on the next frame, at the new size
+            return false
         }
+        subViewportRefresh = {
+            lastAnchor = ""
+            syncViewport()
+        }
+        playerView.viewTreeObserver.addOnPreDrawListener { syncViewport() }
     }
 
     override fun onDestroy() {
@@ -1042,43 +1083,68 @@ class PlayerActivity : AppCompatActivity() {
      * Stremio's subtitle settings (size, colours, outline, position) instead of the player's white
      * text on black boxes. Colours come as #RRGGBB or #RRGGBBAA.
      */
-    private fun styleSubtitles(style: JSONObject) {
-        val view = playerView.subtitleView ?: return
-        fun color(key: String, fallback: Int): Int {
-            val hex = style.optString(key).removePrefix("#")
-            val v = hex.toLongOrNull(16) ?: return fallback
-            return when (hex.length) {
-                6 -> (0xFF000000 or v).toInt()
-                8 -> v.toInt()
-                else -> fallback
-            }
+    private fun applySubtitleStyleLive(prefs: SubtitleStylePrefs, persist: Boolean = true) {
+        currentSubStyle = prefs
+        if (persist) {
+            SubtitleStylePrefs.save(this, prefs)
         }
-        val opacity = (style.optDouble("opacity", 100.0) / 100).coerceIn(0.0, 1.0)
-        val text = color("text", Color.WHITE).let { Color.argb((Color.alpha(it) * opacity).toInt(), Color.red(it), Color.green(it), Color.blue(it)) }
-        val outline = color("outline", Color.BLACK)
-        val typeface = if (style.optBoolean("bold")) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        val hasOutline = style.optString("outline").isNotEmpty() && Color.alpha(outline) > 0
-        view.setStyle(CaptionStyleCompat(
-            text,
-            color("background", Color.TRANSPARENT),
-            Color.TRANSPARENT,
-            if (hasOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-            if (hasOutline) outline else Color.argb(204, 0, 0, 0),
-            typeface,
-        ))
-        // the file's own colours and sizes would win over these otherwise
+        val view = playerView.subtitleView ?: return
+        val baseTextColor = runCatching { Color.parseColor(prefs.textColorHex) }.getOrDefault(Color.WHITE)
+        val opacity = (prefs.textOpacityPercent.coerceIn(40, 100) / 100.0).coerceIn(0.0, 1.0)
+        val textColor = Color.argb(
+            (Color.alpha(baseTextColor) * opacity).toInt().coerceIn(0, 255),
+            Color.red(baseTextColor),
+            Color.green(baseTextColor),
+            Color.blue(baseTextColor)
+        )
+        val boxAlpha = ((255 * prefs.boxOpacityPercent.coerceIn(20, 100) + 50) / 100).coerceIn(0, 255)
+        val bgColor = if (prefs.styleMode == "box") Color.argb(boxAlpha, 0, 0, 0) else Color.TRANSPARENT
+        val hasOutline = prefs.styleMode == "outline"
+        val typeface = if (prefs.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+
+        view.setStyle(
+            CaptionStyleCompat(
+                textColor,
+                bgColor,
+                Color.TRANSPARENT,
+                if (hasOutline) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                if (hasOutline) Color.BLACK else Color.argb(204, 0, 0, 0),
+                typeface
+            )
+        )
         view.setApplyEmbeddedStyles(false)
-        view.setApplyEmbeddedFontSizes(false)
-        val size = style.optDouble("size", 100.0).coerceIn(50.0, 300.0) / 100
-        subtitleSize = (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * size).toFloat()
+        view.setApplyEmbeddedFontSizes(liveTranslator?.bilingual == true)
+
+        val sizeScale = prefs.sizePercent.coerceIn(50, 300) / 100.0
+        subtitleSize = (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * sizeScale).toFloat()
         view.setFractionalTextSize(subtitleSize)
-        // Stremio's offset is how far up from the bottom of the picture the lines sit
-        val offset = style.optDouble("offset", 5.0).coerceIn(0.0, 40.0) / 100
+
+        subViewportRefresh?.invoke()
         view.setBottomPaddingFraction(0f)
-        view.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
-            val pad = ((bottom - top) * offset).toInt()
+
+        subLayoutListener?.let { view.removeOnLayoutChangeListener(it) }
+        val listener = View.OnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
+            val pad = SubtitleStyleController.computeBottomPaddingPx(
+                viewportHeight = bottom - top,
+                playerH = playerView.height,
+                offsetPercent = currentSubStyle.offsetPercent,
+                positionAnchor = currentSubStyle.positionAnchor
+            )
             if (v.paddingBottom != pad) v.post { v.setPadding(0, 0, 0, pad) }
         }
+        subLayoutListener = listener
+        view.addOnLayoutChangeListener(listener)
+
+        if (view.height > 0) {
+            val pad = SubtitleStyleController.computeBottomPaddingPx(
+                viewportHeight = view.height,
+                playerH = playerView.height,
+                offsetPercent = prefs.offsetPercent,
+                positionAnchor = prefs.positionAnchor
+            )
+            if (view.paddingBottom != pad) view.setPadding(0, 0, 0, pad)
+        }
+        liveTranslator?.refreshCurrentCues()
     }
 
     private fun matchesSubtitleLanguage(lang: String?, label: String?, prefIso: String): Boolean {
@@ -1221,7 +1287,7 @@ class PlayerActivity : AppCompatActivity() {
             val path = runCatching {
                 JustinCore.translateSubtitle(subUrl, targetLang, outFile.absolutePath)
             }.getOrNull() ?: return@launch
-            if (closed || userPickedTextTrack || appliedAutoSubTier >= 40) return@launch
+            if (closed || userPickedTextTrack || appliedAutoSubTier >= 40 || liveTranslator?.bilingual == true) return@launch
             val currentTextId = player?.currentTracks?.groups
                 ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
                 ?.getTrackFormat(0)?.id
@@ -1245,7 +1311,7 @@ class PlayerActivity : AppCompatActivity() {
         if (tr.bilingual) {
             tr.setBilingual(false)
             prefs.edit().putBoolean("bilingual_sub", false).apply()
-            playerView.subtitleView?.setApplyEmbeddedFontSizes(false)
+            applySubtitleStyleLive(currentSubStyle, persist = false)
             showFlashBanner(I18n.bilingualSubOffToast, 2500L)
             return
         }
@@ -1257,6 +1323,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (g.isTrackSelected(idx)) {
                     val fmt = g.getTrackFormat(idx)
                     if (LiveSubtitleTranslator.isTranslatableFormat(fmt) &&
+                        !SubtitleStyleController.isSyntheticAiTranslatedTrack(fmt.id, fmt.label) &&
                         !matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)
                     ) {
                         selectedForeignOk = true
@@ -1275,6 +1342,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (!g.isTrackSupported(idx)) continue
                     val fmt = g.getTrackFormat(idx)
                     if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
+                    if (SubtitleStyleController.isSyntheticAiTranslatedTrack(fmt.id, fmt.label)) continue
                     if (matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)) continue
                     val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
                     val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
@@ -1306,7 +1374,7 @@ class PlayerActivity : AppCompatActivity() {
         prefs.edit().putBoolean("bilingual_sub", true).apply()
         tr.setBilingual(true)
         tr.setEnabled(true)
-        playerView.subtitleView?.setApplyEmbeddedFontSizes(true)
+        applySubtitleStyleLive(currentSubStyle, persist = false)
         showFlashBanner(I18n.bilingualSubOnToast, 3000L)
         if (switched) {
             exo.seekTo(exo.currentPosition)

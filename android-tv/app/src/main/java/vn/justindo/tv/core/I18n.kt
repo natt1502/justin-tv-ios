@@ -247,39 +247,52 @@ object I18n {
     val aiTranslatedReady get() = pick("✓ Đã nạp phụ đề chuẩn 0ms!", "✓ Synced subtitle loaded!", "✓ 0ms 번역 자막 적용 완료!", "✓ 同期字幕を読み込みました！", "✓ 零延迟字幕加载成功！")
     val hashMatchedToast get() = pick("✓ Đã khớp phụ đề chuẩn 100% (0ms)", "✓ Exact 0ms subtitle matched!", "✓ 100% 정밀 싱크 자막 일치!", "✓ 100% 完全一致字幕を適用！", "✓ 已匹配 100% 精准零延迟字幕！")
     val settingsSubSection get() = pick("HIỂN THỊ PHỤ ĐỀ", "SUBTITLE APPEARANCE", "자막 표시 설정", "字幕表示設定", "字幕外观设置")
+    fun subSizeName(pct: Int): String = when (pct) {
+        70 -> pick("Rất nhỏ (70%)", "Tiny (70%)", "매우 작게 (70%)", "極小 (70%)", "极小 (70%)")
+        85 -> pick("Nhỏ (85%)", "Small (85%)", "작게 (85%)", "小 (85%)", "小 (85%)")
+        115 -> pick("Hơi lớn (115%)", "Medium-Large (115%)", "약간 크게 (115%)", "やや大 (115%)", "稍大 (115%)")
+        125, 130 -> pick("Lớn ($pct%)", "Large ($pct%)", "크게 ($pct%)", "大 ($pct%)", "大 ($pct%)")
+        150 -> pick("Rất lớn (150%)", "Extra Large (150%)", "아주 크게 (150%)", "特大 (150%)", "超大 (150%)")
+        175 -> pick("Cực lớn (175%)", "Huge (175%)", "초대형 (175%)", "最大 (175%)", "巨大 (175%)")
+        else -> pick("Vừa ($pct%)", "Medium ($pct%)", "보통 ($pct%)", "標準 ($pct%)", "标准 ($pct%)")
+    }
     fun subSizeRow(pct: Int): String {
-        val tag = when (pct) {
-            85 -> pick("Nhỏ (85%)", "Small (85%)", "작게 (85%)", "小 (85%)", "小 (85%)")
-            125 -> pick("Lớn (125%)", "Large (125%)", "크게 (125%)", "大 (125%)", "大 (125%)")
-            150 -> pick("Rất lớn (150%)", "Extra Large (150%)", "아주 크게 (150%)", "特大 (150%)", "超大 (150%)")
-            else -> pick("Vừa (100%)", "Medium (100%)", "보통 (100%)", "標準 (100%)", "标准 (100%)")
-        }
+        val tag = subSizeName(pct)
         return pick("Cỡ chữ phụ đề: $tag", "Subtitle Size: $tag", "자막 크기: $tag", "字幕サイズ: $tag", "字幕大小：$tag")
     }
+    fun subColorName(hex: String): String = when (hex.uppercase()) {
+        "#FFD54F" -> pick("Vàng đậm", "Amber Gold", "진한 노랑", "ゴールド", "琥珀黄")
+        "#FFEE58" -> pick("Vàng chanh", "Bright Yellow", "밝은 노랑", "イエロー", "亮黄色")
+        "#80DEEA" -> pick("Xanh ngọc", "Cyan", "시안", "シアン", "青色")
+        "#A5D6A7" -> pick("Xanh lá dịu", "Soft Green", "연한 초록", "ソフトグリーン", "柔和绿")
+        "#D6DCE5" -> pick("Xám bạc", "Silver Gray", "실버 그레이", "シルバーグレー", "银灰色")
+        "#FFE082" -> pick("Vàng kem", "Warm Cream", "따뜻한 크림", "クリームイエロー", "暖米黄")
+        else -> pick("Trắng", "White", "흰색", "白", "白色")
+    }
     fun subColorRow(hex: String): String {
-        val cname = when (hex.uppercase()) {
-            "#FFD54F" -> pick("Vàng đậm", "Amber Gold", "진한 노랑", "ゴールド", "琥珀黄")
-            "#FFEE58" -> pick("Vàng chanh", "Bright Yellow", "밝은 노랑", "イエロー", "亮黄色")
-            "#80DEEA" -> pick("Xanh ngọc", "Cyan", "시안", "シアン", "青色")
-            else -> pick("Trắng", "White", "흰색", "白", "白色")
-        }
+        val cname = subColorName(hex)
         return pick("Màu chữ phụ đề: $cname", "Subtitle Color: $cname", "자막 색상: $cname", "字幕カラー: $cname", "字幕颜色：$cname")
     }
+    fun subModeName(mode: String): String = when (mode) {
+        "box" -> pick("Hộp nền đen mờ", "Dark Box", "어두운 배경 박스", "黒背景ボックス", "半透明黑底框")
+        "shadow" -> pick("Đổ bóng nhẹ", "Drop Shadow", "그림자", "ドロップシャドウ", "轻微阴影")
+        else -> pick("Viền đen sắc nét", "Crisp Outline", "선명한 외곽선", "くっきり縁取り", "清晰黑描边")
+    }
     fun subModeRow(mode: String): String {
-        val mname = when (mode) {
-            "box" -> pick("Hộp nền đen mờ", "Dark Box", "어두운 배경 박스", "黒背景ボックス", "半透明黑底框")
-            "shadow" -> pick("Đổ bóng nhẹ", "Drop Shadow", "그림자", "ドロップシャドウ", "轻微阴影")
-            else -> pick("Viền đen sắc nét", "Crisp Outline", "선명한 외곽선", "くっきり縁取り", "清晰黑描边")
-        }
+        val mname = subModeName(mode)
         return pick("Kiểu nền phụ đề: $mname", "Subtitle Style: $mname", "자막 배경: $mname", "字幕スタイル: $mname", "字幕背景：$mname")
     }
+    fun subOffsetName(off: Int): String = when {
+        off <= 0 -> pick("Sát mép (0%)", "Edge (0%)", "바닥 밀착 (0%)", "最下部 (0%)", "贴边 (0%)")
+        off <= 4 -> pick("Rất thấp ($off%)", "Very Low ($off%)", "매우 낮게 ($off%)", "かなり低め ($off%)", "极低 ($off%)")
+        off <= 7 -> pick("Thấp ($off%)", "Low ($off%)", "낮게 ($off%)", "低め ($off%)", "靠下 ($off%)")
+        off <= 13 -> pick("Vừa ($off%)", "Medium ($off%)", "중간 ($off%)", "中央寄り ($off%)", "适中 ($off%)")
+        off <= 20 -> pick("Cao ($off%)", "High ($off%)", "높게 ($off%)", "高め ($off%)", "靠上 ($off%)")
+        else -> pick("Rất cao ($off%)", "Very High ($off%)", "매우 높게 ($off%)", "かなり高め ($off%)", "极高 ($off%)")
+    }
     fun subOffsetRow(off: Int): String {
-        val oname = when {
-            off >= 14 -> pick("Cao ($off%)", "High ($off%)", "높게 ($off%)", "高め ($off%)", "靠上 ($off%)")
-            off >= 9 -> pick("Vừa ($off%)", "Medium ($off%)", "중간 ($off%)", "中央寄り ($off%)", "适中 ($off%)")
-            else -> pick("Thấp ($off%)", "Low ($off%)", "낮게 ($off%)", "低め ($off%)", "靠下 ($off%)")
-        }
-        return pick("Vị trí phụ đề: $oname", "Subtitle Position: $oname", "자막 위치: $oname", "字幕位置: $oname", "字幕位置：$oname")
+        val oname = subOffsetName(off)
+        return pick("Độ cao phụ đề: $oname", "Subtitle Height: $oname", "자막 높이: $oname", "字幕の高さ: $oname", "字幕高度：$oname")
     }
     val settingsSysSection get() = pick("HỆ THỐNG & ADD-ON", "SYSTEM & ADD-ONS", "시스템 및 애드온", "システムとアドオン", "系统与插件")
     val settingsCinemaSection get() = pick("TRÌNH PHÁT & RẠP CHIẾU", "PLAYER & CINEMA", "플레이어 및 시네마", "プレーヤーとシネマ", "播放器与影院")
@@ -544,4 +557,87 @@ object I18n {
     val bilingualSubOnToast get() = pick("🔤 Đã bật Phụ đề Song ngữ (Việt + Gốc)", "🔤 Bilingual subtitles enabled", "🔤 이중 자막이 켜졌습니다", "🔤 二言語字幕をオンにしました", "🔤 已开启双语字幕")
     val bilingualSubOffToast get() = pick("Đã tắt Phụ đề Song ngữ", "Bilingual subtitles disabled", "이중 자막이 꺼졌습니다", "二言語字幕をオフにしました", "已关闭双语字幕")
     val bilingualNoForeignSubToast get() = pick("Phim chưa có phụ đề ngoại ngữ gốc để ghép song ngữ", "No foreign text subtitle found for bilingual mode", "이중 자막용 원어 자막이 없습니다", "二言語字幕用の原語字幕がありません", "未找到可用于双语字幕的外语文本字幕")
+
+    // v3.7.3: Deep Subtitle Position, Cinema 21:9 Letterbox, Live Tuner & Bilingual Appearance
+    fun subAnchorName(anchor: String): String = when (anchor) {
+        "letterbox" -> pick("Dải đen Cinema (21:9)", "Cinema Black Bar (21:9)", "시네마 레터박스 (21:9)", "シネマ黒帯 (21:9)", "影院黑边 (21:9)")
+        "top" -> pick("Đỉnh màn hình (né hardsub)", "Top of Screen (avoid hardsub)", "화면 상단 (하드자막 회피)", "画面上部 (焼き込み回避)", "屏幕顶部 (避开硬字幕)")
+        else -> pick("Dưới khung hình", "Bottom Inside Frame", "화면 하단", "映像下部", "画面底部")
+    }
+    fun subAnchorRow(anchor: String): String {
+        val n = subAnchorName(anchor)
+        return pick("Vùng neo phụ đề: $n", "Position Anchor: $n", "자막 기준 위치: $n", "字幕配置エリア: $n", "字幕锚点区域：$n")
+    }
+    fun subTextOpacityName(pct: Int): String = when {
+        pct <= 72 -> pick("Dịu mắt đêm ($pct%)", "Night Dim ($pct%)", "야간 저휘도 ($pct%)", "夜間ソフト ($pct%)", "夜间柔和 ($pct%)")
+        pct <= 88 -> pick("Vừa phải ($pct%)", "Balanced ($pct%)", "중간 밝기 ($pct%)", "やや控えめ ($pct%)", "适中亮度 ($pct%)")
+        else -> pick("Rõ tối đa (100%)", "Full Bright (100%)", "최대 밝기 (100%)", "標準 (100%)", "最高亮度 (100%)")
+    }
+    fun subTextOpacityRow(pct: Int) = pick(
+        "Độ sáng chữ (HDR đêm): ${subTextOpacityName(pct)}",
+        "Text Brightness (HDR): ${subTextOpacityName(pct)}",
+        "자막 밝기 (HDR): ${subTextOpacityName(pct)}",
+        "文字の明るさ (HDR): ${subTextOpacityName(pct)}",
+        "文字亮度 (HDR)：${subTextOpacityName(pct)}"
+    )
+    fun subBoxOpacityName(pct: Int): String = when {
+        pct <= 50 -> pick("Mờ nhẹ ($pct%)", "Light ($pct%)", "연하게 ($pct%)", "薄め ($pct%)", "轻度透明 ($pct%)")
+        pct >= 85 -> pick("Đậm rõ ($pct%)", "Solid ($pct%)", "진하게 ($pct%)", "濃いめ ($pct%)", "深色底框 ($pct%)")
+        else -> pick("Tiêu chuẩn ($pct%)", "Standard ($pct%)", "표준 ($pct%)", "標準 ($pct%)", "标准 ($pct%)")
+    }
+    fun subBoxOpacityRow(pct: Int) = pick(
+        "Độ mờ hộp nền: ${subBoxOpacityName(pct)}",
+        "Box Opacity: ${subBoxOpacityName(pct)}",
+        "배경 박스 농도: ${subBoxOpacityName(pct)}",
+        "背景ボックス濃度: ${subBoxOpacityName(pct)}",
+        "底框不透明度：${subBoxOpacityName(pct)}"
+    )
+    fun subBoldRow(bold: Boolean): String {
+        val v = if (bold) pick("In đậm", "Bold", "굵게", "太字", "加粗") else pick("Thường", "Regular", "보통", "標準", "常规")
+        return pick("Độ đậm chữ: $v", "Font Weight: $v", "글꼴 두께: $v", "文字の太さ: $v", "字体粗细：$v")
+    }
+    fun bilingualOrderName(order: String): String = when (order) {
+        "original_top" -> pick("Gốc trên · Dịch dưới", "Original Top · Translated Bottom", "원문 위 · 번역 아래", "原文が上 · 翻訳が下", "原文在上 · 译文在下")
+        else -> pick("Dịch trên · Gốc dưới", "Translated Top · Original Bottom", "번역 위 · 원문 아래", "翻訳が上 · 原文が下", "译文在上 · 原文在下")
+    }
+    fun bilingualOrderRow(order: String) = pick(
+        "Thứ tự Song ngữ: ${bilingualOrderName(order)}",
+        "Bilingual Order: ${bilingualOrderName(order)}",
+        "이중 자막 순서: ${bilingualOrderName(order)}",
+        "二言語の並び順: ${bilingualOrderName(order)}",
+        "双语顺序：${bilingualOrderName(order)}"
+    )
+    fun bilingualScaleRow(pct: Int) = pick(
+        "Cỡ chữ dòng phụ: $pct%",
+        "Secondary Line Size: $pct%",
+        "보조 자막 크기: $pct%",
+        "サブ行サイズ: $pct%",
+        "副行字号：$pct%"
+    )
+    fun bilingualColorRow(hex: String) = pick(
+        "Màu chữ dòng phụ: ${subColorName(hex)}",
+        "Secondary Line Color: ${subColorName(hex)}",
+        "보조 자막 색상: ${subColorName(hex)}",
+        "サブ行カラー: ${subColorName(hex)}",
+        "副行颜色：${subColorName(hex)}"
+    )
+    val subResetDefaultRow get() = pick("↺ Khôi phục giao diện phụ đề mặc định", "↺ Reset Subtitle Appearance to Default", "↺ 자막 표시 기본값 복원", "↺ 字幕スタイルを初期設定に戻す", "↺ 恢复默认字幕外观")
+    val subResetDoneToast get() = pick("✓ Đã khôi phục giao diện phụ đề mặc định", "✓ Subtitle appearance reset to default", "✓ 자막 설정이 초기화되었습니다", "✓ 字幕スタイルを初期設定に戻しました", "✓ 已恢复默认字幕外观")
+    val subLiveStyleMenuRow get() = pick("⚙ Giao diện, Vị trí & Song ngữ (Trực tiếp) ▸", "⚙ Appearance, Position & Bilingual (Live) ▸", "⚙ 모양 · 위치 · 이중 자막 (실시간) ▸", "⚙ 外観・位置・二言語設定 (ライブ) ▸", "⚙ 外观、位置与双语（实时调节）▸")
+    val subLiveStylePanelTitle get() = pick("Giao diện & Vị trí (◀/▶ để chỉnh)", "Style & Position (◀/▶ to adjust)", "자막 모양 및 위치 (◀/▶ 조절)", "外観と位置 (◀/▶で調整)", "字幕外观与位置（按 ◀/▶ 调节）")
+    val subBackToTrackList get() = pick("← Quay lại danh sách phụ đề", "← Back to Subtitles", "← 자막 목록으로", "← 字幕一覧に戻る", "← 返回字幕列表")
+    val subGhostPreviewVi get() = pick("Phụ đề mẫu: Bấm ◀ / ▶ trên remote để căn vị trí trực tiếp", "Sample subtitle: Press ◀ / ▶ to align live position", "샘플 자막: 리모컨 ◀ / ▶ 버튼으로 실시간 위치를 맞추세요", "サンプル字幕: リモコンの ◀ / ▶ で位置を直接調整できます", "示例字幕：按遥控器 ◀ / ▶ 实时调整位置与大小")
+    val subGhostPreviewOrig get() = pick("Sample subtitle: Press Left / Right on remote to tune live", "Original line preview for bilingual subtitle tuning", "Original line preview for bilingual subtitle tuning", "Original line preview for bilingual subtitle tuning", "Original line preview for bilingual subtitle tuning")
+    val subPreviewSampleOrig get() = pick("The world changes when you take the first step.", "La vie est belle quand on avance ensemble.", "The world changes when you take the first step.", "The world changes when you take the first step.", "The world changes when you take the first step.")
+
+    val subAnchorPickerTitle get() = pick("Chọn vùng neo phụ đề", "Choose Subtitle Anchor", "자막 기준 위치 선택", "字幕の配置エリアを選択", "选择字幕锚点区域")
+    val subOffsetPickerTitle get() = pick("Chọn độ cao vị trí phụ đề", "Choose Subtitle Height", "자막 높이 선택", "字幕の高さを選択", "选择字幕高度")
+    val subSizePickerTitle get() = pick("Chọn cỡ chữ phụ đề", "Choose Subtitle Size", "자막 크기 선택", "字幕サイズを選択", "选择字幕字号")
+    val subColorPickerTitle get() = pick("Chọn màu chữ phụ đề", "Choose Subtitle Color", "자막 색상 선택", "字幕カラーを選択", "选择字幕颜色")
+    val subModePickerTitle get() = pick("Chọn kiểu nền phụ đề", "Choose Subtitle Background", "자막 배경 스타일 선택", "字幕背景スタイルを選択", "选择字幕背景样式")
+    val subOpacityPickerTitle get() = pick("Chọn độ sáng chữ (HDR đêm)", "Choose Text Brightness", "자막 밝기 선택", "文字の明るさを選択", "选择文字亮度")
+    val subBoxOpacityPickerTitle get() = pick("Chọn độ mờ hộp nền đen", "Choose Box Opacity", "배경 박스 농도 선택", "背景ボックス濃度を選択", "选择黑底框不透明度")
+    val bilingualOrderPickerTitle get() = pick("Chọn thứ tự 2 dòng Song ngữ", "Choose Bilingual Line Order", "이중 자막 줄 순서 선택", "二言語の並び順を選択", "选择双语字幕顺序")
+    val bilingualScalePickerTitle get() = pick("Chọn cỡ chữ dòng phụ", "Choose Secondary Line Size", "보조 자막 크기 선택", "サブ行サイズを選択", "选择副行字号")
+    val bilingualColorPickerTitle get() = pick("Chọn màu chữ dòng phụ", "Choose Secondary Line Color", "보조 자막 색상 선택", "サブ行カラーを選択", "选择副行颜色")
 }
