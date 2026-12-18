@@ -412,6 +412,11 @@ class PlayerActivity : AppCompatActivity() {
             onPickAiDubVoice = { chosen ->
                 toggleOrEnableVoiceDubbing(forceEnable = true, voice = chosen)
             },
+            aiDubStyle = { voiceDubber?.style ?: DubVoiceCatalog.DEFAULT_STYLE_ID },
+            onPickAiDubStyle = { chosenStyle ->
+                voiceDubber?.setStyle(chosenStyle)
+                showFlashBanner("🎭 ${I18n.dubStyleLabel(chosenStyle)}", 2500L)
+            },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
         fitControls()
@@ -1133,6 +1138,10 @@ class PlayerActivity : AppCompatActivity() {
         val exo = player ?: return
         if (!forceEnable && dub.enabled) {
             dub.setEnabled(false)
+            return
+        }
+        if (voice != null && dub.enabled) {
+            dub.setVoice(voice)
             return
         }
         if (!hasAnyTranslatableTextTrack()) {

@@ -466,20 +466,55 @@ object I18n {
     val nextEpisodeUnavailable get() = pick("Nguồn đang xem chưa có tập này.", "This source does not have the next episode.", "현재 소스에 다음 에피소드가 없습니다.", "このソースに次の話がありません。", "当前片源暂无此集。")
     val streamNoUrl get() = pick("Nguồn phát không có địa chỉ URL.", "Stream has no playable URL.", "재생 가능한 URL이 없습니다.", "再生URLがありません。", "片源缺少播放地址。")
 
-    // v3.5.3: VieNeu-TTS LAN AI Dubbing
+    // v3.7.2: AI Neural Voice Dubbing (Edge Neural TTS + VieNeu-TTS LAN)
     fun aiDubRow(on: Boolean) = if (on) {
-        pick("🎙 AI Thuyết minh VieNeu-TTS: BẬT", "🎙 VieNeu-TTS AI Dubbing: ON", "🎙 VieNeu-TTS AI 더빙: 켜짐", "🎙 VieNeu-TTS AI吹替: オン", "🎙 VieNeu-TTS AI 配音：开启")
+        pick("🎙 AI Thuyết minh: BẬT", "🎙 AI Voice Dubbing: ON", "🎙 AI 더빙: 켜짐", "🎙 AI吹替: オン", "🎙 AI 配音：开启")
     } else {
-        pick("🎙 AI Thuyết minh VieNeu-TTS: TẮT", "🎙 VieNeu-TTS AI Dubbing: OFF", "🎙 VieNeu-TTS AI 더빙: 꺼짐", "🎙 VieNeu-TTS AI吹替: オフ", "🎙 VieNeu-TTS AI 配音：关闭")
+        pick("🎙 AI Thuyết minh: TẮT", "🎙 AI Voice Dubbing: OFF", "🎙 AI 더빙: 꺼짐", "🎙 AI吹替: オフ", "🎙 AI 配音：关闭")
     }
     fun aiDubPlayerToggle(voice: String, active: Boolean) = if (active) {
         pick("🎙 AI Thuyết minh ($voice): ĐANG BẬT", "🎙 AI Dubbing ($voice): ON", "🎙 AI 더빙 ($voice): 켜짐", "🎙 AI吹替 ($voice): オン", "🎙 AI 配音 ($voice)：已开启")
     } else {
         pick("🎙 AI Thuyết minh ($voice): TẮT", "🎙 AI Dubbing ($voice): OFF", "🎙 AI 더빙 ($voice): 꺼짐", "🎙 AI吹替 ($voice): オフ", "🎙 AI 配音 ($voice)：已关闭")
     }
-    fun aiDubVoiceRow(voice: String) = pick("🗣 Giọng thuyết minh VieNeu: $voice ▸", "🗣 VieNeu Dub Voice: $voice ▸", "🗣 VieNeu 더빙 목소리: $voice ▸", "🗣 VieNeu 音声: $voice ▸", "🗣 VieNeu 配音音色：$voice ▸")
+    fun aiDubVoiceRow(voice: String) = pick("🗣 Giọng thuyết minh: $voice ▸", "🗣 Dub Voice: $voice ▸", "🗣 더빙 목소리: $voice ▸", "🗣 音声: $voice ▸", "🗣 配音音色：$voice ▸")
     fun aiDubPanelVoiceRow(voice: String) = pick("🗣 Đổi giọng thuyết minh ($voice) ▸", "🗣 Change Dub Voice ($voice) ▸", "🗣 더빙 목소리 변경 ($voice) ▸", "🗣 吹替音声を変更 ($voice) ▸", "🗣 切换配音音色 ($voice) ▸")
-    val aiDubVoicePickerTitle get() = pick("Chọn giọng thuyết minh VieNeu", "Choose VieNeu Dub Voice", "VieNeu 더빙 목소리 선택", "VieNeu 音声を選択", "选择 VieNeu 配音音色")
+    val aiDubVoicePickerTitle get() = pick("Chọn giọng thuyết minh AI", "Choose AI Dub Voice", "AI 더빙 목소리 선택", "AI 音声を選択", "选择 AI 配音音色")
+    fun aiDubStyleRow(styleName: String) = pick("🎭 Cảm xúc & Nhấn nhá: $styleName ▸", "🎭 Emotion & Prosody: $styleName ▸", "🎭 감정 및 억양: $styleName ▸", "🎭 感情・抑揚: $styleName ▸", "🎭 情感与抑扬：$styleName ▸")
+    fun aiDubPanelStyleRow(styleName: String) = pick("🎭 Cảm xúc đọc ($styleName) ▸", "🎭 Dub Emotion ($styleName) ▸", "🎭 더빙 감정 ($styleName) ▸", "🎭 吹替スタイル ($styleName) ▸", "🎭 配音情感 ($styleName) ▸")
+    val aiDubStylePickerTitle get() = pick("Chọn cảm xúc & nhấn nhá", "Choose Emotion & Prosody", "감정 및 억양 선택", "感情・抑揚を選択", "选择情感与抑扬")
+    val aiDubPreviewBtn get() = pick("🔊 Nghe thử giọng đang chọn", "🔊 Preview Selected Voice", "🔊 선택한 목소리 미리 듣기", "🔊 選択中の音声を試聴", "🔊 试听当前音色")
+    val aiDubPreviewLoading get() = pick("🔊 Đang tổng hợp giọng thử…", "🔊 Synthesizing voice sample…", "🔊 샘플 음성 생성 중…", "🔊 サンプル音声を生成中…", "🔊 正在合成试听语音…")
+    val aiDubPreviewSample get() = pick(
+        "Trời ơi, thật không thể tin nổi! Chúng ta phải đi ngay trước khi quá muộn.",
+        "Oh my, I cannot believe this! We have to leave right now before it is too late.",
+        "세상에, 믿을 수가 없어! 너무 늦기 전에 지금 당장 떠나야 해.",
+        "なんてことだ、信じられない！手遅れになる前に今すぐ出発しよう。",
+        "天哪，简直不敢相信！我们必须在太晚之前立刻出发。"
+    )
+    val aiDubPreviewError get() = pick("✕ Không thể phát thử giọng lúc này (kiểm tra mạng)", "✕ Could not preview voice right now", "✕ 지금 음성을 미리 들을 수 없습니다", "✕ 現在音声を試聴できません", "✕ 暂时无法试听语音")
+    fun aiDubNeuralToast(voiceName: String) = pick("🎙 AI Thuyết minh Neural ($voiceName)", "🎙 Neural AI Dubbing ($voiceName)", "🎙 Neural AI 더빙 ($voiceName)", "🎙 Neural AI 吹替 ($voiceName)", "🎙 Neural AI 配音 ($voiceName)")
+
+    fun dubVoiceDesc(id: String): String = when (id) {
+        "hoaimy" -> pick("Nữ Việt truyền cảm (Mặc định)", "Vietnamese Female · Expressive", "베트남어 여성 · 감성", "ベトナム語 女性 · 表現豊か", "越南语女声 · 富有感染力")
+        "namminh" -> pick("Nam Việt trầm ấm", "Vietnamese Male · Warm", "베트남어 남성 · 차분", "ベトナム語 男性 · 落ち着き", "越南语男声 · 沉稳温暖")
+        "thuydung" -> pick("Nữ Việt dịu dàng · Kể chuyện", "Vietnamese Female · Gentle Story", "베트남어 여성 · 부드러운 서사", "ベトナム語 女性 · 優しい語り", "越南语女声 · 温柔叙事")
+        "thienminh" -> pick("Nam Việt rạp chiếu · Sâu lắng", "Vietnamese Male · Deep Cinema", "베트남어 남성 · 깊은 시네마", "ベトナム語 男性 · シネマ低音", "越南语男声 · 影院低沉")
+        "ngochuyen" -> pick("Nữ Việt trẻ trung · Sôi nổi", "Vietnamese Female · Lively", "베트남어 여성 · 발랄", "ベトナム語 女性 · 活発", "越南语女声 · 活力")
+        "ava_ml" -> pick("Nữ AI Đa ngữ · Cảm xúc tự nhiên", "Multilingual Female · Expressive", "다국어 여성 · 자연스러운 감정", "多言語 女性 · 自然な感情", "多语女声 · 自然情感")
+        "emma_ml" -> pick("Nữ AI Đa ngữ · Tươi sáng", "Multilingual Female · Bright", "다국어 여성 · 밝은 톤", "多言語 女性 · 明るい声", "多语女声 · 明亮清晰")
+        "andrew_ml" -> pick("Nam AI Đa ngữ · Ấm áp, lôi cuốn", "Multilingual Male · Warm", "다국어 남성 · 따뜻함", "多言語 男性 · 温かみ", "多语男声 · 温暖磁性")
+        "brian_ml" -> pick("Nam AI Đa ngữ · Tự nhiên, rõ nét", "Multilingual Male · Natural", "다국어 남성 · 자연스러움", "多言語 男性 · ナチュラル", "多语男声 · 自然流畅")
+        else -> id
+    }
+
+    fun dubStyleLabel(id: String): String = when (id) {
+        "expressive" -> pick("Tự nhiên · Nhấn nhá cảm xúc", "Natural · Expressive Prosody", "자연스럽게 · 감정 억양", "自然 · 感情豊かな抑揚", "自然 · 情感抑扬")
+        "dramatic" -> pick("Kịch tính · Phim rạp", "Dramatic · Cinema", "극적 · 영화관 스타일", "ドラマチック · シネマ", "戏剧感 · 影院风格")
+        "warm" -> pick("Trầm ấm · Kể chuyện", "Warm · Storytelling", "따뜻함 · 스토리텔링", "温かみ · ナレーション", "温暖 · 讲故事")
+        "brisk" -> pick("Nhanh gọn · Hội thoại nhanh", "Brisk · Fast Dialogue", "빠르게 · 빠른 대화", "テンポ重視 · 早口会話", "紧凑 · 快节奏对话")
+        else -> id
+    }
     fun aiDubDuckRow(pct: Int) = pick("🎚 Âm lượng phim khi thuyết minh: $pct%", "🎚 Movie Volume During Dub: $pct%", "🎚 더빙 중 영화 음량: $pct%", "🎚 吹替時の映画音量: $pct%", "🎚 配音时原片音量：$pct%")
     fun aiDubServerRow(url: String): String {
         val shown = url.ifBlank { pick("Tự động dò LAN", "Auto-detect LAN", "LAN 자동 검색", "LAN自動検出", "自动发现局域网") }

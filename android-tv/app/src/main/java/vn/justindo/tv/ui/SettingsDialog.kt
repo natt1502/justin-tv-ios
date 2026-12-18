@@ -35,6 +35,7 @@ import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.SubtitleStylePrefs
 import vn.justindo.tv.core.runCatchingCancellable
+import vn.justindo.tv.player.DubVoiceCatalog
 import vn.justindo.tv.player.LiveVoiceDubber
 import vn.justindo.tv.player.OfflineSubtitleTranslator
 import java.net.HttpURLConnection
@@ -272,15 +273,45 @@ object SettingsDialog {
             aiDubBtn.text = I18n.aiDubRow(aiDubOn)
         }
 
-        var aiDubVoice = justinPrefs.getString(LiveVoiceDubber.KEY_VOICE, LiveVoiceDubber.DEFAULT_VOICE)
-            ?.ifBlank { LiveVoiceDubber.DEFAULT_VOICE } ?: LiveVoiceDubber.DEFAULT_VOICE
+        var aiDubVoice = DubVoiceCatalog.resolveVoice(justinPrefs.getString(LiveVoiceDubber.KEY_VOICE, LiveVoiceDubber.DEFAULT_VOICE)).id
         lateinit var aiDubVoiceBtn: TextView
-        aiDubVoiceBtn = UiStyles.createActionButton(context, I18n.aiDubVoiceRow(aiDubVoice), primary = false) {
-            val opts = LiveVoiceDubber.CURATED_VOICES.map { it to it }
+        aiDubVoiceBtn = UiStyles.createActionButton(
+            context,
+            I18n.aiDubVoiceRow(DubVoiceCatalog.resolveVoice(aiDubVoice).shortName),
+            primary = false
+        ) {
+            val opts = DubVoiceCatalog.VOICES.map { it.id to it.displayLabel() }
             showOptionPicker(context, I18n.aiDubVoicePickerTitle, opts, aiDubVoice) { chosen ->
                 aiDubVoice = chosen
                 justinPrefs.edit().putString(LiveVoiceDubber.KEY_VOICE, chosen).apply()
-                aiDubVoiceBtn.text = I18n.aiDubVoiceRow(chosen)
+                aiDubVoiceBtn.text = I18n.aiDubVoiceRow(DubVoiceCatalog.resolveVoice(chosen).shortName)
+            }
+        }
+
+        var aiDubStyle = DubVoiceCatalog.resolveStyle(justinPrefs.getString(LiveVoiceDubber.KEY_STYLE, LiveVoiceDubber.DEFAULT_STYLE)).id
+        lateinit var aiDubStyleBtn: TextView
+        aiDubStyleBtn = UiStyles.createActionButton(
+            context,
+            I18n.aiDubStyleRow(I18n.dubStyleLabel(aiDubStyle)),
+            primary = false
+        ) {
+            val opts = DubVoiceCatalog.STYLES.map { it.id to I18n.dubStyleLabel(it.id) }
+            showOptionPicker(context, I18n.aiDubStylePickerTitle, opts, aiDubStyle) { chosen ->
+                aiDubStyle = chosen
+                justinPrefs.edit().putString(LiveVoiceDubber.KEY_STYLE, chosen).apply()
+                aiDubStyleBtn.text = I18n.aiDubStyleRow(I18n.dubStyleLabel(chosen))
+            }
+        }
+
+        var previewDubber: LiveVoiceDubber? = null
+        lateinit var aiDubPreviewBtn: TextView
+        aiDubPreviewBtn = UiStyles.createActionButton(context, I18n.aiDubPreviewBtn, primary = false) {
+            val dub = previewDubber ?: LiveVoiceDubber(context, scope, { null }).also { previewDubber = it }
+            aiDubPreviewBtn.text = I18n.aiDubPreviewLoading
+            dub.previewVoice(aiDubVoice, aiDubStyle, I18n.aiDubPreviewSample) { ok ->
+                if (!dialog.isShowing) return@previewVoice
+                aiDubPreviewBtn.text = I18n.aiDubPreviewBtn
+                if (!ok) Toast.makeText(context, I18n.aiDubPreviewError, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -428,6 +459,8 @@ object SettingsDialog {
         root.addView(clearOfflineBtn, lp)
         root.addView(aiDubBtn, lp)
         root.addView(aiDubVoiceBtn, lp)
+        root.addView(aiDubStyleBtn, lp)
+        root.addView(aiDubPreviewBtn, lp)
         root.addView(aiDubDuckBtn, lp)
         root.addView(aiDubServerBtn, lp)
 
@@ -469,6 +502,7 @@ object SettingsDialog {
         val maxH = (context.resources.displayMetrics.heightPixels * 0.86f).toInt()
         dialog.window?.setLayout(context.dp(560), maxH)
         dialog.window?.setGravity(Gravity.CENTER)
+        dialog.setOnDismissListener { previewDubber?.release() }
         dialog.show()
         langBtn.post { langBtn.requestFocus() }
     }

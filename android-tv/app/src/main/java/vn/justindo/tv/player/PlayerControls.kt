@@ -71,6 +71,8 @@ class PlayerControls(
     private val aiDubActive: (() -> Boolean) = { false },
     private val onToggleAiDub: (() -> Unit)? = null,
     private val onPickAiDubVoice: ((String) -> Unit)? = null,
+    private val aiDubStyle: (() -> String) = { DubVoiceCatalog.DEFAULT_STYLE_ID },
+    private val onPickAiDubStyle: ((String) -> Unit)? = null,
     private val leave: (Boolean) -> Unit,
 ) : Controls {
     private val root: View = activity.findViewById(R.id.controls)
@@ -467,8 +469,15 @@ class PlayerControls(
                 }
             }
             if (onToggleAiDub != null) {
-                row(I18n.aiDubPlayerToggle(aiDubVoice(), aiDubActive()), aiDubActive()) {
+                val curVoice = DubVoiceCatalog.resolveVoice(aiDubVoice())
+                row(I18n.aiDubPlayerToggle(curVoice.shortName, aiDubActive()), aiDubActive()) {
                     onToggleAiDub.invoke()
+                }
+                row(I18n.aiDubPanelVoiceRow(curVoice.shortName), false, keepOpen = true) {
+                    showDubVoices(from)
+                }
+                row(I18n.aiDubPanelStyleRow(I18n.dubStyleLabel(aiDubStyle())), false, keepOpen = true) {
+                    showDubStyles(from)
                 }
             }
             row(I18n.subOff, !anySelected) {
@@ -504,11 +513,15 @@ class PlayerControls(
             return
         }
         if (type == C.TRACK_TYPE_AUDIO && onToggleAiDub != null) {
-            row(I18n.aiDubPlayerToggle(aiDubVoice(), aiDubActive()), aiDubActive()) {
+            val curVoice = DubVoiceCatalog.resolveVoice(aiDubVoice())
+            row(I18n.aiDubPlayerToggle(curVoice.shortName, aiDubActive()), aiDubActive()) {
                 onToggleAiDub.invoke()
             }
-            row(I18n.aiDubPanelVoiceRow(aiDubVoice()), false, keepOpen = true) {
+            row(I18n.aiDubPanelVoiceRow(curVoice.shortName), false, keepOpen = true) {
                 showDubVoices(from)
+            }
+            row(I18n.aiDubPanelStyleRow(I18n.dubStyleLabel(aiDubStyle())), false, keepOpen = true) {
+                showDubStyles(from)
             }
         }
         var number = 0
@@ -538,10 +551,21 @@ class PlayerControls(
 
     private fun showDubVoices(from: View) {
         openPanel(from, I18n.aiDubVoicePickerTitle)
-        val current = aiDubVoice()
-        for (v in LiveVoiceDubber.CURATED_VOICES) {
-            row(v, v == current) {
-                onPickAiDubVoice?.invoke(v)
+        val currentId = DubVoiceCatalog.resolveVoice(aiDubVoice()).id
+        for (v in DubVoiceCatalog.VOICES) {
+            row(v.displayLabel(), v.id == currentId) {
+                onPickAiDubVoice?.invoke(v.id)
+            }
+        }
+        focusFirst()
+    }
+
+    private fun showDubStyles(from: View) {
+        openPanel(from, I18n.aiDubStylePickerTitle)
+        val currentId = DubVoiceCatalog.resolveStyle(aiDubStyle()).id
+        for (s in DubVoiceCatalog.STYLES) {
+            row(I18n.dubStyleLabel(s.id), s.id == currentId) {
+                onPickAiDubStyle?.invoke(s.id)
             }
         }
         focusFirst()
