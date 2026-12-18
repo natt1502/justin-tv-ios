@@ -192,7 +192,9 @@ class PlayerActivity : AppCompatActivity() {
     private var lastText: List<Triple<String?, String?, String?>> = emptyList()
     private var torrentBannerVisible = false
     private val externalSubIds = HashSet<String>()
+    private val externalSubMeta = HashMap<String, Pair<Int, Boolean>>()
     private var bestExternalSubId: String? = null
+    private var fullSubTranslationStarted = false
     private var appliedAutoSubTier = 0
     private var userPickedTextTrack = false
     private var defaultSubtitlesOff = false
@@ -319,6 +321,7 @@ class PlayerActivity : AppCompatActivity() {
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
             .addInterceptor(HlsAdFilter.interceptor { hlsAdBlock })
+            .addInterceptor(SubtitleSanitizer.interceptor())
             .build()
         // (an addon's own User-Agent replaces ours: Media3 would send both)
         val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
@@ -396,12 +399,11 @@ class PlayerActivity : AppCompatActivity() {
             aiDubVoice = { voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE },
             aiDubActive = { voiceDubber?.enabled == true },
             onToggleAiDub = {
-                val dub = voiceDubber ?: return@PlayerControls
-                dub.setEnabled(!dub.enabled)
+                val cur = voiceDubber?.enabled == true
+                toggleOrEnableVoiceDubbing(forceEnable = !cur)
             },
             onPickAiDubVoice = { chosen ->
-                voiceDubber?.setVoice(chosen)
-                voiceDubber?.setEnabled(true)
+                toggleOrEnableVoiceDubbing(forceEnable = true, voice = chosen)
             },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
@@ -428,6 +430,7 @@ class PlayerActivity : AppCompatActivity() {
 
         loadedSubConfigs.clear()
         subtitleSourcesMeta.clear()
+        externalSubMeta.clear()
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
@@ -435,7 +438,10 @@ class PlayerActivity : AppCompatActivity() {
                 val subLang = s.optString("lang").ifEmpty { "vie" }
                 val subLabel = s.optString("label").ifEmpty { subLang }
                 val subId = "${s.optString("source", "addon")}:$i"
+                val subScore = s.optInt("score", 0)
+                val subHashMatch = s.optBoolean("hashMatch", false)
                 externalSubIds.add(subId)
+                externalSubMeta[subId] = subScore to subHashMatch
                 subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
                 if (!defaultSubtitlesOff && s.optBoolean("start") && bestExternalSubId == null) {
                     bestExternalSubId = subId
@@ -495,7 +501,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 if (state == Player.STATE_ENDED) finishWith(ended = true, next = upNextSeconds > 0 && !upNextDismissed)
-                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 50) {
+                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 45) {
                     hashLookupStarted = true
                     startLiveTorrentHashLookup(subtitleLanguage)
                 }
@@ -521,23 +527,19 @@ class PlayerActivity : AppCompatActivity() {
                                 fmt.label?.contains("signs", ignoreCase = true) == true
                             val isTextMime = LiveSubtitleTranslator.isTranslatableFormat(fmt)
                             val isEnglish = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+                            val isTarget = matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage)
+                            val (extScore, extHashMatch) = fmt.id?.let { externalSubMeta[it] } ?: (0 to false)
 
-                            val (tier, needsAi) = when {
-                                !isExt && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) ->
-                                    (if (isForced) 4 else 5) to false
-                                isExt && fmt.id?.startsWith("stream:") == true && matchesSubtitleLanguage(fmt.language, fmt.label, subtitleLanguage) ->
-                                    4 to false
-                                isExt && fmt.id != null && fmt.id == bestExternalSubId ->
-                                    3 to false
-                                // Không có phụ đề ngôn ngữ đích: tự chọn phụ đề văn bản MKV nhúng (ưu tiên tiếng Anh) + bật AI dịch 0ms
-                                !isExt && isTextMime && !isForced && isEnglish -> 22 to true
-                                !isExt && isTextMime && !isForced -> 21 to true
-                                isExt && isTextMime && isEnglish -> 12 to true
-                                isExt && isTextMime -> 11 to true
-                                else -> 0 to false
-                            }
-                            // Chuẩn hóa bậc ưu tiên: Native (30..50) luôn thắng Live AI (11..22)
-                            val rankedTier = if (!needsAi && tier > 0) tier * 10 else tier
+                            val (rankedTier, needsAi) = rankSubtitleTrack(
+                                isExternal = isExt,
+                                isStreamSource = fmt.id?.startsWith("stream:") == true,
+                                isTargetLang = isTarget,
+                                isForced = isForced,
+                                isTranslatableText = isTextMime,
+                                isEnglish = isEnglish,
+                                extScore = extScore,
+                                extHashMatch = extHashMatch
+                            )
                             if (rankedTier > bestTier) {
                                 bestTier = rankedTier
                                 bestGroup = g
@@ -553,6 +555,17 @@ class PlayerActivity : AppCompatActivity() {
                         if (bestNeedsLiveAi) {
                             val target = targetSubAppLang()
                             showFlashBanner(I18n.liveAiSubActiveToast(target.nativeName), 4000L)
+                            val selFmt = bestGroup.getTrackFormat(bestIdx)
+                            val extId = selFmt.id
+                            val (extScore, extHash) = extId?.let { externalSubMeta[it] } ?: (0 to false)
+                            if ((extHash || extScore >= 1200) && !fullSubTranslationStarted && extId != null) {
+                                val subIdx = extId.substringAfterLast(':', "").toIntOrNull()
+                                val subUrl = subIdx?.let { subtitleSourcesMeta.getOrNull(it)?.first }
+                                if (!subUrl.isNullOrBlank()) {
+                                    fullSubTranslationStarted = true
+                                    startFullSubtitleBackgroundTranslate(subUrl, target.code, extId)
+                                }
+                            }
                         }
                         if (!bestGroup.isTrackSelected(bestIdx)) {
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
@@ -661,12 +674,11 @@ class PlayerActivity : AppCompatActivity() {
                 toggleLiveAiSubtitles()
             }
             override fun toggleDub() {
-                val dub = voiceDubber ?: return
-                dub.setEnabled(!dub.enabled)
+                val cur = voiceDubber?.enabled == true
+                toggleOrEnableVoiceDubbing(forceEnable = !cur)
             }
             override fun setDubVoice(voice: String) {
-                voiceDubber?.setVoice(voice)
-                voiceDubber?.setEnabled(true)
+                toggleOrEnableVoiceDubbing(forceEnable = true, voice = voice)
             }
         }
         companionCallbacks = cb
@@ -1095,6 +1107,106 @@ class PlayerActivity : AppCompatActivity() {
         return I18n.liveAiSubToggle(target.nativeName, liveTranslator?.enabled == true)
     }
 
+    private fun toggleOrEnableVoiceDubbing(forceEnable: Boolean = false, voice: String? = null) {
+        val dub = voiceDubber ?: return
+        val exo = player ?: return
+        if (!forceEnable && dub.enabled) {
+            dub.setEnabled(false)
+            return
+        }
+        if (!hasAnyTranslatableTextTrack()) {
+            dub.setEnabled(false)
+            showFlashBanner(I18n.aiDubNoTextSubToast, 3500L)
+            return
+        }
+        var selectedFmt: androidx.media3.common.Format? = null
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (idx in 0 until g.length) {
+                if (g.isTrackSelected(idx)) {
+                    val fmt = g.getTrackFormat(idx)
+                    if (LiveSubtitleTranslator.isTranslatableFormat(fmt)) {
+                        selectedFmt = fmt
+                        break
+                    }
+                }
+            }
+            if (selectedFmt != null) break
+        }
+        var trackSwitched = false
+        if (selectedFmt == null) {
+            var bestScore = -1
+            var bestGroup: Tracks.Group? = null
+            var bestIdx = -1
+            for (g in exo.currentTracks.groups) {
+                if (g.type != C.TRACK_TYPE_TEXT) continue
+                for (idx in 0 until g.length) {
+                    if (!g.isTrackSupported(idx)) continue
+                    val fmt = g.getTrackFormat(idx)
+                    if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
+                    val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
+                    val isVi = matchesSubtitleLanguage(fmt.language, fmt.label, "vie")
+                    val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+                    val sc = when {
+                        !isExt && isVi -> 60
+                        isExt && isVi -> 50
+                        !isExt && isEng -> 40
+                        !isExt -> 30
+                        isEng -> 20
+                        else -> 10
+                    }
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestGroup = g
+                        bestIdx = idx
+                        selectedFmt = fmt
+                    }
+                }
+            }
+            if (bestGroup != null) {
+                userPickedTextTrack = true
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIdx))
+                    .build()
+                trackSwitched = true
+            }
+        }
+        val needsViTranslate = selectedFmt != null && !matchesSubtitleLanguage(selectedFmt.language, selectedFmt.label, "vie")
+        if (needsViTranslate) {
+            liveTranslator?.setEnabled(true)
+        }
+        if (voice != null) dub.setVoice(voice)
+        dub.resetLanBackoff()
+        dub.setEnabled(true)
+        if (trackSwitched || needsViTranslate) {
+            exo.seekTo(exo.currentPosition)
+        }
+    }
+
+    private fun startFullSubtitleBackgroundTranslate(subUrl: String, targetLang: String, sourceTrackId: String) {
+        lifecycleScope.launch {
+            val dir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
+            val outFile = java.io.File(dir, "${subUrl.hashCode()}_$targetLang.srt")
+            val path = runCatching {
+                JustinCore.translateSubtitle(subUrl, targetLang, outFile.absolutePath)
+            }.getOrNull() ?: return@launch
+            if (closed || userPickedTextTrack || appliedAutoSubTier >= 40) return@launch
+            val currentTextId = player?.currentTracks?.groups
+                ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+                ?.getTrackFormat(0)?.id
+            if (currentTextId != sourceTrackId) return@launch
+            liveTranslator?.setEnabled(false)
+            appliedAutoSubTier = 38
+            hotReloadSubtitle(
+                subUrl = java.io.File(path).toURI().toString(),
+                subLang = targetLang,
+                subLabel = "✨ ${I18n.current.nativeName} (AI 0ms)",
+                toastMsg = I18n.liveAiSubActiveToast(I18n.current.nativeName)
+            )
+        }
+    }
+
     private fun toggleLiveAiSubtitles() {
         val exo = player ?: return
         val tr = liveTranslator ?: return
@@ -1304,6 +1416,30 @@ class PlayerActivity : AppCompatActivity() {
             lastText: List<Triple<String?, String?, String?>>,
             userPicked: Boolean
         ): Boolean = newText.isNotEmpty() && newText != lastText && (lastText.isNotEmpty() || userPicked)
+
+        internal fun rankSubtitleTrack(
+            isExternal: Boolean,
+            isStreamSource: Boolean,
+            isTargetLang: Boolean,
+            isForced: Boolean,
+            isTranslatableText: Boolean,
+            isEnglish: Boolean,
+            extScore: Int,
+            extHashMatch: Boolean
+        ): Pair<Int, Boolean> = when {
+            !isExternal && isTargetLang && !isForced -> 50 to false
+            isExternal && isTargetLang && extHashMatch -> 45 to false
+            isExternal && isStreamSource && isTargetLang -> 44 to false
+            !isExternal && isTargetLang && isForced -> 42 to false
+            isExternal && isTargetLang && extScore >= 1200 -> 40 to false
+            !isExternal && isTranslatableText && !isForced && isEnglish -> 35 to true
+            !isExternal && isTranslatableText && !isForced -> 32 to true
+            isExternal && isTargetLang && extScore > -1500 -> 20 to false
+            isExternal && isTranslatableText && isEnglish && (extHashMatch || extScore >= 1200) -> 18 to true
+            isExternal && isTranslatableText && isEnglish -> 14 to true
+            isExternal && isTranslatableText -> 10 to true
+            else -> 0 to false
+        }
         fun isExternalFormat(fmt: androidx.media3.common.Format): Boolean =
             (fmt.roleFlags and ROLE_FLAG_EXTERNAL_SUB) != 0 ||
             fmt.id?.let { it.startsWith("ext-sub:") || it.startsWith("addon:") || it.startsWith("stream:") } == true

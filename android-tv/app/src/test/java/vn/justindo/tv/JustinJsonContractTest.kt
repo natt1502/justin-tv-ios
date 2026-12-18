@@ -592,4 +592,79 @@ class JustinJsonContractTest {
         )
         assertEquals("https://images.metahub.space/logo/medium/tt4154796/img", detail.logo)
     }
+
+    @Test
+    fun testOtaAutoPromptAndDismissal() {
+        assertTrue(vn.justindo.tv.core.AppUpdater.shouldAutoPrompt("3.7.0", null))
+        assertFalse(vn.justindo.tv.core.AppUpdater.shouldAutoPrompt("3.7.0", "3.7.0"))
+        assertFalse(vn.justindo.tv.core.AppUpdater.shouldAutoPrompt("v3.7.0", "3.7.0"))
+        assertTrue(vn.justindo.tv.core.AppUpdater.shouldAutoPrompt("3.7.1", "3.7.0"))
+    }
+
+    @Test
+    fun testTorrentMetaCacheUrlValidation() {
+        assertEquals(
+            "https://itorrents.org/torrent/2EAB842037FFE9D6E1B265F84ED34D2C72DB9915.torrent",
+            vn.justindo.tv.player.TorrentMetaCache.buildItorrentsUrl("2eab842037ffe9d6e1b265f84ed34d2c72db9915")
+        )
+        assertNull(vn.justindo.tv.player.TorrentMetaCache.buildItorrentsUrl("not-a-hash"))
+        assertNull(vn.justindo.tv.player.TorrentMetaCache.buildItorrentsUrl("1234"))
+    }
+
+    @Test
+    fun testSubtitleTierRankingPrefersEmbeddedAiOverUnmatchedExternalVi() {
+        val embeddedEnAi = vn.justindo.tv.player.PlayerActivity.rankSubtitleTrack(
+            isExternal = false, isStreamSource = false, isTargetLang = false,
+            isForced = false, isTranslatableText = true, isEnglish = true,
+            extScore = 0, extHashMatch = false
+        )
+        val unmatchedExtVi = vn.justindo.tv.player.PlayerActivity.rankSubtitleTrack(
+            isExternal = true, isStreamSource = false, isTargetLang = true,
+            isForced = false, isTranslatableText = true, isEnglish = false,
+            extScore = 0, extHashMatch = false
+        )
+        val hashMatchedExtVi = vn.justindo.tv.player.PlayerActivity.rankSubtitleTrack(
+            isExternal = true, isStreamSource = false, isTargetLang = true,
+            isForced = false, isTranslatableText = true, isEnglish = false,
+            extScore = 2000, extHashMatch = true
+        )
+        val ripMatchedExtVi = vn.justindo.tv.player.PlayerActivity.rankSubtitleTrack(
+            isExternal = true, isStreamSource = false, isTargetLang = true,
+            isForced = false, isTranslatableText = true, isEnglish = false,
+            extScore = 1500, extHashMatch = false
+        )
+        val embeddedVi = vn.justindo.tv.player.PlayerActivity.rankSubtitleTrack(
+            isExternal = false, isStreamSource = false, isTargetLang = true,
+            isForced = false, isTranslatableText = true, isEnglish = false,
+            extScore = 0, extHashMatch = false
+        )
+
+        assertTrue(embeddedEnAi.second)
+        assertFalse(unmatchedExtVi.second)
+        assertTrue(embeddedEnAi.first > unmatchedExtVi.first)
+        assertTrue(ripMatchedExtVi.first > embeddedEnAi.first)
+        assertTrue(hashMatchedExtVi.first > ripMatchedExtVi.first)
+        assertTrue(embeddedVi.first > hashMatchedExtVi.first)
+    }
+
+    @Test
+    fun testSubtitleSanitizerConvertsMicroDvdAndIgnoresSrt() {
+        val microDvd = "{1}{1}23.976\n{240}{360}{y:i}Steve!|Maggie!\n"
+        val srt = vn.justindo.tv.player.SubtitleSanitizer.convertMicroDvdToSrt(microDvd)
+        assertNotNull(srt)
+        assertTrue(srt!!.contains("00:00:10,010 --> 00:00:15,015"))
+        assertTrue(srt.contains("Steve!\nMaggie!"))
+        assertFalse(srt.contains("{y:i}"))
+
+        val normalSrt = "1\n00:00:01,000 --> 00:00:03,000\nHello\n"
+        assertNull(vn.justindo.tv.player.SubtitleSanitizer.convertMicroDvdToSrt(normalSrt))
+    }
+
+    @Test
+    fun testVoiceDubberSplitForCloudTts() {
+        val longText = "Đây là một câu thoại rất dài trong phim hành động, nhân vật đang giải thích kế hoạch tác chiến chi tiết cho cả đội trước khi đột nhập vào căn cứ bí mật của kẻ địch ở phía bắc thành phố đêm nay."
+        val chunks = vn.justindo.tv.player.LiveVoiceDubber.splitForCloudTts(longText, 120)
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.isNotBlank() && it.length <= 120 })
+    }
 }

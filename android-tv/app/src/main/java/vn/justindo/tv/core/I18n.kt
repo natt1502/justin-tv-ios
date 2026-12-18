@@ -493,4 +493,7 @@ object I18n {
     val aiDubFallbackToast get() = pick("Chưa thấy máy chủ VieNeu trên PC — đang dùng giọng dự phòng trên TV", "VieNeu PC server offline — using TV fallback voice", "PC VieNeu 서버 미응답 — TV 기본 음성 사용", "PCのVieNeuサーバー未応答 — TV音声を使用", "未检测到电脑 VieNeu 服务 — 正在使用电视备用语音")
     val aiDubTestOk get() = pick("✓ Kết nối VieNeu-TTS thành công!", "✓ Connected to VieNeu-TTS server!", "✓ VieNeu-TTS 서버 연결 성공!", "✓ VieNeu-TTS サーバー接続成功！", "✓ VieNeu-TTS 服务连接成功！")
     val aiDubTestFail get() = pick("✕ Không tìm thấy máy chủ VieNeu trên LAN (hãy mở start-vieneu-dub.bat trên PC)", "✕ VieNeu server not found on LAN (start start-vieneu-dub.bat on PC)", "✕ LAN에서 VieNeu 서버를 찾을 수 없습니다", "✕ LAN上にVieNeuサーバーが見つかりません", "✕ 未在局域网发现 VieNeu 服务（请在电脑运行 start-vieneu-dub.bat）")
+    fun otaBadge(ver: String) = pick("⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver", "⬆ v$ver")
+    val aiDubNoTextSubToast get() = pick("Phim này chưa có phụ đề chữ để AI đọc thuyết minh", "No text subtitles available for AI voice dubbing", "AI 더빙용 텍스트 자막이 없습니다", "AI吹替用のテキスト字幕がありません", "此影片没有可供 AI 配音的文本字幕")
+    val aiDubCloudToast get() = pick("🎙 Đang bật Thuyết minh AI (Giọng Việt Cloud)", "🎙 AI Voice Dubbing active (Cloud Vietnamese)", "🎙 AI 더빙 활성화 (클라우드 음성)", "🎙 AI吹替を有効化 (クラウド音声)", "🎙 已开启 AI 配音 (云端语音)")
 }

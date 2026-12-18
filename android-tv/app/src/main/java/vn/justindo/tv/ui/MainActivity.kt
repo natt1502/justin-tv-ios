@@ -21,12 +21,14 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vn.justindo.tv.BuildConfig
 import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.RemoteCompanionBridge
+import vn.justindo.tv.core.UpdateInfo
 import vn.justindo.tv.player.Intro
 
 class MainActivity : AppCompatActivity() {
@@ -50,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private var lastBackAt = 0L
     private var homeNeedsRefresh = false
     private var pendingDeepLinkQuery: String? = null
+    private lateinit var updateBadgeBtn: TextView
+    private var pendingUpdateInfo: UpdateInfo? = null
 
     private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -139,17 +143,7 @@ class MainActivity : AppCompatActivity() {
                     pendingDeepLinkQuery = null
                     openRemoteSearch(q)
                 }
-                if (AppUpdater.shouldRunSilentCheck(this@MainActivity)) {
-                    lifecycleScope.launch {
-                        val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
-                        res.onSuccess { info ->
-                            AppUpdater.markCheckedNow(this@MainActivity)
-                            if (info != null && !isFinishing && !isDestroyed) {
-                                AppUpdater.showUpdateDialog(this@MainActivity, lifecycleScope, info)
-                            }
-                        }
-                    }
-                }
+                checkOtaQuietly(delayForIntro = true)
             } else {
                 showLogin()
             }
@@ -193,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         AppUpdater.resumePendingInstallIfReady(this)
         if (!loggedIn) return
+        checkOtaQuietly(delayForIntro = false)
         when (activeTab) {
             Tab.HOME -> {
                 homeView.setAnimationsActive(true)
@@ -276,14 +271,57 @@ class MainActivity : AppCompatActivity() {
 
         val voiceBtn = UiStyles.createChipButton(this, "🎤", false) { startVoiceSearch() }
         val settingsBtn = UiStyles.createChipButton(this, I18n.tabSettings, false) { openSettings() }
+        updateBadgeBtn = UiStyles.createActionButton(this, I18n.otaBadge(""), primary = true) {
+            pendingUpdateInfo?.let { AppUpdater.showUpdateDialog(this, lifecycleScope, it) }
+        }.apply {
+            visibility = View.GONE
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        }
+        updateBadgeBtn.setOnKeyListener(downToContent)
         voiceBtn.setOnKeyListener(downToContent)
         settingsBtn.setOnKeyListener(downToContent)
 
+        bar.addView(updateBadgeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
         bar.addView(voiceBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = dp(8)
         })
         bar.addView(settingsBtn)
         return bar
+    }
+
+    private fun showUpdateBadge(info: UpdateInfo) {
+        pendingUpdateInfo = info
+        updateBadgeBtn.text = I18n.otaBadge(info.version)
+        updateBadgeBtn.visibility = View.VISIBLE
+    }
+
+    private fun checkOtaQuietly(delayForIntro: Boolean) {
+        AppUpdater.latestAvailable?.let { showUpdateBadge(it) }
+        if (!AppUpdater.shouldRunSilentCheck(this)) return
+        lifecycleScope.launch {
+            val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
+            res.onSuccess { info ->
+                AppUpdater.markCheckedNow(this@MainActivity)
+                if (info != null && !isFinishing && !isDestroyed) {
+                    showUpdateBadge(info)
+                    if (AppUpdater.shouldAutoPrompt(this@MainActivity, info.version)) {
+                        if (delayForIntro) {
+                            var waited = 0
+                            while (intro?.showing == true && waited < 24) {
+                                kotlinx.coroutines.delay(250L)
+                                waited++
+                            }
+                        }
+                        if (!isFinishing && !isDestroyed) {
+                            AppUpdater.showUpdateDialog(this@MainActivity, lifecycleScope, info)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun focusActiveTopTab() {

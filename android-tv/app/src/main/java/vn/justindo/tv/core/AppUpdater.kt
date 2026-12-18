@@ -49,9 +49,14 @@ object AppUpdater {
         "https://api.github.com/repos/natt1502/justin-tv/releases?per_page=10"
     private const val PRIMARY_ASSET_NAME = "justin-tv.apk"
     private const val LEGACY_ASSET_NAME = "justin-tv-rust.apk"
-    private const val CHECK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
+    private const val CHECK_INTERVAL_MS = 15L * 60 * 1_000L
     private const val PREF_LAST_CHECK = "ota_last_check_ms"
     private const val PREF_PENDING_APK = "ota_pending_apk_path"
+    private const val PREF_DISMISSED_VERSION = "ota_dismissed_version"
+
+    @Volatile
+    var latestAvailable: UpdateInfo? = null
+        private set
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -151,6 +156,26 @@ object AppUpdater {
             .apply()
     }
 
+    fun shouldAutoPrompt(version: String, dismissedVersion: String?): Boolean {
+        val clean = version.trim().removePrefix("v").removePrefix("V")
+        val dis = dismissedVersion?.trim()?.removePrefix("v")?.removePrefix("V")
+        return clean.isNotEmpty() && clean != dis
+    }
+
+    fun shouldAutoPrompt(context: Context, version: String): Boolean {
+        val dismissed = context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+            .getString(PREF_DISMISSED_VERSION, null)
+        return shouldAutoPrompt(version, dismissed)
+    }
+
+    fun markDismissedVersion(context: Context, version: String) {
+        val clean = version.trim().removePrefix("v").removePrefix("V")
+        context.getSharedPreferences("justin_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_DISMISSED_VERSION, clean)
+            .apply()
+    }
+
     suspend fun checkForUpdate(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(GITHUB_RELEASES_API)
@@ -163,6 +188,7 @@ object AppUpdater {
             }
             val body = resp.body?.string().orEmpty()
             val found = parseLatestRustRelease(body, currentVersion)
+            latestAvailable = found
             Log.i(TAG, "OTA check complete: current=$currentVersion, found=${found?.version ?: "up-to-date"}")
             found
         }
@@ -207,6 +233,7 @@ object AppUpdater {
             downloadAndInstall(context, scope, info)
         }
         val laterBtn = UiStyles.createActionButton(context, I18n.otaLater, primary = false) {
+            markDismissedVersion(context, info.version)
             dialog.dismiss()
         }
         installBtn.setOnKeyListener { _, keyCode, event ->

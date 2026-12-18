@@ -670,6 +670,13 @@ class DetailActivity : AppCompatActivity() {
             res.onSuccess { sr ->
                 quickPick = sr.quickPick
                 streams = sr.streams
+                val topHashes = (listOfNotNull(sr.quickPick?.takeIf { it.isTorrent }?.infoHash) +
+                    sr.streams.filter { it.isTorrent }.mapNotNull { it.infoHash })
+                    .distinct()
+                    .take(2)
+                if (topHashes.isNotEmpty()) {
+                    vn.justindo.tv.player.TorrentEngine.prefetchMetadata(this@DetailActivity, topHashes)
+                }
                 renderProviderChips()
                 streamEmpty.visibility = if (streams.isEmpty()) View.VISIBLE else View.GONE
                 if (autoQuickPlay) {

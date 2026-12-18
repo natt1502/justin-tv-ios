@@ -68,7 +68,9 @@ object TorrentEngine {
     private lateinit var metaDir: File
     private val worker = Executors.newSingleThreadExecutor()
     private val fetchExecutor = Executors.newFixedThreadPool(2)
+    private val prefetchExecutor = Executors.newFixedThreadPool(2)
     private val stateLock = Any()
+    @Volatile private var lastDhtSavedAtMs = 0L
 
     /** The torrent being played */
     private class Active(
@@ -187,11 +189,57 @@ object TorrentEngine {
             setInteger(settings_pack.int_types.max_out_request_queue.swigValue(), 200)
         }
         val s = SessionManager(false)
-        s.start(SessionParams(settings))
+        val stateFile = File(metaDir, "dht_session.state")
+        val params = if (stateFile.exists() && stateFile.length() in 64L..524_288L) {
+            runCatching {
+                SessionParams(stateFile.readBytes()).apply { setSettings(settings) }
+            }.getOrElse { SessionParams(settings) }
+        } else {
+            SessionParams(settings)
+        }
+        s.start(params)
         if (!s.isDhtRunning) s.startDht()
         session = s
         server = Server().also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true) }
         Log.i(TAG, "engine up, web server on ${server!!.listeningPort}, dhtRunning=${s.isDhtRunning}, dhtNodes=${s.dhtNodes()}")
+    }
+
+    private fun persistDhtStateIfReady(force: Boolean = false) {
+        val s = session ?: return
+        val mDir = if (::metaDir.isInitialized) metaDir else return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastDhtSavedAtMs < 5L * 60_000L) return
+        if (s.dhtNodes() < 20) return
+        lastDhtSavedAtMs = now
+        worker.execute {
+            runCatching {
+                val bytes = s.saveState()
+                if (bytes.size in 64..524_288) {
+                    val dst = File(mDir, "dht_session.state")
+                    val tmp = File(mDir, "dht_session.state.tmp.${System.nanoTime()}")
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(dst)) {
+                        dst.writeBytes(bytes)
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    fun prefetchMetadata(context: Context, hashes: List<String>) {
+        val mDir = File(context.applicationContext.cacheDir, "torrent-meta").apply { mkdirs() }
+        val targets = hashes.asSequence()
+            .map { it.trim().lowercase() }
+            .filter { it.length == 40 }
+            .distinct()
+            .take(2)
+            .toList()
+        for (h in targets) {
+            prefetchExecutor.execute {
+                runCatching { TorrentMetaCache.fetchAndCache(mDir, h) }
+            }
+        }
     }
 
     fun warmup(context: Context) {
@@ -247,19 +295,21 @@ object TorrentEngine {
                 append("magnet:?xt=urn:btih:").append(hash)
                 for (t in allTrackers) append("&tr=").append(java.net.URLEncoder.encode(t, "UTF-8"))
             }
-            // the torrent's file list and pieces, from cached metadata or peers (DHT and trackers)
+            // the torrent's file list and pieces: disk cache -> HTTP itorrents.org (~250ms) -> DHT fetchMagnet
             val cachedMeta = File(metaDir, "$hash.torrent")
-            val bytes = (if (cachedMeta.length() > 0) {
+            val bytes = (if (cachedMeta.length() > 32L) {
                 runCatching { cachedMeta.readBytes() }.getOrNull()
             } else {
                 null
-            }) ?: s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)?.also { data ->
-                runCatching {
-                    cachedMeta.writeBytes(data)
-                    val old = metaDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(30)
-                    old?.forEach { it.delete() }
+            }) ?: TorrentMetaCache.fetchAndCache(metaDir, hash)
+                ?: s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)?.also { data ->
+                    runCatching {
+                        cachedMeta.writeBytes(data)
+                        val old = metaDir.listFiles { f -> f.isFile && f.name.endsWith(".torrent") }
+                            ?.sortedByDescending { it.lastModified() }?.drop(40)
+                        old?.forEach { it.delete() }
+                    }
                 }
-            }
             if (synchronized(stateLock) { opening != hash }) return
             if (bytes == null) {
                 synchronized(stateLock) {
@@ -323,6 +373,7 @@ object TorrentEngine {
                 return
             }
             Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB), dhtNodes=${s.dhtNodes()}")
+            persistDhtStateIfReady(force = false)
         } catch (e: Exception) {
             Log.w(TAG, "couldn't open $hash", e)
             synchronized(stateLock) {
@@ -353,6 +404,7 @@ object TorrentEngine {
             prev
         } ?: return
         try { session?.remove(a.handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
+        persistDhtStateIfReady(force = true)
         worker.execute {
             runCatching { Thread.sleep(250L) }
             runCatching { a.sessionDir.deleteRecursively() }

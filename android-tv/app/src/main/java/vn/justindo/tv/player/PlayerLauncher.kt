@@ -102,6 +102,7 @@ object PlayerLauncher {
                     .put("source", s.source)
                     .put("start", s.start)
                     .put("score", s.score)
+                    .put("hashMatch", s.isHashMatch)
             )
         }
 

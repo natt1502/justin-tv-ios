@@ -99,6 +99,45 @@ pub fn score_stream(item: &StreamItem, is_low_gpu: bool) -> i32 {
         if item.has_embedded_sub_hint {
             score += 180;
         }
+        let meta_low = format!(
+            "{} {} {}",
+            item.title,
+            item.subtitle,
+            item.filename.as_deref().unwrap_or("")
+        )
+        .to_lowercase();
+        let is_fake = meta_low.contains("readme")
+            || meta_low
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == "sample");
+        if is_fake {
+            score -= 4000;
+        }
+        let is_cam = meta_low.contains("hdcam")
+            || meta_low.contains("camrip")
+            || meta_low.contains("telesync")
+            || meta_low
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == "cam" || w == "ts");
+        if is_cam {
+            score -= 600;
+        }
+        if let Some(bytes) = item.video_size {
+            if bytes > 0 && item.seeds > 0 {
+                let gb = (bytes as f64 / 1_073_741_824.0).max(0.25);
+                let density = item.seeds as f64 / gb;
+                if density >= 15.0 {
+                    score += 320;
+                } else if density >= 8.0 {
+                    score += 180;
+                } else if density >= 3.0 {
+                    score += 60;
+                }
+                if gb > 12.0 && item.seeds < 15 {
+                    score -= 700;
+                }
+            }
+        }
     } else if item.url.is_some() {
         score += 3000;
     }
@@ -1017,5 +1056,71 @@ mod tests {
         };
         assert_eq!(score_stream(&lt, false), 5200);
         assert_eq!(score_stream(&tm, false), 5250);
+    }
+
+    #[test]
+    fn test_score_stream_seeder_density_and_fake_torrent_filter() {
+        let fast_1080 = StreamItem {
+            id: "tor:fast".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "1080p WEB-DL".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            video_size: Some(2 * 1_073_741_824),
+            info_hash: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+            is_torrent: true,
+            seeds: 35,
+            ..Default::default()
+        };
+        let heavy_4k_low_seed = StreamItem {
+            id: "tor:4k".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "4K REMUX".to_string(),
+            quality: "4K".to_string(),
+            resolution_px: 2160,
+            video_size: Some(20 * 1_073_741_824),
+            info_hash: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string()),
+            is_torrent: true,
+            seeds: 10,
+            ..Default::default()
+        };
+        let heavy_1080_low_seed = StreamItem {
+            id: "tor:remux1080".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "1080p REMUX".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            video_size: Some(18 * 1_073_741_824),
+            info_hash: Some("cccccccccccccccccccccccccccccccccccccccc".to_string()),
+            is_torrent: true,
+            seeds: 8,
+            ..Default::default()
+        };
+        assert!(score_stream(&fast_1080, true) > score_stream(&heavy_4k_low_seed, true));
+        assert!(score_stream(&fast_1080, true) > score_stream(&heavy_1080_low_seed, true));
+
+        let fake_readme = StreamItem {
+            id: "tor:fake".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "1080p".to_string(),
+            filename: Some("Avengers.2026/readme/readme.mkv".to_string()),
+            is_torrent: true,
+            seeds: 50,
+            ..Default::default()
+        };
+        assert!(score_stream(&fake_readme, false) < 0);
+
+        let cam_rip = StreamItem {
+            id: "tor:cam".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "1080p HDCAM".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            video_size: Some(2 * 1_073_741_824),
+            is_torrent: true,
+            seeds: 35,
+            ..Default::default()
+        };
+        assert!(score_stream(&fast_1080, false) > score_stream(&cam_rip, false));
     }
 }

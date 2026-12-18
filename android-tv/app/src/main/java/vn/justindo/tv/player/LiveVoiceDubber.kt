@@ -4,12 +4,14 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.util.LruCache
 import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,14 +29,17 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import vn.justindo.tv.core.I18n
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 class LiveVoiceDubber(
     private val context: Context,
@@ -45,9 +51,10 @@ class LiveVoiceDubber(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
     private val client = OkHttpClient.Builder()
-        .connectTimeout(1500L, TimeUnit.MILLISECONDS)
+        .connectTimeout(2000L, TimeUnit.MILLISECONDS)
         .readTimeout(4500L, TimeUnit.MILLISECONDS)
         .writeTimeout(2000L, TimeUnit.MILLISECONDS)
+        .dns(DohOkHttpDns())
         .build()
 
     @Volatile var enabled: Boolean = prefs.getBoolean(KEY_ENABLED, false)
@@ -61,15 +68,26 @@ class LiveVoiceDubber(
     @Volatile private var playing = true
     @Volatile private var discoveredBaseUrl: String? = null
     @Volatile private var lanOfflineUntilMs: Long = 0L
+    @Volatile private var cloudOfflineUntilMs: Long = 0L
     @Volatile private var activeCall: Call? = null
     @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeMediaPlayer: MediaPlayer? = null
+    private val cloudMp3Cache = LruCache<String, ByteArray>(128)
     private var activeJob: Job? = null
     private var lastSpokenText = ""
     private var lastSpokenAtMs = 0L
-    private var fallbackNotified = false
+    private var modeNotified = ""
 
     @Volatile private var androidTts: TextToSpeech? = null
     @Volatile private var androidTtsReady = false
+    @Volatile private var ttsInitializing = false
+    @Volatile private var pendingTtsAction: ((TextToSpeech) -> Unit)? = null
+
+    fun resetLanBackoff() {
+        lanOfflineUntilMs = 0L
+        discoveredBaseUrl = null
+        modeNotified = ""
+    }
 
     fun setEnabled(on: Boolean) {
         if (enabled == on) return
@@ -78,6 +96,7 @@ class LiveVoiceDubber(
         if (!on) {
             stopCurrentSpeech()
         } else {
+            modeNotified = ""
             onStatusMessage(I18n.aiDubActiveToast(voice))
         }
     }
@@ -116,19 +135,34 @@ class LiveVoiceDubber(
 
         activeJob = scope.launch {
             try {
-                val baseUrl = resolveServerUrl()
-                val pcm = if (baseUrl != null && System.currentTimeMillis() >= lanOfflineUntilMs) {
+                // Tier 1: VieNeu-TTS LAN (when configured or discovered on LAN)
+                val baseUrl = if (System.currentTimeMillis() >= lanOfflineUntilMs) resolveServerUrl() else null
+                val pcm = if (baseUrl != null) {
                     val fetched = fetchLanWav(baseUrl, text, voice)
                     if (fetched == null && generation.get() == gen) {
                         lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
                     }
                     fetched
-                } else null
+                } else {
+                    if (baseUrl == null && System.currentTimeMillis() >= lanOfflineUntilMs) {
+                        lanOfflineUntilMs = System.currentTimeMillis() + LAN_OFFLINE_BACKOFF_MS
+                    }
+                    null
+                }
 
                 if (generation.get() != gen || closed || !enabled || !playing) return@launch
                 if (pcm != null) {
                     playPcmWithDucking(pcm, text.length, gen)
-                } else {
+                    return@launch
+                }
+
+                // Tier 2: Cloud Vietnamese TTS MP3 (works 100% with PC off & zero TV TTS packs)
+                if (System.currentTimeMillis() >= cloudOfflineUntilMs) {
+                    if (speakWithCloudTts(text, gen)) return@launch
+                }
+
+                // Tier 3: Android TextToSpeech fallback
+                if (generation.get() == gen && !closed && enabled && playing) {
                     speakWithAndroidFallback(text, gen)
                 }
             } catch (ce: CancellationException) {
@@ -160,8 +194,21 @@ class LiveVoiceDubber(
         activeCall?.cancel()
         activeCall = null
         stopAudioTrackOnly()
+        stopMediaPlayerOnly()
         runCatching { androidTts?.stop() }
         setExoVolume(1.0f)
+    }
+
+    private fun stopMediaPlayerOnly() {
+        val mp = activeMediaPlayer
+        activeMediaPlayer = null
+        if (mp != null) {
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        }
     }
 
     private fun stopAudioTrackOnly() {
@@ -195,12 +242,12 @@ class LiveVoiceDubber(
         val custom = prefs.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
         if (custom.isNotEmpty()) return custom.trimEnd('/')
         discoveredBaseUrl?.let { return it }
-        val found = withContext(Dispatchers.IO) { discoverLanServer(700) }
+        val found = withContext(Dispatchers.IO) { discoverLanServer(550) }
         if (found != null) {
             discoveredBaseUrl = found
             return found
         }
-        return DEFAULT_FALLBACK_URL
+        return null
     }
 
     private suspend fun fetchLanWav(baseUrl: String, text: String, chosenVoice: String): WavPcm? =
@@ -236,13 +283,13 @@ class LiveVoiceDubber(
             else -> 1.05f
         }
         val channelMask = if (wav.channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
-        val durationMs = ((wav.dataLength.toLong() * 1000L) /
-            (wav.sampleRate.toLong() * wav.channels.coerceAtLeast(1) * 2L) / speed).toLong().coerceAtLeast(120L)
+        val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(16_384)
 
         setExoVolume(duckPct / 100f)
         withContext(Dispatchers.IO) {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val fmt = AudioFormat.Builder()
@@ -253,19 +300,30 @@ class LiveVoiceDubber(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(fmt)
-                .setBufferSizeInBytes(wav.dataLength)
-                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            activeTrack = track
-            val wrote = track.write(wav.bytes, wav.dataOffset, wav.dataLength)
-            if (wrote <= 0 || generation.get() != gen || closed || !enabled || !playing) {
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
                 runCatching { track.release() }
-                if (activeTrack === track) activeTrack = null
                 return@withContext
             }
+            activeTrack = track
             runCatching { track.playbackParams = PlaybackParams().setSpeed(speed) }
             track.play()
-            delay(durationMs + 220L)
+            var offset = wav.dataOffset
+            val end = wav.dataOffset + wav.dataLength
+            val chunkSize = 8192
+            while (offset < end && generation.get() == gen && !closed && enabled && playing) {
+                val len = minOf(chunkSize, end - offset)
+                val wrote = track.write(wav.bytes, offset, len)
+                if (wrote <= 0) break
+                offset += wrote
+            }
+            if (generation.get() == gen && !closed && enabled && playing) {
+                val tailMs = ((minBuf.toLong() * 1000L) /
+                    (wav.sampleRate.toLong() * wav.channels.coerceAtLeast(1) * 2L)).coerceIn(80L, 450L)
+                delay(tailMs)
+            }
             if (activeTrack === track) {
                 activeTrack = null
                 runCatching {
@@ -277,9 +335,118 @@ class LiveVoiceDubber(
         restoreVolumeIfLatest(gen)
     }
 
+    private suspend fun fetchCloudTtsMp3(chunk: String): ByteArray? = withContext(Dispatchers.IO) {
+        cloudMp3Cache.get(chunk)?.let { return@withContext it }
+        val encoded = URLEncoder.encode(chunk, "UTF-8")
+        val req = Request.Builder()
+            .url("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=$encoded")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .build()
+        val call = client.newCall(req)
+        activeCall = call
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val bytes = resp.body?.bytes() ?: return@withContext null
+                if (bytes.size <= 256) return@withContext null
+                cloudMp3Cache.put(chunk, bytes)
+                bytes
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (activeCall === call) activeCall = null
+        }
+    }
+
+    private suspend fun speakWithCloudTts(text: String, gen: Long): Boolean {
+        val chunks = splitForCloudTts(text, 180)
+        if (chunks.isEmpty()) return false
+        val speed = when {
+            text.length > 110 -> 1.24f
+            text.length > 65 -> 1.16f
+            else -> 1.08f
+        }
+        val mp3Files = ArrayList<File>(chunks.size)
+        val cacheDir = File(context.cacheDir, "dub_tts").apply { mkdirs() }
+        for ((idx, chunk) in chunks.withIndex()) {
+            if (generation.get() != gen || closed || !enabled || !playing) return true
+            val bytes = fetchCloudTtsMp3(chunk)
+            if (bytes == null) {
+                cloudOfflineUntilMs = System.currentTimeMillis() + 30_000L
+                return false
+            }
+            val tmp = File(cacheDir, "c_${gen}_$idx.mp3")
+            runCatching { tmp.writeBytes(bytes) }.onFailure { return false }
+            mp3Files.add(tmp)
+        }
+        if (modeNotified != "cloud") {
+            modeNotified = "cloud"
+            onStatusMessage(I18n.aiDubCloudToast)
+        }
+        setExoVolume(duckPct / 100f)
+        try {
+            for (file in mp3Files) {
+                if (generation.get() != gen || closed || !enabled || !playing) break
+                playMp3File(file, speed, gen)
+            }
+        } finally {
+            mp3Files.forEach { runCatching { it.delete() } }
+            restoreVolumeIfLatest(gen)
+        }
+        return true
+    }
+
+    private suspend fun playMp3File(file: File, speed: Float, gen: Long) =
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                if (generation.get() != gen || closed || !enabled || !playing) {
+                    if (cont.isActive) cont.resume(Unit)
+                    return@post
+                }
+                stopMediaPlayerOnly()
+                val mp = MediaPlayer()
+                activeMediaPlayer = mp
+                try {
+                    mp.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    mp.setDataSource(file.absolutePath)
+                    mp.setOnPreparedListener { ready ->
+                        if (generation.get() != gen || closed || !enabled || !playing) {
+                            stopMediaPlayerOnly()
+                            if (cont.isActive) cont.resume(Unit)
+                            return@setOnPreparedListener
+                        }
+                        runCatching { ready.playbackParams = PlaybackParams().setSpeed(speed) }
+                        ready.start()
+                    }
+                    mp.setOnCompletionListener {
+                        if (activeMediaPlayer === mp) stopMediaPlayerOnly()
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                    mp.setOnErrorListener { _, _, _ ->
+                        if (activeMediaPlayer === mp) stopMediaPlayerOnly()
+                        if (cont.isActive) cont.resume(Unit)
+                        true
+                    }
+                    mp.prepareAsync()
+                } catch (_: Throwable) {
+                    stopMediaPlayerOnly()
+                    if (cont.isActive) cont.resume(Unit)
+                }
+                cont.invokeOnCancellation {
+                    mainHandler.post { stopMediaPlayerOnly() }
+                }
+            }
+        }
+
     private fun speakWithAndroidFallback(text: String, gen: Long) {
-        if (!fallbackNotified) {
-            fallbackNotified = true
+        if (modeNotified != "android") {
+            modeNotified = "android"
             onStatusMessage(I18n.aiDubFallbackToast)
         }
         ensureAndroidTts { tts ->
@@ -303,15 +470,33 @@ class LiveVoiceDubber(
             onReady(existing)
             return
         }
-        if (existing != null) return
+        pendingTtsAction = onReady
+        if (ttsInitializing) return
+        ttsInitializing = true
         mainHandler.post {
-            if (closed) return@post
+            if (closed) {
+                ttsInitializing = false
+                return@post
+            }
             var created: TextToSpeech? = null
             created = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS && !closed) {
-                    created?.language = Locale("vi", "VN")
+                ttsInitializing = false
+                val inst = created
+                val avail = if (status == TextToSpeech.SUCCESS && inst != null) {
+                    inst.isLanguageAvailable(Locale("vi", "VN"))
+                } else {
+                    TextToSpeech.LANG_NOT_SUPPORTED
+                }
+                if (status == TextToSpeech.SUCCESS && inst != null && avail >= TextToSpeech.LANG_AVAILABLE && !closed) {
+                    inst.language = Locale("vi", "VN")
                     androidTtsReady = true
-                    created?.let(onReady)
+                    val action = pendingTtsAction
+                    pendingTtsAction = null
+                    action?.invoke(inst)
+                } else {
+                    runCatching { inst?.shutdown() }
+                    androidTts = null
+                    androidTtsReady = false
                 }
             }
             androidTts = created
@@ -336,9 +521,39 @@ class LiveVoiceDubber(
         const val KEY_SERVER_URL = "ai_dub_server_url"
         const val DEFAULT_VOICE = "Hải Đăng"
         const val DEFAULT_DUCK_PCT = 35
-        private const val DEFAULT_FALLBACK_URL = "http://192.168.1.8:8765"
-        private const val LAN_OFFLINE_BACKOFF_MS = 20_000L
+        private const val LAN_OFFLINE_BACKOFF_MS = 60_000L
         private const val UDP_DISCOVER_PORT = 8766
+
+        fun splitForCloudTts(text: String, maxChars: Int = 180): List<String> {
+            val clean = text.trim()
+            if (clean.isEmpty()) return emptyList()
+            if (clean.length <= maxChars) return listOf(clean)
+            val out = ArrayList<String>()
+            var pos = 0
+            while (pos < clean.length) {
+                val rem = clean.length - pos
+                if (rem <= maxChars) {
+                    out.add(clean.substring(pos).trim())
+                    break
+                }
+                val end = pos + maxChars
+                val slice = clean.substring(pos, end)
+                val splitAt = listOf(
+                    slice.lastIndexOf('.'),
+                    slice.lastIndexOf('!'),
+                    slice.lastIndexOf('?'),
+                    slice.lastIndexOf('…'),
+                    slice.lastIndexOf(','),
+                    slice.lastIndexOf(' ')
+                ).firstOrNull { it >= maxChars / 3 }
+                val cut = if (splitAt != null) pos + splitAt + 1 else end
+                val part = clean.substring(pos, cut).trim()
+                if (part.isNotEmpty()) out.add(part)
+                pos = cut
+                while (pos < clean.length && clean[pos].isWhitespace()) pos++
+            }
+            return out
+        }
 
         val CURATED_VOICES = listOf(
             "Hải Đăng",

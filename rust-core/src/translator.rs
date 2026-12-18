@@ -72,6 +72,7 @@ static RE_VTT_TIME: Lazy<Regex> = Lazy::new(|| {
         .expect("vtt time regex")
 });
 static RE_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").expect("tag regex"));
+static RE_ASS_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"\{\\[^}]*\}").expect("ass tag regex"));
 
 const MAX_CACHE_ENTRIES: usize = 3000;
 const GTX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
@@ -171,7 +172,7 @@ pub fn needs_translation(text: &str, app_lang: &str) -> bool {
         return false;
     }
     let alpha_count = trimmed.chars().filter(|c| c.is_alphabetic()).count();
-    if alpha_count <= 2 {
+    if alpha_count <= 1 {
         return false;
     }
     match norm_app_lang(app_lang) {
@@ -673,8 +674,12 @@ pub fn parse_sub_cues(raw: &str) -> Vec<SrtCue> {
             i += 1;
             let mut body_lines = Vec::new();
             while i < lines.len() && !lines[i].trim().is_empty() {
-                let stripped = RE_TAG.replace_all(lines[i].trim(), "");
-                let clean = stripped.trim();
+                let no_ass = RE_ASS_TAG.replace_all(lines[i].trim(), "");
+                let stripped = RE_TAG.replace_all(&no_ass, "");
+                let clean = stripped
+                    .trim()
+                    .trim_matches(|c| c == '♪' || c == '♫')
+                    .trim();
                 if !clean.is_empty() {
                     body_lines.push(clean.to_string());
                 }
@@ -703,11 +708,17 @@ pub fn format_srt_cues(cues: &[SrtCue]) -> String {
 }
 
 pub fn prepare_live_cue_segments(raw: &str) -> (Vec<String>, bool) {
-    let cleaned_tags = RE_TAG.replace_all(raw, "");
+    let no_ass = RE_ASS_TAG.replace_all(raw, "");
+    let cleaned_tags = RE_TAG.replace_all(&no_ass, "");
     let normalized = cleaned_tags.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<String> = normalized
         .lines()
-        .map(|l| l.trim().to_string())
+        .map(|l| {
+            l.trim()
+                .trim_matches(|c| c == '♪' || c == '♫')
+                .trim()
+                .to_string()
+        })
         .filter(|l| !l.is_empty())
         .collect();
     if lines.is_empty() {
@@ -968,5 +979,17 @@ mod tests {
             dialog,
             vec!["- Are you ready?".to_string(), "- Always.".to_string()]
         );
+    }
+
+    #[test]
+    fn test_live_cue_strips_ass_tags_and_translates_short_dialogue() {
+        let (seg, is_d) = prepare_live_cue_segments("{\\an8}<i>Go!</i>");
+        assert!(!is_d);
+        assert_eq!(seg, vec!["Go!".to_string()]);
+        let (music_only, _) = prepare_live_cue_segments("{\\an8}♪ ♫");
+        assert!(music_only.is_empty());
+        assert!(needs_translation("No.", "vi"));
+        assert!(needs_translation("Go!", "vi"));
+        assert!(!needs_translation("A", "vi"));
     }
 }

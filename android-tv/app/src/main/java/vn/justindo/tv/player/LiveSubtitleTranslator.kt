@@ -14,6 +14,9 @@ import androidx.media3.exoplayer.text.TextOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,7 +47,7 @@ class LiveSubtitleTranslator(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
-    private val memCache = LruCache<String, String>(512)
+    private val memCache = LruCache<String, String>(2048)
     private var activeJob: Job? = null
     private var lastOriginal: CueGroup? = null
     private var notifiedFirst = false
@@ -102,31 +105,35 @@ class LiveSubtitleTranslator(
 
             var anyChanged = false
             var logSample: Pair<String, String>? = null
-            val outCues = ArrayList<Cue>(cueGroup.cues.size)
-
-            for (cue in cueGroup.cues) {
-                val raw = cue.text?.toString()?.trim().orEmpty()
-                if (raw.isEmpty()) {
-                    outCues.add(cue)
-                    continue
-                }
-                val cacheKey = "$targetLang|$raw"
-                val cached = memCache.get(cacheKey)
-                val finalText = if (cached != null) {
-                    if (cached != raw) anyChanged = true
-                    cached
-                } else {
-                    val offlineText = if (offlineEnabledProvider() && offlineTranslator != null) {
-                        offlineTranslator.translate(raw, sourceLangProvider(), targetLang)
-                    } else null
-                    if (offlineText != null) {
-                        memCache.put(cacheKey, offlineText)
-                        if (offlineText != raw) {
-                            anyChanged = true
-                            if (logSample == null) logSample = raw to offlineText
+            val translatedItems = coroutineScope {
+                cueGroup.cues.map { cue ->
+                    async {
+                        val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
+                        if (raw.isEmpty()) {
+                            return@async Triple(cue, false, null as Pair<String, String>?)
                         }
-                        offlineText
-                    } else {
+                        val cacheKey = "$targetLang|$raw"
+                        val cached = memCache.get(cacheKey)
+                        if (cached != null) {
+                            val changed = cached != raw
+                            return@async Triple(
+                                cue.buildUpon().setText(cached).build(),
+                                changed,
+                                if (changed) raw to cached else null
+                            )
+                        }
+                        val offlineText = if (offlineEnabledProvider() && offlineTranslator != null) {
+                            offlineTranslator.translate(raw, sourceLangProvider(), targetLang)
+                        } else null
+                        if (offlineText != null) {
+                            memCache.put(cacheKey, offlineText)
+                            val changed = offlineText != raw
+                            return@async Triple(
+                                cue.buildUpon().setText(offlineText).build(),
+                                changed,
+                                if (changed) raw to offlineText else null
+                            )
+                        }
                         val tr = withTimeoutOrNull(CUE_TIMEOUT_MS) {
                             try {
                                 JustinCore.translateCue(raw, targetLang)
@@ -138,17 +145,24 @@ class LiveSubtitleTranslator(
                         }
                         if (tr != null && tr.first.isNotBlank()) {
                             memCache.put(cacheKey, tr.first)
-                            if (tr.second) {
-                                anyChanged = true
-                                if (logSample == null) logSample = raw to tr.first
-                            }
-                            tr.first
+                            Triple(
+                                cue.buildUpon().setText(tr.first).build(),
+                                tr.second,
+                                if (tr.second) raw to tr.first else null
+                            )
                         } else {
-                            raw
+                            Triple(cue, false, null)
                         }
                     }
+                }.awaitAll()
+            }
+            val outCues = ArrayList<Cue>(translatedItems.size)
+            for ((outCue, changed, sample) in translatedItems) {
+                outCues.add(outCue)
+                if (changed) {
+                    anyChanged = true
+                    if (logSample == null && sample != null) logSample = sample
                 }
-                outCues.add(cue.buildUpon().setText(finalText).build())
             }
 
             fallbackJob.cancel()
@@ -170,7 +184,7 @@ class LiveSubtitleTranslator(
     private fun tryBuildFromCache(cues: List<Cue>, targetLang: String): List<Cue>? {
         val out = ArrayList<Cue>(cues.size)
         for (cue in cues) {
-            val raw = cue.text?.toString()?.trim().orEmpty()
+            val raw = stripAssTags(cue.text?.toString().orEmpty()).trim()
             if (raw.isEmpty()) {
                 out.add(cue)
                 continue
@@ -183,8 +197,11 @@ class LiveSubtitleTranslator(
 
     companion object {
         private const val TAG = "dxbi-aisub"
-        private const val HOLD_BEFORE_ORIGINAL_MS = 350L
+        private const val HOLD_BEFORE_ORIGINAL_MS = 850L
         private const val CUE_TIMEOUT_MS = 2200L
+        private val RE_ASS_INLINE = Regex("\\{\\\\[^}]*\\}")
+
+        private fun stripAssTags(raw: String): String = RE_ASS_INLINE.replace(raw, "")
 
         /** Bỏ qua các định dạng phụ đề dạng ảnh bitmap (PGS/VobSub/DVB) vì không có chuỗi văn bản để dịch */
         fun isTranslatableMime(sampleMime: String?, codecs: String?): Boolean {
