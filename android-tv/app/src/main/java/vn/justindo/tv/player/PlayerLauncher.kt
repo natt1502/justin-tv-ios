@@ -124,6 +124,7 @@ object PlayerLauncher {
             .put("subtitle", subtitleText)
             .put("poster", detail.poster.orEmpty())
             .put("background", detail.background.orEmpty())
+            .put("logo", detail.logo.orEmpty())
             .put("startMs", resumeMs)
             .put("resumeMs", resumeMs)
             .put("subtitleLanguage", effectiveSubLang)

@@ -123,6 +123,7 @@ class PlayerActivity : AppCompatActivity() {
     private val sound = SoundMode()
     private var hdmiPassthrough = false
     private lateinit var frameRateMatcher: DisplayFrameRate
+    private lateinit var loadingSplash: PlayerLoadingSplash
     private var liveTranslator: LiveSubtitleTranslator? = null
     private var voiceDubber: LiveVoiceDubber? = null
     private var companionCallbacks: PlayerCompanionCallbacks? = null
@@ -223,7 +224,13 @@ class PlayerActivity : AppCompatActivity() {
             val exo = player
             val waiting = exo == null || exo.playbackState == Player.STATE_BUFFERING || exo.playbackState == Player.STATE_IDLE
             val text = if (torrent && waiting) TorrentEngine.status() else null
-            if (text != null) {
+            if (::loadingSplash.isInitialized && loadingSplash.isVisible) {
+                loadingSplash.updateStatus(text)
+                if (torrentBannerVisible) {
+                    torrentBannerVisible = false
+                    seekFlash.visibility = View.GONE
+                }
+            } else if (text != null) {
                 torrentBannerVisible = true
                 seekFlash.text = text
                 seekFlash.visibility = View.VISIBLE
@@ -320,11 +327,11 @@ class PlayerActivity : AppCompatActivity() {
             .setDefaultRequestProperties(headers)
         val dataSource = online
 
-        // The TV's own decoders first, falling back to software ones when a format isn't supported
+        // Let Media3 pick sync queueing on API <= 30 (avoids Realtek/OEM OMX async flush deadlocks)
+        // and async queueing automatically on API 31+.
         val renderers = Renderers()
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .forceEnableMediaCodecAsynchronousQueueing()
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
@@ -341,6 +348,22 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         player = exo
         playerView.player = exo
+        loadingSplash = PlayerLoadingSplash(
+            root = findViewById(R.id.loading_splash),
+            backdrop = findViewById(R.id.loading_backdrop),
+            logoView = findViewById(R.id.loading_logo),
+            titleView = findViewById(R.id.loading_title),
+            statusView = findViewById(R.id.loading_status)
+        )
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+        loadingSplash.show(
+            backdropUrl = stream.optNullableString("background"),
+            posterUrl = stream.optNullableString("poster"),
+            logoUrl = stream.optNullableString("logo"),
+            imdbId = stream.optNullableString("imdbId"),
+            title = watchTitle,
+            initialStatus = if (torrent) I18n.torrentConnecting else null
+        )
         val accent = try { Color.parseColor(stream.optString("accent")) } catch (_: Exception) { Color.parseColor("#E50914") }
         zoom = PictureZoom(playerView)
         subtitlesOnScreen()
@@ -457,9 +480,22 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                if (::loadingSplash.isInitialized) {
+                    loadingSplash.dismiss {
+                        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    }
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && exo.videoFormat == null && ::loadingSplash.isInitialized) {
+                    loadingSplash.dismiss {
+                        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    }
+                }
                 if (state == Player.STATE_ENDED) finishWith(ended = true, next = upNextSeconds > 0 && !upNextDismissed)
-                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 5) {
+                if (state == Player.STATE_READY && torrent && !hashLookupStarted && !defaultSubtitlesOff && !userPickedTextTrack && appliedAutoSubTier < 50) {
                     hashLookupStarted = true
                     startLiveTorrentHashLookup(subtitleLanguage)
                 }
@@ -534,7 +570,7 @@ class PlayerActivity : AppCompatActivity() {
                     f.language?.takeUnless { it.isBlank() || it.equals("und", ignoreCase = true) } ?: f.label
                 }
                 val text = selectedTextFormats.map { Triple(it.id, it.language, it.label) }
-                if (text.isNotEmpty() && text != lastText && (!exo.isCurrentMediaItemLive || exo.isCurrentMediaItemSeekable)) {
+                if (shouldSeekForSubtitleChange(text, lastText, userPickedTextTrack) && (!exo.isCurrentMediaItemLive || exo.isCurrentMediaItemSeekable)) {
                     exo.seekTo(exo.currentPosition)
                 }
                 lastText = text
@@ -949,6 +985,7 @@ class PlayerActivity : AppCompatActivity() {
         if (PlaybackBus.player === this) PlaybackBus.player = null
         if (::controls.isInitialized) controls.release()
         if (::zoom.isInitialized) zoom.release()
+        if (::loadingSplash.isInitialized) loadingSplash.release()
         if (::frameRateMatcher.isInitialized) {
             val surf = (playerView.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
             frameRateMatcher.release(surf)
@@ -1262,6 +1299,11 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_STREAM = "stream"
         const val ROLE_FLAG_EXTERNAL_SUB = 1 shl 20
+        internal fun shouldSeekForSubtitleChange(
+            newText: List<Triple<String?, String?, String?>>,
+            lastText: List<Triple<String?, String?, String?>>,
+            userPicked: Boolean
+        ): Boolean = newText.isNotEmpty() && newText != lastText && (lastText.isNotEmpty() || userPicked)
         fun isExternalFormat(fmt: androidx.media3.common.Format): Boolean =
             (fmt.roleFlags and ROLE_FLAG_EXTERNAL_SUB) != 0 ||
             fmt.id?.let { it.startsWith("ext-sub:") || it.startsWith("addon:") || it.startsWith("stream:") } == true

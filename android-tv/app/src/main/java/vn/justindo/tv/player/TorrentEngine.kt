@@ -87,6 +87,7 @@ object TorrentEngine {
         val lastPiece: Int = ((offset + size - 1).coerceAtLeast(offset) / pieceLength.coerceAtLeast(1)).toInt()
         val windowPieces: Int = ((96L * 1024L * 1024L) / pieceLength.coerceAtLeast(1)).toInt().coerceIn(24, 160)
         private val unlocked = BooleanArray((lastPiece - firstPiece + 1).coerceAtLeast(1))
+        private var lastWindowPiece: Int = -1
         @Volatile var closed = false
 
         @Synchronized
@@ -103,6 +104,8 @@ object TorrentEngine {
         fun unlockWindow(fromPiece: Int) {
             if (closed) return
             val safeFrom = fromPiece.coerceIn(firstPiece, lastPiece)
+            if (safeFrom == lastWindowPiece) return
+            lastWindowPiece = safeFrom
             val newlyUnlocked = collectPiecesToUnlock(firstPiece, lastPiece, windowPieces, safeFrom, unlocked)
             for (p in newlyUnlocked) {
                 handle.piecePriority(p, Priority.DEFAULT)
@@ -467,7 +470,14 @@ object TorrentEngine {
             val n = minOf(len.toLong(), end - pos + 1, pieceEnd - pos).toInt()
             val file = raf ?: RandomAccessFile(a.path, "r").also { raf = it }
             file.seek(pos)
-            val got = file.read(b, off, n)
+            var got = file.read(b, off, n)
+            var retries = 0
+            while (got <= 0 && !a.closed && pos <= end && retries < 40) {
+                retries++
+                Thread.sleep(50)
+                file.seek(pos)
+                got = file.read(b, off, n)
+            }
             if (got > 0) pos += got
             return got
         }

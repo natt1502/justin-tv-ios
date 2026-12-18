@@ -540,4 +540,56 @@ class JustinJsonContractTest {
         assertEquals(200, middle.first())
         assertEquals(240, middle.last())
     }
+
+    @Test
+    fun testSubtitleSeekSkippedOnInitialLoadOnly() {
+        val en = listOf(Triple<String?, String?, String?>("1", "en", "English"))
+        val vi = listOf(Triple<String?, String?, String?>("2", "vi", "Vietnamese"))
+
+        assertFalse(vn.justindo.tv.player.PlayerActivity.shouldSeekForSubtitleChange(en, emptyList(), userPicked = false))
+        assertTrue(vn.justindo.tv.player.PlayerActivity.shouldSeekForSubtitleChange(en, emptyList(), userPicked = true))
+        assertTrue(vn.justindo.tv.player.PlayerActivity.shouldSeekForSubtitleChange(vi, en, userPicked = false))
+        assertFalse(vn.justindo.tv.player.PlayerActivity.shouldSeekForSubtitleChange(en, en, userPicked = true))
+    }
+
+    @Test
+    fun testLoadingSplashArtworkResolutionAndWallClockAnim() {
+        assertEquals(
+            "https://bg.example/1.jpg",
+            vn.justindo.tv.player.PlayerLoadingSplash.resolveBackdropUrl("https://bg.example/1.jpg", "https://p.example/1.jpg", "tt4154796")
+        )
+        assertEquals(
+            "https://p.example/1.jpg",
+            vn.justindo.tv.player.PlayerLoadingSplash.resolveBackdropUrl("", "https://p.example/1.jpg", "tt4154796")
+        )
+        assertEquals(
+            "https://images.metahub.space/background/medium/tt4154796/img",
+            vn.justindo.tv.player.PlayerLoadingSplash.resolveBackdropUrl(null, null, "tt4154796")
+        )
+        assertNull(vn.justindo.tv.player.PlayerLoadingSplash.resolveBackdropUrl(null, null, "tmdb:123"))
+
+        assertEquals(
+            "https://logo.example/1.png",
+            vn.justindo.tv.player.PlayerLoadingSplash.resolveLogoUrl("https://logo.example/1.png", "tt4154796")
+        )
+        assertEquals(
+            "https://images.metahub.space/logo/medium/tt4154796/img",
+            vn.justindo.tv.player.PlayerLoadingSplash.resolveLogoUrl("", "tt4154796")
+        )
+        assertNull(vn.justindo.tv.player.PlayerLoadingSplash.resolveLogoUrl(null, null))
+
+        assertTrue(vn.justindo.tv.player.PlayerLoadingSplash.computeBreathAlpha(0L) in 0.859f..0.861f)
+        assertTrue(vn.justindo.tv.player.PlayerLoadingSplash.computeBreathAlpha(1100L) in 0.999f..1.001f)
+        assertTrue(vn.justindo.tv.player.PlayerLoadingSplash.computeBreathScale(0L) in 0.984f..0.986f)
+        assertTrue(vn.justindo.tv.player.PlayerLoadingSplash.computeBreathScale(1100L) in 1.024f..1.026f)
+        assertEquals(1f, vn.justindo.tv.player.PlayerLoadingSplash.computeDismissAlpha(0L), 0.001f)
+        assertEquals(0f, vn.justindo.tv.player.PlayerLoadingSplash.computeDismissAlpha(320L), 0.001f)
+
+        val detail = vn.justindo.tv.core.MetaDetail.fromJson(
+            org.json.JSONObject(
+                """{"id":"tt4154796","type":"movie","name":"Avengers","logo":"https://images.metahub.space/logo/medium/tt4154796/img"}"""
+            )
+        )
+        assertEquals("https://images.metahub.space/logo/medium/tt4154796/img", detail.logo)
+    }
 }
