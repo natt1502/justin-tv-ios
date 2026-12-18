@@ -492,4 +492,52 @@ class JustinJsonContractTest {
         )
         assertNull(withoutTrailer.trailerYtId)
     }
+
+    @Test
+    fun testIntroWallClockProgressAndFade() {
+        assertEquals(0f, vn.justindo.tv.player.Intro.computeProgress(0L), 0.0001f)
+        assertEquals(0.5f, vn.justindo.tv.player.Intro.computeProgress(1425L), 0.001f)
+        assertEquals(1f, vn.justindo.tv.player.Intro.computeProgress(2850L), 0.0001f)
+        assertEquals(1f, vn.justindo.tv.player.Intro.computeProgress(5000L), 0.0001f)
+
+        assertEquals(1f, vn.justindo.tv.player.Intro.computeFadeAlpha(0L), 0.0001f)
+        val midAlpha = vn.justindo.tv.player.Intro.computeFadeAlpha(175L)
+        assertTrue(midAlpha in 0.1f..0.5f)
+        assertEquals(0f, vn.justindo.tv.player.Intro.computeFadeAlpha(350L), 0.0001f)
+    }
+
+    @Test
+    fun testTorrentUnlockWindowSurvivesTailCueSeek() {
+        val unlocked = BooleanArray(501)
+        val head = vn.justindo.tv.player.TorrentEngine.collectPiecesToUnlock(
+            firstPiece = 0,
+            lastPiece = 500,
+            windowPieces = 40,
+            fromPiece = 0,
+            unlocked = unlocked
+        )
+        assertEquals(41, head.size)
+        assertEquals(0, head.first())
+        assertEquals(40, head.last())
+
+        val tail = vn.justindo.tv.player.TorrentEngine.collectPiecesToUnlock(
+            firstPiece = 0,
+            lastPiece = 500,
+            windowPieces = 40,
+            fromPiece = 499,
+            unlocked = unlocked
+        )
+        assertEquals(listOf(499, 500), tail)
+
+        val middle = vn.justindo.tv.player.TorrentEngine.collectPiecesToUnlock(
+            firstPiece = 0,
+            lastPiece = 500,
+            windowPieces = 40,
+            fromPiece = 200,
+            unlocked = unlocked
+        )
+        assertEquals(41, middle.size)
+        assertEquals(200, middle.first())
+        assertEquals(240, middle.last())
+    }
 }

@@ -3,9 +3,6 @@ package vn.justindo.tv.player
 import android.app.Activity
 import vn.justindo.tv.R
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,9 +15,9 @@ import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import androidx.core.content.res.ResourcesCompat
 import org.json.JSONObject
@@ -37,10 +34,12 @@ import kotlin.math.sin
 class Intro(private val activity: Activity, private val parent: FrameLayout, private val isContentReady: () -> Boolean, private val onReveal: () -> Unit) {
 
     private val main = Handler(Looper.getMainLooper())
+    private val choreographer = Choreographer.getInstance()
     private var player: MediaPlayer? = null
     private var overlay: FrameLayout? = null
     private var canvasView: IntroCanvasView? = null
-    private var animator: ValueAnimator? = null
+    private var introFrameCallback: Choreographer.FrameCallback? = null
+    private var fadeFrameCallback: Choreographer.FrameCallback? = null
     private var done = false
     private var revealing = false
     private var webShown = false
@@ -78,25 +77,31 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
             }
         }
 
-        animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2850L
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                val p = anim.animatedValue as Float
+        val startMs = SystemClock.uptimeMillis()
+        val cb = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (done) {
+                    introFrameCallback = null
+                    return
+                }
+                val elapsed = SystemClock.uptimeMillis() - startMs
+                val p = computeProgress(elapsed, INTRO_DURATION_MS)
                 if (p >= 0.65f && !webShown) {
                     webShown = true
                     onReveal()
                 }
                 view.progress = p
                 view.invalidate()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
+                if (elapsed < INTRO_DURATION_MS) {
+                    choreographer.postFrameCallback(this)
+                } else {
+                    introFrameCallback = null
                     if (!done) finish()
                 }
-            })
-            start()
+            }
         }
+        introFrameCallback = cb
+        choreographer.postFrameCallback(cb)
         main.postDelayed({ finish() }, 7500L) // safety net
     }
 
@@ -107,12 +112,13 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
         done = true
         revealing = true
         main.removeCallbacksAndMessages(null)
-        animator?.cancel()
-        animator = null
+        introFrameCallback?.let { choreographer.removeFrameCallback(it) }
+        introFrameCallback = null
+        fadeFrameCallback?.let { choreographer.removeFrameCallback(it) }
+        fadeFrameCallback = null
         canvasView?.stopShimmer()
         releaseAudio()
         overlay?.let { box ->
-            box.animate().cancel()
             runCatching { parent.removeView(box) }
         }
         overlay = null
@@ -134,8 +140,8 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
         }
         if (done) return
         done = true
-        animator?.cancel()
-        animator = null
+        introFrameCallback?.let { choreographer.removeFrameCallback(it) }
+        introFrameCallback = null
         if (immediate) {
             releaseAudio()
             reveal()
@@ -165,23 +171,45 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
         }
         canvasView?.stopShimmer()
         val box = overlay ?: return
-        box.animate()
-            .alpha(0f)
-            .setDuration(300L)
-            .setInterpolator(DecelerateInterpolator())
-            .withEndAction {
-                releaseAudio()
-                parent.removeView(box)
-                overlay = null
-                canvasView = null
-            }.start()
+        fadeFrameCallback?.let { choreographer.removeFrameCallback(it) }
+        val fadeStart = SystemClock.uptimeMillis()
+        val cb = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (overlay == null) {
+                    fadeFrameCallback = null
+                    return
+                }
+                val elapsed = SystemClock.uptimeMillis() - fadeStart
+                box.alpha = computeFadeAlpha(elapsed, FADE_DURATION_MS)
+                if (elapsed < FADE_DURATION_MS) {
+                    choreographer.postFrameCallback(this)
+                } else {
+                    fadeFrameCallback = null
+                    releaseAudio()
+                    runCatching { parent.removeView(box) }
+                    overlay = null
+                    canvasView = null
+                }
+            }
+        }
+        fadeFrameCallback = cb
+        choreographer.postFrameCallback(cb)
     }
 
     private class IntroCanvasView(context: Context, private val accent: Int) : View(context) {
         var progress = 0f
         var waitingForPage = false
         private var shimmerPhase = 0f
-        private var shimmerAnim: ValueAnimator? = null
+        private var shimmerRunning = false
+        private var shimmerStartMs = 0L
+        private val shimmerTicker = object : Runnable {
+            override fun run() {
+                if (!shimmerRunning) return
+                shimmerPhase = ((SystemClock.uptimeMillis() - shimmerStartMs) % 900L) / 900f
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
 
         private val bebas: Typeface = try {
             ResourcesCompat.getFont(context, R.font.bebas_neue) ?: Typeface.DEFAULT_BOLD
@@ -278,22 +306,15 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
         private val glintMatrix = Matrix()
 
         fun startShimmer() {
-            if (shimmerAnim != null) return
-            shimmerAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 900L
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = LinearInterpolator()
-                addUpdateListener {
-                    shimmerPhase = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
+            if (shimmerRunning) return
+            shimmerRunning = true
+            shimmerStartMs = SystemClock.uptimeMillis()
+            postOnAnimation(shimmerTicker)
         }
 
         fun stopShimmer() {
-            shimmerAnim?.cancel()
-            shimmerAnim = null
+            shimmerRunning = false
+            removeCallbacks(shimmerTicker)
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -467,6 +488,17 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
 
     companion object {
         private const val BRAND_TEXT = "JUSTIN TV"
+        internal const val INTRO_DURATION_MS = 2850L
+        internal const val FADE_DURATION_MS = 350L
+
+        internal fun computeProgress(elapsedMs: Long, durationMs: Long = INTRO_DURATION_MS): Float =
+            if (durationMs <= 0L) 1f else (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+        internal fun computeFadeAlpha(elapsedMs: Long, durationMs: Long = FADE_DURATION_MS): Float {
+            val t = computeProgress(elapsedMs, durationMs)
+            val eased = 1f - (1f - t) * (1f - t)
+            return (1f - eased).coerceIn(0f, 1f)
+        }
 
         private val ACCENTS = mapOf(
             "red" to 0xFFE50914.toInt(),

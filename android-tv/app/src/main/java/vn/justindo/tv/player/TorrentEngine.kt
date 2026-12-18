@@ -71,7 +71,14 @@ object TorrentEngine {
     private val stateLock = Any()
 
     /** The torrent being played */
-    private class Active(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val file: Int, val path: File) {
+    private class Active(
+        val hash: String,
+        val handle: TorrentHandle,
+        val info: TorrentInfo,
+        val file: Int,
+        val path: File,
+        val sessionDir: File
+    ) {
         val offset: Long = info.files().fileOffset(file)
         val size: Long = info.files().fileSize(file)
         val pieceLength: Int = info.pieceLength()
@@ -79,20 +86,26 @@ object TorrentEngine {
         val firstPiece: Int = (offset / pieceLength.coerceAtLeast(1)).toInt()
         val lastPiece: Int = ((offset + size - 1).coerceAtLeast(offset) / pieceLength.coerceAtLeast(1)).toInt()
         val windowPieces: Int = ((96L * 1024L * 1024L) / pieceLength.coerceAtLeast(1)).toInt().coerceIn(24, 160)
-        @Volatile var unlockedUntil: Int = -1
+        private val unlocked = BooleanArray((lastPiece - firstPiece + 1).coerceAtLeast(1))
         @Volatile var closed = false
+
+        @Synchronized
+        fun markTailUnlocked() {
+            if (closed) return
+            val tailStart = maxOf(firstPiece, lastPiece - 2)
+            for (p in tailStart..lastPiece) {
+                val idx = p - firstPiece
+                if (idx in unlocked.indices) unlocked[idx] = true
+            }
+        }
 
         @Synchronized
         fun unlockWindow(fromPiece: Int) {
             if (closed) return
             val safeFrom = fromPiece.coerceIn(firstPiece, lastPiece)
-            val targetEnd = minOf(lastPiece, safeFrom + windowPieces)
-            if (targetEnd > unlockedUntil) {
-                val startUnlock = maxOf(safeFrom, unlockedUntil + 1)
-                for (p in startUnlock..targetEnd) {
-                    handle.piecePriority(p, Priority.DEFAULT)
-                }
-                unlockedUntil = targetEnd
+            val newlyUnlocked = collectPiecesToUnlock(firstPiece, lastPiece, windowPieces, safeFrom, unlocked)
+            for (p in newlyUnlocked) {
+                handle.piecePriority(p, Priority.DEFAULT)
             }
             handle.piecePriority(safeFrom, Priority.TOP_PRIORITY)
             for (p in (safeFrom + 1)..minOf(lastPiece, safeFrom + 3)) {
@@ -103,6 +116,26 @@ object TorrentEngine {
                 handle.setPieceDeadline(p, 150 + (p - safeFrom) * 120)
             }
         }
+    }
+
+    internal fun collectPiecesToUnlock(
+        firstPiece: Int,
+        lastPiece: Int,
+        windowPieces: Int,
+        fromPiece: Int,
+        unlocked: BooleanArray
+    ): List<Int> {
+        val safeFrom = fromPiece.coerceIn(firstPiece, lastPiece)
+        val targetEnd = minOf(lastPiece, safeFrom + windowPieces)
+        val newlyUnlocked = ArrayList<Int>()
+        for (p in safeFrom..targetEnd) {
+            val idx = p - firstPiece
+            if (idx in unlocked.indices && !unlocked[idx]) {
+                unlocked[idx] = true
+                newlyUnlocked.add(p)
+            }
+        }
+        return newlyUnlocked
     }
 
     @Volatile private var active: Active? = null
@@ -243,10 +276,12 @@ object TorrentEngine {
                 return
             }
             if (synchronized(stateLock) { opening != hash }) return
-            // only the file being watched is downloaded
+            // only the file being watched is downloaded into an isolated session directory
+            val saveDir = File(dir, "${hash}_${System.nanoTime()}").apply { mkdirs() }
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
-            s.download(info, dir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+            s.download(info, saveDir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
             val handle = s.find(Sha1Hash.parseHex(hash)) ?: run {
+                runCatching { saveDir.deleteRecursively() }
                 synchronized(stateLock) { if (opening == hash) failure = I18n.torrentInitError }
                 return
             }
@@ -255,7 +290,7 @@ object TorrentEngine {
             for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
             handle.forceReannounce()
             handle.forceDHTAnnounce()
-            val a = Active(hash, handle, info, pick, File(dir, files.filePath(pick)))
+            val a = Active(hash, handle, info, pick, File(saveDir, files.filePath(pick)), saveDir)
             val farStart = a.firstPiece + a.windowPieces + 1
             val farEnd = a.lastPiece - 3
             if (farStart <= farEnd) {
@@ -268,6 +303,7 @@ object TorrentEngine {
                 handle.piecePriority(p, Priority.TOP_PRIORITY)
                 handle.setPieceDeadline(p, 400)
             }
+            a.markTailUnlocked()
             a.unlockWindow(a.firstPiece)
             val accepted = synchronized(stateLock) {
                 if (opening != hash) {
@@ -280,6 +316,7 @@ object TorrentEngine {
             if (!accepted) {
                 a.closed = true
                 try { s.remove(handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
+                runCatching { saveDir.deleteRecursively() }
                 return
             }
             Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB), dhtNodes=${s.dhtNodes()}")
@@ -291,16 +328,19 @@ object TorrentEngine {
         }
     }
 
-    // Stremio sends the file to play; when it doesn't, the biggest video file is the film/episode
+    // Stremio sends the file to play; when it doesn't, the biggest non-sample video file is the film/episode
     private fun chooseFile(info: TorrentInfo, nameHint: String): Int {
         val files = info.files()
         val videos = (0 until files.numFiles()).filter { Regex("""\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|flv)$""", RegexOption.IGNORE_CASE).containsMatchIn(files.fileName(it)) }
-        val pool = videos.ifEmpty { (0 until files.numFiles()).toList() }
+        val nonSampleVideos = videos.filter {
+            !Regex("""(^|[/\\._ -])sample([/\\._ -]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(files.fileName(it))
+        }
+        val pool = nonSampleVideos.ifEmpty { videos }.ifEmpty { (0 until files.numFiles()).toList() }
         val hinted = if (nameHint.isNotBlank()) pool.filter { files.fileName(it).contains(nameHint, ignoreCase = true) } else emptyList()
         return (hinted.ifEmpty { pool }).maxByOrNull { files.fileSize(it) } ?: 0
     }
 
-    /** Stops the download and deletes it */
+    /** Stops the download and deletes only its isolated session directory */
     fun close() {
         val a = synchronized(stateLock) {
             opening = null
@@ -310,7 +350,14 @@ object TorrentEngine {
             prev
         } ?: return
         try { session?.remove(a.handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
-        worker.execute { if (active == null) runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } } }
+        worker.execute {
+            runCatching { Thread.sleep(250L) }
+            runCatching { a.sessionDir.deleteRecursively() }
+            val idle = synchronized(stateLock) { active == null && opening == null }
+            if (idle) {
+                runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
+            }
+        }
         Log.i(TAG, "closed ${a.hash}")
     }
 
@@ -323,7 +370,8 @@ object TorrentEngine {
             val peers = st.numPeers()
             val rate = st.downloadPayloadRate() / 1048576.0
             val elapsed = System.currentTimeMillis() - a.startedAtMs
-            val weak = elapsed >= 12_000L && peers in 0..3 && rate < 0.35 && st.totalPayloadDownload() < 4L * 1024L * 1024L
+            val stalled = elapsed >= 12_000L && rate < 0.15 && peers <= 5
+            val weak = stalled || (elapsed >= 12_000L && peers in 0..3 && rate < 0.35 && st.totalPayloadDownload() < 4L * 1024L * 1024L)
             I18n.torrentPeers(peers, rate, weak)
         } catch (_: Exception) { null }
     }

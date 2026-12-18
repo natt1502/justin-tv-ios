@@ -1,6 +1,12 @@
-# PROGRESS — Justin TV (`v3.6.1` · Đổi tên chính thức & bỏ nhánh WebView cũ)
+# PROGRESS — Justin TV (`v3.6.2` · Sửa Intro bỏ qua khi TV tắt animation)
 
 ## Trạng thái hiện tại (`2026-12-18`)
+- **Bản `v3.6.2` (`versionCode=30602`) — Sửa triệt để lỗi Intro lướt nhanh khi TV tắt animation & 3 lỗi kẹt/race trong `TorrentEngine`:**
+  - Thay `ValueAnimator` / `ViewPropertyAnimator` trong [Intro.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/Intro.kt) bằng `Choreographer.FrameCallback` + `SystemClock.uptimeMillis()` (2850 ms khớp `intro_sound.ogg` + 350 ms fade-out) và `postOnAnimation` cho thanh shimmer chờ mạng.
+  - Sửa 3 lỗi trong [TorrentEngine.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/TorrentEngine.kt): thay `unlockedUntil` bằng mảng `unlocked` không bị khóa chết khi ExoPlayer đọc `Cues` cuối file MKV, tách thư mục tải riêng `${hash}_${nanoTime}` tránh `close()` xóa nhầm khi mở lại nhanh, và cảnh báo `"nguồn yếu"` cả khi torrent đứng tốc độ sau khi tải > 4 MB.
+  - Bổ sung unit test `testIntroWallClockProgressAndFade` và `testTorrentUnlockWindowSurvivesTailCueSeek` trong [JustinJsonContractTest.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/test/java/vn/justindo/tv/JustinJsonContractTest.kt).
+
+## Lịch sử trước đó (`v3.6.1`)
 - **Bản `v3.6.1` (`versionCode=30601`) — Đổi tên hiển thị từ `Justin TV Rust` sang `Justin TV` & chuẩn hóa OTA:**
   - Cập nhật `android:label` / `app_name` / tiêu đề Cài đặt sang `Justin TV` ([AndroidManifest.xml](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/AndroidManifest.xml), [strings.xml](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/res/values/strings.xml), [I18n.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/I18n.kt)).
   - Cập nhật [AppUpdater.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/AppUpdater.kt) ưu tiên tải asset `justin-tv.apk` (chỉ nhận bản `v3+`, bỏ qua `v2.x` WebView cũ) và dự phòng `justin-tv-rust.apk`; giữ nguyên `applicationId = "vn.justindo.tv"` và chữ ký `CN=Justin Do` để cập nhật đè không mất dữ liệu.
