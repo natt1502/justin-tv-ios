@@ -316,6 +316,37 @@ object JustinCore {
         )
         return d.optBoolean("synced", false)
     }
+
+    data class RemoteHubInfo(
+        val running: Boolean,
+        val port: Int,
+        val url: String,
+        val qrMatrix: List<String>
+    )
+
+    suspend fun startRemoteHub(port: Int = 8787): RemoteHubInfo {
+        val d = call("remote_hub_start", JSONObject().put("port", port))
+        return parseRemoteHubInfo(d)
+    }
+
+    suspend fun remoteHubInfo(): RemoteHubInfo = parseRemoteHubInfo(call("remote_hub_info"))
+
+    private fun parseRemoteHubInfo(d: JSONObject): RemoteHubInfo {
+        val arr = d.optJSONArray("qrMatrix")
+        val rows = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    add(arr.optString(i, ""))
+                }
+            }
+        }
+        return RemoteHubInfo(
+            running = d.optBoolean("running", false),
+            port = d.optInt("port", 8787),
+            url = d.optSafeString("url"),
+            qrMatrix = rows
+        )
+    }
 }
 
 class CoreException(val code: String, override val message: String) : Exception(message)

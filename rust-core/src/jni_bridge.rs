@@ -29,11 +29,13 @@ pub struct CoreRuntime {
     pub client: reqwest::Client,
     pub auth: AuthCloud,
     pub cache: DiskCache,
+    pub data_dir: PathBuf,
     pub low_gpu: AtomicBool,
     pub lang: RwLock<String>,
 }
 
 static RUNTIME: OnceLock<CoreRuntime> = OnceLock::new();
+static REMOTE_HUB: OnceLock<Arc<justin_remote_core::web_hub::HubContext>> = OnceLock::new();
 
 pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static CoreRuntime, String> {
     if let Some(rt) = RUNTIME.get() {
@@ -56,12 +58,13 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
 
     let cache = DiskCache::new(&data_dir);
     init_translation_cache(&data_dir);
-    let auth = AuthCloud::new(data_dir, client.clone());
+    let auth = AuthCloud::new(data_dir.clone(), client.clone());
     let core = CoreRuntime {
         rt: tokio_rt,
         client,
         auth,
         cache,
+        data_dir,
         low_gpu: AtomicBool::new(is_low_gpu),
         lang: RwLock::new("vi".to_string()),
     };
@@ -485,6 +488,39 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 Err(msg) => {
                     ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg }))
                 }
+            }
+        }
+        "remote_hub_start" => {
+            let port = p.get("port").and_then(|v| v.as_u64()).unwrap_or(8787) as u16;
+            let hub = if let Some(existing) = REMOTE_HUB.get() {
+                existing.clone()
+            } else {
+                let remote_dir = core.data_dir.join("remote");
+                match justin_remote_core::web_hub::HubContext::init(&remote_dir, port, true) {
+                    Ok(ctx) => {
+                        let arc = Arc::new(ctx);
+                        if REMOTE_HUB.set(arc.clone()).is_ok() {
+                            let srv = arc.clone();
+                            core.rt.spawn(async move {
+                                let _ = justin_remote_core::web_hub::serve(srv).await;
+                            });
+                        }
+                        REMOTE_HUB.get().cloned().unwrap_or(arc)
+                    }
+                    Err(e) => return err_json("REMOTE_HUB_ERR", &e.to_string()),
+                }
+            };
+            let url = hub.hub_url();
+            let qr = justin_remote_core::web_hub::qr_matrix(&url);
+            ok_json(json!({ "running": true, "port": hub.port, "url": url, "qrMatrix": qr }))
+        }
+        "remote_hub_info" => {
+            if let Some(hub) = REMOTE_HUB.get() {
+                let url = hub.hub_url();
+                let qr = justin_remote_core::web_hub::qr_matrix(&url);
+                ok_json(json!({ "running": true, "port": hub.port, "url": url, "qrMatrix": qr }))
+            } else {
+                ok_json(json!({ "running": false, "port": 8787, "url": "", "qrMatrix": [] }))
             }
         }
         other => err_json("UNKNOWN_CMD", &format!("Lệnh không hỗ trợ: {other}")),

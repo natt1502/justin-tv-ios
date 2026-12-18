@@ -1,6 +1,6 @@
 [package]
 name = "justin_core"
-version = "3.5.3"
+version = "3.6.0"
 edition = "2021"
 description = "Lõi Rust thuần cho Justin TV (Stremio Cloud, Catalog, Stream Resolver, HLS AdBlock, Subtitles, JNI)"
 
@@ -19,6 +19,7 @@ url = "2"
 regex = "1"
 once_cell = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+justin-remote-core = { path = "../../justin-remote-rust/crates/justin-remote-core", default-features = false }
 
 [profile.release]
 lto = true

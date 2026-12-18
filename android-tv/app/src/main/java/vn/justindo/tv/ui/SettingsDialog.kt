@@ -3,7 +3,10 @@ package vn.justindo.tv.ui
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.text.SpannableString
@@ -325,6 +328,9 @@ object SettingsDialog {
             dialog.dismiss()
             AddonsDialog.show(context, scope, onAddonsRefreshed)
         }
+        val iphoneRemoteBtn = UiStyles.createActionButton(context, I18n.iphoneRemoteRow, primary = false) {
+            showIphoneRemoteQrDialog(context, scope)
+        }
 
         lateinit var refreshBtn: TextView
         refreshBtn = UiStyles.createActionButton(context, I18n.syncAddonsBtn, primary = false) {
@@ -421,6 +427,7 @@ object SettingsDialog {
             bottomMargin = context.dp(6)
         })
         root.addView(manageAddonsBtn, lp)
+        root.addView(iphoneRemoteBtn, lp)
         root.addView(adBlockBtn, lp)
         root.addView(splashBtn, lp)
         root.addView(refreshBtn, lp)
@@ -640,5 +647,85 @@ object SettingsDialog {
         dlg.window?.setGravity(Gravity.CENTER)
         dlg.show()
         testBtn.post { testBtn.requestFocus() }
+    }
+
+    private fun showIphoneRemoteQrDialog(context: Context, scope: CoroutineScope) {
+        val dlg = Dialog(context)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(context.dp(24), context.dp(22), context.dp(24), context.dp(20))
+            background = UiStyles.pillDrawable(context, UiColors.BG_SURFACE, UiColors.BORDER_SUBTLE, 1, 16)
+        }
+        val title = TextView(context).apply {
+            text = I18n.iphoneRemoteTitle
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiColors.TEXT_PRIMARY)
+        }
+        val hint = TextView(context).apply {
+            text = I18n.iphoneRemoteHint
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(UiColors.TEXT_SECONDARY)
+            gravity = Gravity.CENTER
+            setPadding(0, context.dp(8), 0, context.dp(12))
+        }
+        val qrView = android.widget.ImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(context.dp(210), context.dp(210)).apply {
+                bottomMargin = context.dp(10)
+            }
+        }
+        val urlText = TextView(context).apply {
+            text = "…"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, context.dp(14))
+        }
+        val close = UiStyles.createActionButton(context, I18n.close, primary = true) { dlg.dismiss() }
+        root.addView(title)
+        root.addView(hint)
+        root.addView(qrView)
+        root.addView(urlText)
+        root.addView(close)
+        dlg.setContentView(root)
+        dlg.window?.setLayout(context.dp(460), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dlg.show()
+        close.post { close.requestFocus() }
+
+        scope.launch {
+            val info = runCatchingCancellable {
+                val cur = JustinCore.remoteHubInfo()
+                if (cur.running && cur.url.isNotBlank()) cur else JustinCore.startRemoteHub(8787)
+            }.getOrNull() ?: return@launch
+            urlText.text = info.url
+            renderQrBitmap(info.qrMatrix)?.let { qrView.setImageBitmap(it) }
+        }
+    }
+
+    private fun renderQrBitmap(rows: List<String>): Bitmap? {
+        val n = rows.size
+        if (n <= 0) return null
+        val scale = 8
+        val quiet = 2
+        val size = (n + quiet * 2) * scale
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+        for (y in 0 until n) {
+            val row = rows[y]
+            for (x in 0 until minOf(n, row.length)) {
+                if (row[x] == '1') {
+                    val left = ((x + quiet) * scale).toFloat()
+                    val top = ((y + quiet) * scale).toFloat()
+                    canvas.drawRect(left, top, left + scale, top + scale, paint)
+                }
+            }
+        }
+        return bmp
     }
 }

@@ -9,6 +9,7 @@ import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.RemoteCompanionServer
 import vn.justindo.tv.player.TorrentEngine
 
 class JustinApp : Application() {
@@ -23,5 +24,7 @@ class JustinApp : Application() {
         JustinCore.setLanguageSync(lang.code)
         TorrentEngine.warmup(this)
         appScope.launch { AppUpdater.cleanupOldApks(this@JustinApp) }
+        appScope.launch { runCatching { JustinCore.startRemoteHub(8787) } }
+        appScope.launch { runCatching { RemoteCompanionServer.start(this@JustinApp, 8788) } }
     }
 }

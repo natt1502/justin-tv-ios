@@ -1,6 +1,14 @@
-# PROGRESS — Justin TV Rust (`v3.5.3` · VieNeu-TTS LAN Dubbing & Search Fix)
+# PROGRESS — Justin TV Rust (`v3.6.0` · Justin Remote Rust Hub + Companion API)
 
-## Trạng thái hiện tại (`2026-12-17`)
+## Trạng thái hiện tại (`2026-12-18`)
+- **Bản `v3.6.0` (`versionCode=30600`) — Nhúng trực tiếp lõi `justin-remote-core` (:8787) & Companion API (:8788) cho iPhone Safari PWA (`33/33` Rust tests + Android unit tests `RemoteCompanionServerTest`, ký `CN=Justin Do`):**
+  1. **Justin Remote Rust Hub nhúng trên TV ([jni_bridge.rs](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/rust-core/src/jni_bridge.rs), [JustinCore.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/JustinCore.kt), [JustinApp.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/JustinApp.kt)):**
+     - Chạy chung 1 lõi Rust thuần từ `justin-remote-rust` (`default-features = false` tối ưu cho Android NDK) ngay trên cổng `:8787` (chỉ nhận IP LAN nội bộ), giúp **tắt PC vẫn điều khiển từ iPhone được**.
+     - Thêm mục `📱 Điều khiển từ iPhone (Mã QR)` trong [SettingsDialog.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/ui/SettingsDialog.kt) vẽ mã QR bằng Canvas gốc (`0` WebView) + đồng bộ đủ 5 ngôn ngữ trong [I18n.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/I18n.kt).
+  2. **Justin Companion API & Deep-link tìm kiếm Tiếng Việt ([RemoteCompanionBridge.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/RemoteCompanionBridge.kt), [RemoteCompanionServer.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/RemoteCompanionServer.kt), [MainActivity.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/ui/MainActivity.kt), [PlayerActivity.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/PlayerActivity.kt)):**
+     - Mở cổng LAN `:8788` kết nối tới thanh Justin TV Player trên iPhone: đọc tên phim/thời lượng/phụ đề/thuyết minh, tua `±10s / ±30s`, tạm dừng, đổi phụ đề, bật/tắt dịch AI & thuyết minh VieNeu AI, gõ tìm phim Tiếng Việt tức thì (`justintv://search?q=...` xử lý ở cả `onCreate` & `onNewIntent`).
+
+## Lịch sử trước đó (`v3.5.3`)
 - **Bản `v3.5.3` (`versionCode=30503`) — Tích hợp AI Thuyết minh VieNeu-TTS v3 Turbo (48 kHz qua LAN) + vá triệt để `"g0 was cancelled"` + mở rộng Tìm kiếm Tiếng Việt (`33/33` Rust tests + Android unit tests + VieNeu server tests, ký `CN=Justin Do`):**
   1. **Máy chủ AI Thuyết minh VieNeu-TTS LAN ([vieneu_dub_server.py](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/vieneu-server/vieneu_dub_server.py), [start-vieneu-dub.bat](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/vieneu-server/start-vieneu-dub.bat)):**
      - Chạy `VieNeu-TTS v3 Turbo` (`ONNX fp32`, `48000 Hz` mono WAV 16-bit), hỗ trợ 15 giọng dựng sẵn + tự nạp giọng clone từ `voices/*.wav`, LRU RAM cache 256 câu (`17.6 ms` cache hit) và UDP Auto-Discovery trên cổng `8766` giúp TV tự tìm thấy PC trên LAN.

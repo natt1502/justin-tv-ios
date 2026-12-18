@@ -26,6 +26,7 @@ import vn.justindo.tv.BuildConfig
 import vn.justindo.tv.core.AppUpdater
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.RemoteCompanionBridge
 import vn.justindo.tv.player.Intro
 
 class MainActivity : AppCompatActivity() {
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private var intro: Intro? = null
     private var lastBackAt = 0L
     private var homeNeedsRefresh = false
+    private var pendingDeepLinkQuery: String? = null
 
     private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -133,6 +135,10 @@ class MainActivity : AppCompatActivity() {
                 topBar.visibility = View.VISIBLE
                 switchTab(Tab.HOME)
                 homeView.load(force = false)
+                pendingDeepLinkQuery?.let { q ->
+                    pendingDeepLinkQuery = null
+                    openRemoteSearch(q)
+                }
                 if (AppUpdater.shouldRunSilentCheck(this@MainActivity)) {
                     lifecycleScope.launch {
                         val res = runCatching { AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME) }
@@ -148,6 +154,33 @@ class MainActivity : AppCompatActivity() {
                 showLogin()
             }
         }
+        extractDeepLinkQuery(intent)?.let { pendingDeepLinkQuery = it }
+        RemoteCompanionBridge.attachMain { query -> openRemoteSearch(query) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLinkQuery(intent)?.let { q ->
+            if (loggedIn) openRemoteSearch(q) else pendingDeepLinkQuery = q
+        }
+    }
+
+    private fun extractDeepLinkQuery(i: Intent?): String? {
+        val data = i?.data ?: return null
+        if (data.scheme == "justintv" && data.host == "search") {
+            return data.getQueryParameter("q")?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    private fun openRemoteSearch(query: String) {
+        if (!loggedIn) {
+            pendingDeepLinkQuery = query
+            return
+        }
+        switchTab(Tab.SEARCH)
+        searchView.setVoiceQuery(query)
     }
 
     override fun onPause() {
@@ -172,6 +205,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        RemoteCompanionBridge.detachMain()
         intro?.release()
         intro = null
         super.onDestroy()

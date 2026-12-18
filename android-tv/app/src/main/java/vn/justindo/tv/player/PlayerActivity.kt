@@ -5,6 +5,8 @@ import vn.justindo.tv.JustinApp
 import vn.justindo.tv.R
 import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
+import vn.justindo.tv.core.PlayerCompanionCallbacks
+import vn.justindo.tv.core.RemoteCompanionBridge
 import vn.justindo.tv.core.optNullableString
 import vn.justindo.tv.core.optSafeString
 
@@ -123,6 +125,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var frameRateMatcher: DisplayFrameRate
     private var liveTranslator: LiveSubtitleTranslator? = null
     private var voiceDubber: LiveVoiceDubber? = null
+    private var companionCallbacks: PlayerCompanionCallbacks? = null
     private var activeTextSourceLang: String? = null
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     @Volatile private var subtitleDelayMs = 0L
@@ -575,6 +578,64 @@ class PlayerActivity : AppCompatActivity() {
         handler.postDelayed(checkSkip, 500)
         if (torrent) handler.post(torrentStatus)
 
+        val cb = object : PlayerCompanionCallbacks {
+            override fun getStatus(): org.json.JSONObject {
+                val p = player
+                val subLabel = p?.currentTracks?.groups
+                    ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+                    ?.let { it.getTrackFormat(0).language ?: it.getTrackFormat(0).label }
+                return org.json.JSONObject()
+                    .put("active", !closed && p != null)
+                    .put("title", watchTitle)
+                    .put("positionMs", p?.currentPosition ?: 0L)
+                    .put("durationMs", p?.duration?.coerceAtLeast(0L) ?: 0L)
+                    .put("isPlaying", p?.isPlaying == true)
+                    .put("activeSub", subLabel)
+                    .put("aiSubActive", liveTranslator?.enabled == true)
+                    .put("dubEnabled", voiceDubber?.enabled == true)
+                    .put("dubVoice", voiceDubber?.voice ?: LiveVoiceDubber.DEFAULT_VOICE)
+            }
+            override fun togglePlayPause() {
+                val p = player ?: return
+                p.playWhenReady = !p.playWhenReady
+            }
+            override fun seekDeltaMs(deltaMs: Long) {
+                val p = player ?: return
+                val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                p.seekTo((p.currentPosition + deltaMs).coerceIn(0L, dur))
+                voiceDubber?.onSeek()
+            }
+            override fun cycleSubtitle() {
+                val p = player ?: return
+                val groups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                if (groups.isEmpty()) return
+                val curIdx = groups.indexOfFirst { it.isSelected }
+                val nextIdx = curIdx + 1
+                val builder = p.trackSelectionParameters.buildUpon()
+                if (nextIdx >= groups.size) {
+                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                } else {
+                    val fmt = groups[nextIdx].getTrackFormat(0)
+                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    fmt.language?.let { builder.setPreferredTextLanguage(it) }
+                }
+                p.trackSelectionParameters = builder.build()
+            }
+            override fun toggleAiSub() {
+                toggleLiveAiSubtitles()
+            }
+            override fun toggleDub() {
+                val dub = voiceDubber ?: return
+                dub.setEnabled(!dub.enabled)
+            }
+            override fun setDubVoice(voice: String) {
+                voiceDubber?.setVoice(voice)
+                voiceDubber?.setEnabled(true)
+            }
+        }
+        companionCallbacks = cb
+        RemoteCompanionBridge.attachPlayer(cb)
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             // Back leaves the player straight away, like Netflix (the position is kept)
             override fun handleOnBackPressed() {
@@ -881,6 +942,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        companionCallbacks?.let { RemoteCompanionBridge.detachPlayer(it) }
+        companionCallbacks = null
         if (!closed) finishWith()
         handler.removeCallbacksAndMessages(null)
         if (PlaybackBus.player === this) PlaybackBus.player = null

@@ -303,6 +303,15 @@ object I18n {
         pick("Xuất âm thanh vòm HDMI (Passthrough): TẮT", "HDMI Surround Passthrough: OFF", "HDMI 서라운드 패스스루: 꺼짐", "HDMI サラウンドパススルー: オフ", "HDMI 环绕声源码透传：关闭")
     }
     val manageAddonsBtn get() = pick("🧩 Quản lý Add-on (Cài / Gỡ trên TV)", "🧩 Manage Add-ons (Install / Remove)", "🧩 애드온 관리 (설치 / 제거)", "🧩 アドオン管理 (追加 / 削除)", "🧩 插件管理 (安装 / 卸载)")
+    val iphoneRemoteRow get() = pick("📱 Điều khiển từ iPhone (Mã QR)", "📱 iPhone Remote (QR Code)", "📱 iPhone 리모컨 (QR 코드)", "📱 iPhone リモコン (QRコード)", "📱 iPhone 遥控器 (二维码)")
+    val iphoneRemoteTitle get() = pick("Điều khiển TV bằng iPhone", "iPhone TV Remote", "iPhone TV 리모컨", "iPhone TVリモコン", "iPhone 电视遥控器")
+    val iphoneRemoteHint get() = pick(
+        "Mở Camera iPhone quét mã QR bên dưới (chung Wi-Fi), rồi bấm Chia sẻ → Thêm vào Màn hình chính:",
+        "Scan this QR code with your iPhone Camera on the same Wi-Fi, then tap Share → Add to Home Screen:",
+        "같은 Wi-Fi에서 iPhone 카메라로 QR 코드를 스캔한 뒤 공유 → 홈 화면에 추가를 누르세요:",
+        "同じWi-FiでiPhoneのカメラでQRコードを読み取り、共有 → ホーム画面に追加をタップしてください:",
+        "在同一 Wi-Fi 下用 iPhone 相机扫描下方二维码，然后点击分享 → 添加到主屏幕："
+    )
     fun adBlockRow(on: Boolean) = if (on) {
         pick("✓ Tự động cắt quảng cáo HLS (.m3u8): BẬT", "✓ HLS Ad-Blocker (.m3u8): ON", "✓ HLS 광고 차단 (.m3u8): 켜짐", "✓ HLS 広告ブロック (.m3u8): オン", "✓ HLS 广告拦截 (.m3u8)：开启")
     } else {
