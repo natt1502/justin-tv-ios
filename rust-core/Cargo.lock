@@ -866,6 +866,7 @@ name = "justin-remote-core"
 version = "1.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "hex",
  "prost",
@@ -880,12 +881,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
+ "unicode-normalization",
  "x509-parser",
 ]
 
 [[package]]
 name = "justin_core"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "chrono",
  "jni",

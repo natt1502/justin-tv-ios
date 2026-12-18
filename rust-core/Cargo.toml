@@ -1,6 +1,6 @@
 [package]
 name = "justin_core"
-version = "3.6.0"
+version = "3.6.1"
 edition = "2021"
 description = "Lõi Rust thuần cho Justin TV (Stremio Cloud, Catalog, Stream Resolver, HLS AdBlock, Subtitles, JNI)"
 

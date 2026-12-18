@@ -180,7 +180,7 @@ object I18n {
     val searchError get() = pick("Lỗi tìm kiếm.", "Search failed.", "검색 오류.", "検索エラー。", "搜索出错。")
 
     // Settings & Add-ons
-    val settingsTitle get() = pick("Cài đặt Justin TV Rust", "Justin TV Rust Settings", "Justin TV Rust 설정", "Justin TV Rust 設定", "Justin TV Rust 设置")
+    val settingsTitle get() = pick("Cài đặt Justin TV", "Justin TV Settings", "Justin TV 설정", "Justin TV 設定", "Justin TV 设置")
     fun settingsVersionLine(ver: String) = pick("Phiên bản v$ver · Lõi Rust JNI (0% WebView)", "Version v$ver · Rust JNI Core (0% WebView)", "버전 v$ver · Rust JNI 코어 (WebView 0%)", "バージョン v$ver · Rust JNIコア (WebView 0%)", "版本 v$ver · Rust JNI 内核 (0% WebView)")
     val notLoggedIn get() = pick("Chưa đăng nhập", "Not signed in", "로그인 안 됨", "未ログイン", "未登录")
     fun settingsAccount(email: String?) = pick("Tài khoản: ${email ?: notLoggedIn}", "Account: ${email ?: notLoggedIn}", "계정: ${email ?: notLoggedIn}", "アカウント: ${email ?: notLoggedIn}", "账号：${email ?: notLoggedIn}")

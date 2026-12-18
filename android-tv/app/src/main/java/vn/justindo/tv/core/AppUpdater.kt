@@ -47,7 +47,8 @@ object AppUpdater {
     private const val TAG = "dxbi-ota"
     private const val GITHUB_RELEASES_API =
         "https://api.github.com/repos/natt1502/justin-tv/releases?per_page=10"
-    private const val ASSET_NAME = "justin-tv-rust.apk"
+    private const val PRIMARY_ASSET_NAME = "justin-tv.apk"
+    private const val LEGACY_ASSET_NAME = "justin-tv-rust.apk"
     private const val CHECK_INTERVAL_MS = 24L * 60 * 60 * 1_000L
     private const val PREF_LAST_CHECK = "ota_last_check_ms"
     private const val PREF_PENDING_APK = "ota_pending_apk_path"
@@ -91,18 +92,29 @@ object AppUpdater {
             val tag = rel.optString("tag_name", "").trim()
             if (tag.isEmpty()) continue
 
+            val ver = parseSemver(tag) ?: continue
+
             val assets = rel.optJSONArray("assets") ?: continue
-            var matchedUrl: String? = null
-            var matchedSize = 0L
+            var primaryUrl: String? = null
+            var primarySize = 0L
+            var legacyUrl: String? = null
+            var legacySize = 0L
             for (j in 0 until assets.length()) {
                 val asset = assets.optJSONObject(j) ?: continue
-                if (asset.optString("name", "") == ASSET_NAME) {
-                    matchedUrl = asset.optString("browser_download_url", "").takeIf { it.startsWith("https://") }
-                    matchedSize = asset.optLong("size", 0L)
-                    break
+                val name = asset.optString("name", "")
+                val url = asset.optString("browser_download_url", "").takeIf { it.startsWith("https://") }
+                    ?: continue
+                val size = asset.optLong("size", 0L)
+                if (name == PRIMARY_ASSET_NAME && ver[0] >= 3) {
+                    primaryUrl = url
+                    primarySize = size
+                } else if (name == LEGACY_ASSET_NAME) {
+                    legacyUrl = url
+                    legacySize = size
                 }
             }
-            if (matchedUrl == null) continue
+            val matchedUrl = primaryUrl ?: legacyUrl ?: continue
+            val matchedSize = if (primaryUrl != null) primarySize else legacySize
             if (!isNewer(tag, currentVersion)) return null
 
             val cleanVer = tag.removePrefix("v").removePrefix("V")
@@ -143,7 +155,7 @@ object AppUpdater {
         val req = Request.Builder()
             .url(GITHUB_RELEASES_API)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "justin-tv-rust/$currentVersion")
+            .header("User-Agent", "justin-tv/$currentVersion")
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
@@ -161,7 +173,7 @@ object AppUpdater {
         if (act != null && (act.isFinishing || act.isDestroyed)) return
         val sizeMb = if (info.sizeBytes > 0L) " (${"%.1f".format(info.sizeBytes / 1_048_576.0)} MB)" else ""
         val message = buildString {
-            append("Justin TV Rust v").append(info.version).append(sizeMb)
+            append("Justin TV v").append(info.version).append(sizeMb)
             if (info.notes.isNotBlank()) {
                 append("\n\n").append(info.notes.take(600))
             }
@@ -256,11 +268,11 @@ object AppUpdater {
             val fileRes = try {
                 val downloaded = withContext(Dispatchers.IO) {
                     val dir = File(appCtx.cacheDir, "updates").apply { mkdirs() }
-                    val part = File(dir, "$ASSET_NAME.part")
-                    val target = File(dir, ASSET_NAME)
+                    val part = File(dir, "$PRIMARY_ASSET_NAME.part")
+                    val target = File(dir, PRIMARY_ASSET_NAME)
                     val req = Request.Builder()
                         .url(info.downloadUrl)
-                        .header("User-Agent", "justin-tv-rust/ota")
+                        .header("User-Agent", "justin-tv/ota")
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")

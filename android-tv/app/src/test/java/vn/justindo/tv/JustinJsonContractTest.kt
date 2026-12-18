@@ -358,6 +358,52 @@ class JustinJsonContractTest {
 
         assertNull(AppUpdater.parseLatestRustRelease(releasesJson, "3.5.0"))
         assertNull(AppUpdater.parseLatestRustRelease(releasesJson, "3.6.0"))
+
+        val v361Json = """
+            [
+              {
+                "tag_name": "v2.38.25",
+                "draft": false,
+                "prerelease": false,
+                "body": "WebView release",
+                "assets": [
+                  { "name": "justin-tv.apk", "browser_download_url": "https://example.com/webview.apk", "size": 123456 }
+                ]
+              },
+              {
+                "tag_name": "v3.6.1",
+                "draft": false,
+                "prerelease": false,
+                "body": "Justin TV v3.6.1",
+                "assets": [
+                  { "name": "justin-tv-rust.apk", "browser_download_url": "https://example.com/justin-tv-rust.apk", "size": 34000000 },
+                  { "name": "justin-tv.apk", "browser_download_url": "https://example.com/justin-tv.apk", "size": 34100000 }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val foundPrimary = AppUpdater.parseLatestRustRelease(v361Json, "3.6.0")
+        assertNotNull(foundPrimary)
+        assertEquals("3.6.1", foundPrimary?.version)
+        assertEquals("https://example.com/justin-tv.apk", foundPrimary?.downloadUrl)
+        assertEquals(34100000L, foundPrimary?.sizeBytes)
+
+        val v361PrimaryOnlyJson = """
+            [
+              {
+                "tag_name": "v3.6.1",
+                "draft": false,
+                "prerelease": false,
+                "body": "Justin TV v3.6.1",
+                "assets": [
+                  { "name": "justin-tv.apk", "browser_download_url": "https://example.com/justin-tv.apk", "size": 34100000 }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val foundOnlyPrimary = AppUpdater.parseLatestRustRelease(v361PrimaryOnlyJson, "3.6.0")
+        assertNotNull(foundOnlyPrimary)
+        assertEquals("https://example.com/justin-tv.apk", foundOnlyPrimary?.downloadUrl)
     }
 
     @Test

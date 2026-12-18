@@ -1,6 +1,12 @@
-# PROGRESS — Justin TV Rust (`v3.6.0` · Justin Remote Rust Hub + Companion API)
+# PROGRESS — Justin TV (`v3.6.1` · Đổi tên chính thức & bỏ nhánh WebView cũ)
 
 ## Trạng thái hiện tại (`2026-12-18`)
+- **Bản `v3.6.1` (`versionCode=30601`) — Đổi tên hiển thị từ `Justin TV Rust` sang `Justin TV` & chuẩn hóa OTA:**
+  - Cập nhật `android:label` / `app_name` / tiêu đề Cài đặt sang `Justin TV` ([AndroidManifest.xml](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/AndroidManifest.xml), [strings.xml](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/res/values/strings.xml), [I18n.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/I18n.kt)).
+  - Cập nhật [AppUpdater.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/AppUpdater.kt) ưu tiên tải asset `justin-tv.apk` (chỉ nhận bản `v3+`, bỏ qua `v2.x` WebView cũ) và dự phòng `justin-tv-rust.apk`; giữ nguyên `applicationId = "vn.justindo.tv"` và chữ ký `CN=Justin Do` để cập nhật đè không mất dữ liệu.
+  - Đã kiểm định `33/33` Rust tests + Android unit tests (`JustinJsonContractTest`) + đóng gói ký số [justin-tv.apk](file:///C:/Users/Phuc/Downloads/justin-tv.apk).
+
+## Lịch sử trước đó (`v3.6.0`)
 - **Bản `v3.6.0` (`versionCode=30600`) — Nhúng trực tiếp lõi `justin-remote-core` (:8787) & Companion API (:8788) cho iPhone Safari PWA (`33/33` Rust tests + Android unit tests `RemoteCompanionServerTest`, ký `CN=Justin Do`):**
   1. **Justin Remote Rust Hub nhúng trên TV ([jni_bridge.rs](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/rust-core/src/jni_bridge.rs), [JustinCore.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/core/JustinCore.kt), [JustinApp.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/JustinApp.kt)):**
      - Chạy chung 1 lõi Rust thuần từ `justin-remote-rust` (`default-features = false` tối ưu cho Android NDK) ngay trên cổng `:8787` (chỉ nhận IP LAN nội bộ), giúp **tắt PC vẫn điều khiển từ iPhone được**.
