@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -49,7 +50,8 @@ class LiveVoiceDubber(
     private val scope: CoroutineScope,
     private val exoProvider: () -> ExoPlayer?,
     private val onStatusMessage: (String) -> Unit = {},
-    private val lookaheadTranslator: (suspend (String) -> String?)? = null
+    private val lookaheadTranslator: (suspend (String) -> String?)? = null,
+    private val lookaheadBatchTranslator: (suspend (List<TimedDubCue>) -> Unit)? = null
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,9 +73,12 @@ class LiveVoiceDubber(
         private set
 
     private val edgeTts = EdgeNeuralTts(client)
-    private val prefetchEdgeTts = EdgeNeuralTts(client)
+    private val prefetchWorkers: List<EdgeNeuralTts> = List(PREFETCH_WORKER_COUNT) { EdgeNeuralTts(client) }
     private val neuralVoiceBackoffUntil = ConcurrentHashMap<String, Long>()
     private val neuralFailStreak = ConcurrentHashMap<String, Int>()
+    private val prefetchInFlight = ConcurrentHashMap<String, Boolean>()
+    private val prefetchVoiceBackoffUntil = ConcurrentHashMap<String, Long>()
+    private val prefetchFailStreak = ConcurrentHashMap<String, Int>()
     @Volatile private var closed = false
     @Volatile private var playing = true
     @Volatile private var discoveredBaseUrl: String? = null
@@ -84,7 +89,7 @@ class LiveVoiceDubber(
     @Volatile private var activeMediaPlayer: MediaPlayer? = null
     @Volatile private var timelineCues: List<TimedDubCue> = emptyList()
     @Volatile private var timelineNeedsTranslate: Boolean = false
-    private val cloudMp3Cache = LruCache<String, ByteArray>(256)
+    private val cloudMp3Cache = LruCache<String, ByteArray>(384)
     private var activeJob: Job? = null
     private var lookaheadJob: Job? = null
     private var lanProbeJob: Job? = null
@@ -142,8 +147,11 @@ class LiveVoiceDubber(
         prefs.edit().putString(KEY_VOICE, resolved.id).apply()
         neuralVoiceBackoffUntil.clear()
         neuralFailStreak.clear()
+        prefetchVoiceBackoffUntil.clear()
+        prefetchFailStreak.clear()
         modeNotified = ""
         if (enabled) {
+            cancelPrefetchWorkers()
             stopCurrentSpeech()
             onStatusMessage(I18n.aiDubActiveToast(resolved.shortName))
             startBackgroundPrep()
@@ -156,6 +164,7 @@ class LiveVoiceDubber(
         prefs.edit().putString(KEY_STYLE, resolved.id).apply()
         modeNotified = ""
         if (enabled) {
+            cancelPrefetchWorkers()
             stopCurrentSpeech()
             startLookaheadLoop()
         }
@@ -206,8 +215,7 @@ class LiveVoiceDubber(
     fun onPlaybackStateChanged(isPlaying: Boolean) {
         playing = isPlaying
         if (!isPlaying) {
-            lookaheadJob?.cancel()
-            lookaheadJob = null
+            cancelPrefetchWorkers()
             stopCurrentSpeech()
         } else if (enabled && !closed) {
             startLookaheadLoop()
@@ -216,10 +224,18 @@ class LiveVoiceDubber(
 
     fun onSeek() {
         lastSpokenText = ""
+        cancelPrefetchWorkers()
         stopCurrentSpeech()
         if (enabled && playing && !closed) {
             startLookaheadLoop()
         }
+    }
+
+    private fun cancelPrefetchWorkers() {
+        lookaheadJob?.cancel()
+        lookaheadJob = null
+        prefetchWorkers.forEach { it.cancelActiveTurn() }
+        prefetchInFlight.clear()
     }
 
     private fun customServerUrl(): String =
@@ -245,74 +261,130 @@ class LiveVoiceDubber(
 
         warmupJob?.cancel()
         warmupJob = scope.launch(Dispatchers.IO) {
-            val profile = DubVoiceCatalog.resolveVoice(voice)
-            edgeTts.warmup(2200L)
-            val backoffUntil = neuralVoiceBackoffUntil[profile.edgeVoice] ?: 0L
-            if (!closed && enabled &&
-                DubVoiceCatalog.isSlowRegionalVoice(profile.edgeVoice) &&
-                System.currentTimeMillis() >= backoffUntil
-            ) {
-                val probeStyle = DubVoiceCatalog.resolveStyle(style)
-                val probeProsody = DubVoiceCatalog.computeProsody(profile, probeStyle, "Xin chào")
-                val probeAudio = edgeTts.synthesize(
-                    shortVoiceName = profile.edgeVoice,
-                    prosody = probeProsody,
-                    text = "Xin chào",
-                    timeoutMs = 1350L,
-                    allowRetry = false
-                )
-                if (probeAudio == null || probeAudio.isEmpty()) {
-                    neuralVoiceBackoffUntil[profile.edgeVoice] = System.currentTimeMillis() + NEURAL_BACKOFF_MS
-                } else {
-                    cloudMp3Cache.put(edgeCacheKey(profile.edgeVoice, probeProsody, "Xin chào"), probeAudio)
-                }
+            launch { edgeTts.warmup(2500L) }
+            for (worker in prefetchWorkers) {
+                launch { worker.warmup(3000L) }
             }
         }
         startLookaheadLoop()
     }
 
+    private data class PrefetchTask(
+        val cue: TimedDubCue,
+        val text: String,
+        val profile: DubVoiceProfile,
+        val prosody: ProsodyParams,
+        val primaryKey: String
+    )
+
     private fun startLookaheadLoop() {
-        lookaheadJob?.cancel()
+        cancelPrefetchWorkers()
         if (!enabled || !playing || closed || timelineCues.isEmpty()) {
-            lookaheadJob = null
             return
         }
         lookaheadJob = scope.launch(Dispatchers.IO) {
-            prefetchEdgeTts.warmup(2200L)
-            while (enabled && playing && !closed) {
-                val cues = timelineCues
-                if (cues.isEmpty()) break
-                val posMs = withContext(Dispatchers.Main) { exoProvider()?.currentPosition ?: -1L }
-                if (posMs >= 0L) {
-                    val upcoming = DubSubtitleTimeline.findUpcomingCues(
-                        cues = cues,
-                        positionMs = posMs,
-                        lookaheadMs = 24_000L,
-                        maxCount = 4
-                    )
-                    for (cue in upcoming) {
+            val taskChannel = Channel<PrefetchTask>(capacity = 16)
+            repeat(PREFETCH_WORKER_COUNT) { workerIdx ->
+                launch {
+                    val worker = prefetchWorkers[workerIdx]
+                    worker.warmup(3000L)
+                    for (task in taskChannel) {
                         if (!enabled || !playing || closed) break
-                        val spoken = if (timelineNeedsTranslate && lookaheadTranslator != null) {
-                            lookaheadTranslator.invoke(cue.text) ?: continue
-                        } else {
-                            cue.text
+                        try {
+                            if (lookupCachedEdgeMp3(task.profile, task.prosody, task.text) != null) continue
+                            val curPosMs = withContext(Dispatchers.Main) { exoProvider()?.currentPosition ?: -1L }
+                            val leadTimeMs = if (curPosMs >= 0L) (task.cue.startMs - curPosMs) else 10_000L
+                            val now = System.currentTimeMillis()
+                            val backedOff = now < (prefetchVoiceBackoffUntil[task.profile.edgeVoice] ?: 0L)
+                            val plan = choosePrefetchVoicePlan(task.profile, leadTimeMs, backedOff)
+                            val planKey = edgeCacheKey(plan.edgeVoice, task.prosody, task.text)
+                            if (cloudMp3Cache.get(planKey) != null) continue
+
+                            val audio = worker.synthesize(
+                                shortVoiceName = plan.edgeVoice,
+                                prosody = task.prosody,
+                                text = task.text,
+                                timeoutMs = plan.timeoutMs,
+                                allowRetry = false
+                            )
+                            if (audio != null && audio.isNotEmpty()) {
+                                prefetchFailStreak.remove(plan.edgeVoice)
+                                cloudMp3Cache.put(planKey, audio)
+                            } else if (plan.edgeVoice == task.profile.edgeVoice &&
+                                plan.allowNativeFallback &&
+                                task.profile.fallbackEdgeVoice != task.profile.edgeVoice
+                            ) {
+                                val streak = (prefetchFailStreak[task.profile.edgeVoice] ?: 0) + 1
+                                prefetchFailStreak[task.profile.edgeVoice] = streak
+                                if (streak >= 3) {
+                                    prefetchVoiceBackoffUntil[task.profile.edgeVoice] =
+                                        System.currentTimeMillis() + PREFETCH_NATIVE_BACKOFF_MS
+                                }
+                                val fbKey = edgeCacheKey(task.profile.fallbackEdgeVoice, task.prosody, task.text)
+                                if (cloudMp3Cache.get(fbKey) == null) {
+                                    val fbAudio = worker.synthesize(
+                                        shortVoiceName = task.profile.fallbackEdgeVoice,
+                                        prosody = task.prosody,
+                                        text = task.text,
+                                        timeoutMs = 4_000L,
+                                        allowRetry = false
+                                    )
+                                    if (fbAudio != null && fbAudio.isNotEmpty()) {
+                                        cloudMp3Cache.put(fbKey, fbAudio)
+                                    }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                        } finally {
+                            prefetchInFlight.remove(task.primaryKey)
                         }
-                        val clean = cleanForSpeech(spoken)
-                        if (clean.isBlank()) continue
-                        val profile = DubVoiceCatalog.resolveVoice(voice)
-                        val styleObj = DubVoiceCatalog.resolveStyle(style)
-                        val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, clean)
-                        if (lookupCachedEdgeMp3(profile, prosody, clean) != null) continue
-                        synthesizeEdgeWithFallback(
-                            profile = profile,
-                            prosody = prosody,
-                            text = clean,
-                            tts = prefetchEdgeTts,
-                            liveMode = false
-                        )
                     }
                 }
-                delay(400L)
+            }
+
+            try {
+                while (enabled && playing && !closed) {
+                    val cues = timelineCues
+                    if (cues.isEmpty()) break
+                    val posMs = withContext(Dispatchers.Main) { exoProvider()?.currentPosition ?: -1L }
+                    if (posMs >= 0L) {
+                        val upcoming = DubSubtitleTimeline.findUpcomingCues(
+                            cues = cues,
+                            positionMs = posMs,
+                            lookaheadMs = 60_000L,
+                            maxCount = 16
+                        )
+                        if (upcoming.isNotEmpty() && timelineNeedsTranslate && lookaheadBatchTranslator != null) {
+                            lookaheadBatchTranslator.invoke(upcoming)
+                        }
+                        val profile = DubVoiceCatalog.resolveVoice(voice)
+                        val styleObj = DubVoiceCatalog.resolveStyle(style)
+                        for (cue in upcoming) {
+                            if (!enabled || !playing || closed) break
+                            val spoken = if (timelineNeedsTranslate && lookaheadTranslator != null) {
+                                lookaheadTranslator.invoke(cue.text) ?: continue
+                            } else {
+                                cue.text
+                            }
+                            val clean = cleanForSpeech(spoken)
+                            if (clean.isBlank()) continue
+                            val prosody = DubVoiceCatalog.computeProsody(profile, styleObj, clean)
+                            if (lookupCachedEdgeMp3(profile, prosody, clean) != null) continue
+                            val inFlightKey = edgeCacheKey(profile.edgeVoice, prosody, clean)
+                            if (prefetchInFlight.putIfAbsent(inFlightKey, true) != null) continue
+                            val task = PrefetchTask(cue, clean, profile, prosody, inFlightKey)
+                            if (!taskChannel.trySend(task).isSuccess) {
+                                prefetchInFlight.remove(inFlightKey)
+                            }
+                        }
+                    }
+                    delay(450L)
+                }
+            } finally {
+                taskChannel.close()
+                prefetchInFlight.clear()
             }
         }
     }
@@ -419,15 +491,14 @@ class LiveVoiceDubber(
     fun release() {
         closed = true
         enabled = false
-        lookaheadJob?.cancel()
-        lookaheadJob = null
+        cancelPrefetchWorkers()
         lanProbeJob?.cancel()
         lanProbeJob = null
         warmupJob?.cancel()
         warmupJob = null
         stopCurrentSpeech()
         edgeTts.close()
-        prefetchEdgeTts.close()
+        prefetchWorkers.forEach { it.close() }
         mainHandler.removeCallbacksAndMessages(null)
         runCatching {
             androidTts?.stop()
@@ -924,8 +995,32 @@ class LiveVoiceDubber(
         const val DEFAULT_DUCK_PCT = 35
         private const val LAN_OFFLINE_BACKOFF_MS = 10L * 60 * 1_000L
         private const val NEURAL_BACKOFF_MS = 10L * 60 * 1_000L
+        private const val PREFETCH_WORKER_COUNT = 4
+        private const val NATIVE_PREFETCH_MIN_LEAD_MS = 6_000L
+        private const val PREFETCH_NATIVE_BACKOFF_MS = 3L * 60 * 1_000L
         private const val LIVE_STALE_CUE_MS = 2_100L
         private const val UDP_DISCOVER_PORT = 8766
+
+        data class PrefetchVoicePlan(
+            val edgeVoice: String,
+            val timeoutMs: Long,
+            val allowNativeFallback: Boolean
+        )
+
+        fun choosePrefetchVoicePlan(
+            profile: DubVoiceProfile,
+            leadTimeMs: Long,
+            nativePrefetchBackedOff: Boolean
+        ): PrefetchVoicePlan {
+            if (!DubVoiceCatalog.isSlowRegionalVoice(profile.edgeVoice)) {
+                return PrefetchVoicePlan(profile.edgeVoice, 6_000L, allowNativeFallback = true)
+            }
+            return if (leadTimeMs >= NATIVE_PREFETCH_MIN_LEAD_MS && !nativePrefetchBackedOff) {
+                PrefetchVoicePlan(profile.edgeVoice, 14_500L, allowNativeFallback = true)
+            } else {
+                PrefetchVoicePlan(profile.fallbackEdgeVoice, 3_500L, allowNativeFallback = false)
+            }
+        }
 
         fun splitForCloudTts(text: String, maxChars: Int = 180): List<String> {
             val clean = text.trim()

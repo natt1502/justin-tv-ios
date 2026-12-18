@@ -18,12 +18,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.text.TextOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.SubtitleStylePrefs
@@ -45,7 +49,8 @@ class LiveSubtitleTranslator(
     private val offlineTranslator: OfflineSubtitleTranslator? = null,
     private val styleProvider: () -> SubtitleStylePrefs = { SubtitleStylePrefs.DEFAULT },
     private val onFirstTranslated: (() -> Unit)? = null,
-    private val onFinalCues: ((CueGroup) -> Unit)? = null
+    private val onFinalCues: ((CueGroup) -> Unit)? = null,
+    private val positionProvider: (() -> Long)? = null
 ) : TextOutput {
 
     @Volatile
@@ -65,15 +70,51 @@ class LiveSubtitleTranslator(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
-    private val memCache = LruCache<String, String>(2048)
+    private val memCache = LruCache<String, String>(4096)
     private var activeJob: Job? = null
+    private var batchPrefetchJob: Job? = null
+    private val batchPrefetchMutex = Mutex()
+    @Volatile private var timelineCues: List<TimedDubCue> = emptyList()
+    @Volatile private var playing: Boolean = true
     private var lastOriginal: CueGroup? = null
     private var notifiedFirst = false
 
     fun setEnabled(on: Boolean) {
         if (enabled == on) return
         enabled = on
+        if (on) {
+            startBatchPrefetchLoop()
+        } else {
+            batchPrefetchJob?.cancel()
+            batchPrefetchJob = null
+        }
         refreshCurrentCues()
+    }
+
+    fun setTimeline(cues: List<TimedDubCue>) {
+        timelineCues = cues
+        if (enabled && playing && cues.isNotEmpty()) {
+            startBatchPrefetchLoop()
+        } else {
+            batchPrefetchJob?.cancel()
+            batchPrefetchJob = null
+        }
+    }
+
+    fun onPlaybackStateChanged(isPlaying: Boolean) {
+        playing = isPlaying
+        if (!isPlaying) {
+            batchPrefetchJob?.cancel()
+            batchPrefetchJob = null
+        } else if (enabled && timelineCues.isNotEmpty()) {
+            startBatchPrefetchLoop()
+        }
+    }
+
+    fun onSeek() {
+        if (enabled && playing && timelineCues.isNotEmpty()) {
+            startBatchPrefetchLoop()
+        }
     }
 
     fun setBilingual(on: Boolean) {
@@ -128,11 +169,95 @@ class LiveSubtitleTranslator(
 
     fun release() {
         enabled = false
+        batchPrefetchJob?.cancel()
+        batchPrefetchJob = null
         activeJob?.cancel()
         activeJob = null
         generation.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         offlineTranslator?.close()
+    }
+
+    suspend fun prefetchBatchForCues(
+        cues: List<TimedDubCue>,
+        targetLang: String = targetLangProvider()
+    ) {
+        if (cues.isEmpty()) return
+        batchPrefetchMutex.withLock {
+            val seen = HashSet<String>(16)
+            val candidates = ArrayList<String>(12)
+            for (cue in cues) {
+                val raw = stripAssTags(cue.text).trim()
+                if (raw.isEmpty() || !seen.add(raw)) continue
+                if (memCache.get("$targetLang|$raw") != null) continue
+                candidates.add(raw)
+                if (candidates.size >= 12) break
+            }
+            if (candidates.isEmpty()) return
+
+            val missing = ArrayList<String>(candidates.size)
+            val useOffline = offlineEnabledProvider() &&
+                offlineTranslator != null &&
+                OfflineSubtitleTranslator.normalizeLangCode(sourceLangProvider()) != null
+            for (raw in candidates) {
+                if (memCache.get("$targetLang|$raw") != null) continue
+                if (useOffline) {
+                    val offlineText = offlineTranslator?.translate(raw, sourceLangProvider(), targetLang)
+                    if (!offlineText.isNullOrBlank()) {
+                        memCache.put("$targetLang|$raw", offlineText)
+                        continue
+                    }
+                }
+                missing.add(raw)
+            }
+            if (missing.isEmpty()) return
+
+            val results = withTimeoutOrNull(BATCH_TIMEOUT_MS) {
+                try {
+                    JustinCore.translateCueBatch(missing, targetLang)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            } ?: return
+
+            for ((idx, pair) in results.withIndex()) {
+                if (idx >= missing.size) break
+                val tr = pair.first.trim()
+                if (tr.isNotEmpty()) {
+                    memCache.put("$targetLang|${missing[idx]}", tr)
+                }
+            }
+        }
+    }
+
+    private fun startBatchPrefetchLoop() {
+        batchPrefetchJob?.cancel()
+        val posFn = positionProvider
+        if (!enabled || !playing || timelineCues.isEmpty() || posFn == null) {
+            batchPrefetchJob = null
+            return
+        }
+        batchPrefetchJob = scope.launch(Dispatchers.IO) {
+            while (enabled && playing) {
+                val cues = timelineCues
+                if (cues.isEmpty()) break
+                val posMs = withContext(Dispatchers.Main) { posFn.invoke() }
+                if (posMs >= 0L) {
+                    val upcoming = DubSubtitleTimeline.findUpcomingCues(
+                        cues = cues,
+                        positionMs = posMs,
+                        lookaheadMs = 60_000L,
+                        maxCount = 16
+                    )
+                    if (upcoming.isNotEmpty()) {
+                        prefetchBatchForCues(upcoming)
+                    }
+                }
+                delay(600L)
+            }
+        }
     }
 
     suspend fun translateLineForLookahead(
@@ -382,6 +507,7 @@ class LiveSubtitleTranslator(
         private const val TAG = "dxbi-aisub"
         private const val HOLD_BEFORE_ORIGINAL_MS = 850L
         private const val CUE_TIMEOUT_MS = 2200L
+        private const val BATCH_TIMEOUT_MS = 4500L
         private val RE_ASS_INLINE = Regex("\\{\\\\[^}]*\\}")
 
         private fun stripAssTags(raw: String): String = RE_ASS_INLINE.replace(raw, "")

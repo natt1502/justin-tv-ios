@@ -80,11 +80,11 @@ class OfflineSubtitleTranslator {
             if (trimmed.isEmpty()) return@withContext null
 
             val dst = normalizeLangCode(targetLang) ?: return@withContext null
-            val parsedSrc = normalizeLangCode(sourceLang)
-            if (parsedSrc == null && containsNonLatinScript(trimmed)) {
+            val parsedSrc = normalizeLangCode(sourceLang) ?: return@withContext null
+            if (parsedSrc == TranslateLanguage.ENGLISH && containsNonLatinScript(trimmed)) {
                 return@withContext null
             }
-            val src = parsedSrc ?: TranslateLanguage.ENGLISH
+            val src = parsedSrc
             if (src == dst) return@withContext null
 
             val key = "$src->$dst"
@@ -157,12 +157,20 @@ class OfflineSubtitleTranslator {
 
         fun containsNonLatinScript(text: String): Boolean = text.any { ch ->
             ch.code > 0x024F && (
-                ch in '\u3040'..'\u30FF' || // Hiragana & Katakana
-                    ch in '\u4E00'..'\u9FFF' || // CJK
-                    ch in '\uAC00'..'\uD7AF' || // Hangul
+                ch in '\u0370'..'\u03FF' || // Greek
                     ch in '\u0400'..'\u04FF' || // Cyrillic
+                    ch in '\u0530'..'\u058F' || // Armenian
+                    ch in '\u0590'..'\u05FF' || // Hebrew
                     ch in '\u0600'..'\u06FF' || // Arabic
-                    ch in '\u0E00'..'\u0E7F'    // Thai
+                    ch in '\u0900'..'\u097F' || // Devanagari
+                    ch in '\u0E00'..'\u0E7F' || // Thai
+                    ch in '\u0E80'..'\u0EFF' || // Lao
+                    ch in '\u1000'..'\u109F' || // Myanmar
+                    ch in '\u10A0'..'\u10FF' || // Georgian
+                    ch in '\u1780'..'\u17FF' || // Khmer
+                    ch in '\u3040'..'\u30FF' || // Hiragana & Katakana
+                    ch in '\u4E00'..'\u9FFF' || // CJK
+                    ch in '\uAC00'..'\uD7AF'    // Hangul
                 )
         }
 

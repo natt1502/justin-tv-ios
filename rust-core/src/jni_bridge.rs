@@ -21,7 +21,8 @@ use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
 use crate::translator::{
-    init_translation_cache, translate_live_cue, translate_subtitle_url_to_file,
+    init_translation_cache, translate_live_cue, translate_live_cue_batch,
+    translate_subtitle_url_to_file,
 };
 
 pub struct CoreRuntime {
@@ -397,6 +398,31 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 core.rt
                     .block_on(translate_live_cue(&core.client, text, target_lang));
             ok_json(json!({ "translated": translated, "changed": changed }))
+        }
+        "translate_cue_batch" => {
+            let texts: Vec<String> = p
+                .get("texts")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let target_lang = p
+                .get("targetLang")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&app_lang);
+            let results = core.rt.block_on(translate_live_cue_batch(
+                &core.client,
+                &texts,
+                target_lang,
+            ));
+            let items: Vec<Value> = results
+                .into_iter()
+                .map(|(translated, changed)| json!({ "translated": translated, "changed": changed }))
+                .collect();
+            ok_json(json!({ "items": items }))
         }
         "sub_translate" => {
             let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");

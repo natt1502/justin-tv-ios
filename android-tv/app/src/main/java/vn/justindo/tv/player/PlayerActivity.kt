@@ -170,7 +170,8 @@ class PlayerActivity : AppCompatActivity() {
                 offlineEnabledProvider = { getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("offline_ai_sub", false) },
                 offlineTranslator = offlineTranslator,
                 styleProvider = { currentSubStyle },
-                onFinalCues = { cues -> voiceDubber?.onCues(cues) }
+                onFinalCues = { cues -> voiceDubber?.onCues(cues) },
+                positionProvider = { player?.currentPosition ?: -1L }
             ).also {
                 it.setBilingual(getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false))
             }
@@ -404,7 +405,8 @@ class PlayerActivity : AppCompatActivity() {
             scope = lifecycleScope,
             exoProvider = { player },
             onStatusMessage = { msg -> showFlashBanner(msg, 3500L) },
-            lookaheadTranslator = { raw -> liveTranslator?.translateLineForLookahead(raw) }
+            lookaheadTranslator = { raw -> liveTranslator?.translateLineForLookahead(raw) },
+            lookaheadBatchTranslator = { cues -> liveTranslator?.prefetchBatchForCues(cues) }
         )
         controls = PlayerControls(
             this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock },
@@ -510,6 +512,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                liveTranslator?.onPlaybackStateChanged(isPlaying)
                 voiceDubber?.onPlaybackStateChanged(isPlaying)
             }
 
@@ -519,6 +522,7 @@ class PlayerActivity : AppCompatActivity() {
                 reason: Int
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    liveTranslator?.onSeek()
                     voiceDubber?.onSeek()
                 }
             }
@@ -708,6 +712,7 @@ class PlayerActivity : AppCompatActivity() {
                 val p = player ?: return
                 val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                 p.seekTo((p.currentPosition + deltaMs).coerceIn(0L, dur))
+                liveTranslator?.onSeek()
                 voiceDubber?.onSeek()
             }
             override fun cycleSubtitle() {
@@ -1293,7 +1298,9 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun syncActiveDubTimeline() {
-        val dub = voiceDubber ?: return
+        val dub = voiceDubber
+        val translator = liveTranslator
+        if (dub == null && translator == null) return
         val exo = player ?: return
         val selectedFmt = exo.currentTracks.groups
             .asSequence()
@@ -1305,14 +1312,16 @@ class PlayerActivity : AppCompatActivity() {
             loadedSubConfigs.firstOrNull { it.id == id }?.uri?.toString()
         } ?: subtitleSourcesMeta.firstOrNull()?.first
 
-        val needsTr = liveTranslator?.enabled == true
+        val needsTr = translator?.enabled == true
         if (uriStr.isNullOrBlank()) {
-            dub.setTimeline(emptyList(), needsTr)
+            translator?.setTimeline(emptyList())
+            dub?.setTimeline(emptyList(), needsTr)
             return
         }
         val cached = parsedSubTimelines[uriStr]
         if (cached != null) {
-            dub.setTimeline(cached, needsTr)
+            translator?.setTimeline(cached)
+            dub?.setTimeline(cached, needsTr)
             return
         }
         if (uriStr.startsWith("file:")) {
@@ -1322,12 +1331,16 @@ class PlayerActivity : AppCompatActivity() {
                 if (parsed.isNotEmpty()) {
                     parsedSubTimelines[uriStr] = parsed
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        if (!closed) voiceDubber?.setTimeline(parsed, liveTranslator?.enabled == true)
+                        if (!closed) {
+                            liveTranslator?.setTimeline(parsed)
+                            voiceDubber?.setTimeline(parsed, liveTranslator?.enabled == true)
+                        }
                     }
                 }
             }
         } else {
-            dub.setTimeline(emptyList(), needsTr)
+            translator?.setTimeline(emptyList())
+            dub?.setTimeline(emptyList(), needsTr)
         }
     }
 

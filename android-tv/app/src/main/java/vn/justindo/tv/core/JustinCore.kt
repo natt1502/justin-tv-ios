@@ -238,6 +238,23 @@ object JustinCore {
         return d.optSafeString("translated", text) to d.optBoolean("changed", false)
     }
 
+    suspend fun translateCueBatch(texts: List<String>, targetLang: String): List<Pair<String, Boolean>> {
+        if (texts.isEmpty()) return emptyList()
+        val payload = JSONObject()
+            .put("texts", JSONArray(texts))
+            .put("targetLang", targetLang)
+        val d = call("translate_cue_batch", payload)
+        val arr = d.optJSONArray("items") ?: return texts.map { it to false }
+        return List(texts.size) { idx ->
+            val obj = arr.optJSONObject(idx)
+            if (obj != null) {
+                obj.optSafeString("translated", texts[idx]) to obj.optBoolean("changed", false)
+            } else {
+                texts[idx] to false
+            }
+        }
+    }
+
     suspend fun search(query: String): SearchResult {
         val d = call("search_query", JSONObject().put("query", query))
         return SearchResult(

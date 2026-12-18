@@ -81,4 +81,62 @@ class LiveVoiceDubberTest {
         assertTrue(failed.isFailure)
         assertEquals("network down", failed.exceptionOrNull()?.message)
     }
+
+    @Test
+    fun choosePrefetchVoicePlanKeepsNativeVietnameseWhenLeadTimeSufficient() {
+        val hoaimy = DubVoiceCatalog.resolveVoice("hoaimy")
+        val namminh = DubVoiceCatalog.resolveVoice("namminh")
+        val ava = DubVoiceCatalog.resolveVoice("ava_ml")
+
+        val nativeHoaiMy = LiveVoiceDubber.choosePrefetchVoicePlan(
+            profile = hoaimy,
+            leadTimeMs = 10_000L,
+            nativePrefetchBackedOff = false
+        )
+        assertEquals("vi-VN-HoaiMyNeural", nativeHoaiMy.edgeVoice)
+        assertEquals(14_500L, nativeHoaiMy.timeoutMs)
+        assertTrue(nativeHoaiMy.allowNativeFallback)
+
+        val nativeNamMinh = LiveVoiceDubber.choosePrefetchVoicePlan(
+            profile = namminh,
+            leadTimeMs = 6_000L,
+            nativePrefetchBackedOff = false
+        )
+        assertEquals("vi-VN-NamMinhNeural", nativeNamMinh.edgeVoice)
+        assertEquals(14_500L, nativeNamMinh.timeoutMs)
+
+        val urgentFallback = LiveVoiceDubber.choosePrefetchVoicePlan(
+            profile = hoaimy,
+            leadTimeMs = 3_000L,
+            nativePrefetchBackedOff = false
+        )
+        assertEquals("en-US-AvaMultilingualNeural", urgentFallback.edgeVoice)
+        assertEquals(3_500L, urgentFallback.timeoutMs)
+        assertEquals(false, urgentFallback.allowNativeFallback)
+
+        val backedOffFallback = LiveVoiceDubber.choosePrefetchVoicePlan(
+            profile = namminh,
+            leadTimeMs = 15_000L,
+            nativePrefetchBackedOff = true
+        )
+        assertEquals("en-US-BrianMultilingualNeural", backedOffFallback.edgeVoice)
+        assertEquals(3_500L, backedOffFallback.timeoutMs)
+
+        val multilingual = LiveVoiceDubber.choosePrefetchVoicePlan(
+            profile = ava,
+            leadTimeMs = 2_000L,
+            nativePrefetchBackedOff = false
+        )
+        assertEquals("en-US-AvaMultilingualNeural", multilingual.edgeVoice)
+        assertEquals(6_000L, multilingual.timeoutMs)
+    }
+
+    @Test
+    fun offlineTranslatorContainsNonLatinDetectsExtendedScripts() {
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("नमस्ते"))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("Γεια"))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("שלום"))
+        assertTrue(OfflineSubtitleTranslator.containsNonLatinScript("សួស្តី"))
+        assertEquals(false, OfflineSubtitleTranslator.containsNonLatinScript("Bonjour"))
+    }
 }
