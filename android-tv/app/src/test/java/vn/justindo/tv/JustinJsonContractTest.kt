@@ -768,8 +768,12 @@ class JustinJsonContractTest {
         )
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[0])
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[1])
-        assertEquals(org.libtorrent4j.Priority.IGNORE, boot[2])
+        assertEquals(org.libtorrent4j.Priority.SIX, boot[2])
+        assertEquals(org.libtorrent4j.Priority.SIX, boot[4])
+        assertEquals(org.libtorrent4j.Priority.TWO, boot[5])
+        assertEquals(org.libtorrent4j.Priority.TWO, boot[15])
         assertEquals(org.libtorrent4j.Priority.IGNORE, boot[50])
+        assertEquals(org.libtorrent4j.Priority.SIX, boot[98])
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[99])
 
         val slide = vn.justindo.tv.player.TorrentEngine.buildSlidingWindowPriorities(
@@ -850,6 +854,11 @@ class JustinJsonContractTest {
                 ranged = true, hasExplicitEnd = false, start = 497_000_000L, end = 499_999_999L, totalSize = 500_000_000L
             )
         )
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = true, hasExplicitEnd = false, start = 1_994_000_000L, end = 1_999_999_999L, totalSize = 2_000_000_000L
+            )
+        )
         assertFalse(
             vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
                 ranged = true, hasExplicitEnd = false, start = 200_000_000L, end = 499_999_999L, totalSize = 500_000_000L
@@ -879,6 +888,40 @@ class JustinJsonContractTest {
         assertTrue(
             vn.justindo.tv.player.TorrentEngine.isWeakTorrentStatus(
                 elapsedSinceStartMs = 16_000L, waitElapsedMs = 0L, peers = 2, rateMb = 0.05, totalPayloadBytes = 0L
+            )
+        )
+    }
+
+    @Test
+    fun testDeferredSubtitleHotReloadGuard() {
+        assertEquals(45, vn.justindo.tv.player.PlayerActivity.deferredSubtitleCandidateTier(true, "addon", 500))
+        assertEquals(44, vn.justindo.tv.player.PlayerActivity.deferredSubtitleCandidateTier(false, "stream", 0))
+        assertEquals(40, vn.justindo.tv.player.PlayerActivity.deferredSubtitleCandidateTier(false, "addon", 1200))
+        assertEquals(20, vn.justindo.tv.player.PlayerActivity.deferredSubtitleCandidateTier(false, "addon", 0))
+        assertEquals(0, vn.justindo.tv.player.PlayerActivity.deferredSubtitleCandidateTier(false, "addon", -2000))
+
+        assertFalse(
+            vn.justindo.tv.player.PlayerActivity.shouldHotReloadDeferredSub(
+                isTorrent = true, firstFrameRendered = false, playbackStateReady = false,
+                candidateTier = 45, appliedAutoSubTier = 0
+            )
+        )
+        assertFalse(
+            vn.justindo.tv.player.PlayerActivity.shouldHotReloadDeferredSub(
+                isTorrent = true, firstFrameRendered = true, playbackStateReady = true,
+                candidateTier = 20, appliedAutoSubTier = 35
+            )
+        )
+        assertTrue(
+            vn.justindo.tv.player.PlayerActivity.shouldHotReloadDeferredSub(
+                isTorrent = true, firstFrameRendered = true, playbackStateReady = true,
+                candidateTier = 45, appliedAutoSubTier = 35
+            )
+        )
+        assertFalse(
+            vn.justindo.tv.player.PlayerActivity.shouldHotReloadDeferredSub(
+                isTorrent = true, firstFrameRendered = true, playbackStateReady = true,
+                candidateTier = 45, appliedAutoSubTier = 50
             )
         )
     }

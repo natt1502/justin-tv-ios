@@ -135,6 +135,7 @@ class PlayerActivity : AppCompatActivity() {
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     private val parsedSubTimelines = java.util.concurrent.ConcurrentHashMap<String, List<TimedDubCue>>()
     @Volatile private var subtitleDelayMs = 0L
+    @Volatile private var firstFrameRendered = false
     @Volatile private var currentSubStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT
     private var subLayoutListener: View.OnLayoutChangeListener? = null
     private var subViewportRefresh: (() -> Unit)? = null
@@ -351,6 +352,21 @@ class PlayerActivity : AppCompatActivity() {
         val http = sharedHttpClient.newBuilder()
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host
+                val isLocal = host == "127.0.0.1" || host == "localhost"
+                val adjusted = when {
+                    torrent && !isLocal -> chain
+                        .withConnectTimeout(6, TimeUnit.SECONDS)
+                        .withReadTimeout(8, TimeUnit.SECONDS)
+                    torrent && isLocal -> chain
+                        .withConnectTimeout(5, TimeUnit.SECONDS)
+                        .withReadTimeout(150, TimeUnit.SECONDS)
+                    else -> chain
+                }
+                adjusted.proceed(req)
+            }
             .addInterceptor(HlsAdFilter.interceptor { hlsAdBlock })
             .addInterceptor(
                 SubtitleSanitizer.interceptor { url, payload ->
@@ -546,6 +562,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
                 if (::loadingSplash.isInitialized) {
                     loadingSplash.dismiss {
                         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
@@ -556,6 +573,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlaybackStateChanged(state: Int) {
                 bufferingSinceMs = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 if (state == Player.STATE_READY && exo.videoFormat == null && ::loadingSplash.isInitialized) {
+                    firstFrameRendered = true
                     loadingSplash.dismiss {
                         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
@@ -1636,20 +1654,25 @@ class PlayerActivity : AppCompatActivity() {
                         .build()
                 }
                 val best = deferredSubs.firstOrNull { !defaultSubtitlesOff && it.start }
-                if (best != null && !userPickedTextTrack && appliedAutoSubTier < 50) {
-                    if (torrent && player?.playbackState != Player.STATE_READY) {
-                        repeat(30) {
-                            if (closed || player?.playbackState == Player.STATE_READY) return@repeat
+                if (best != null && !userPickedTextTrack) {
+                    if (torrent && !firstFrameRendered) {
+                        repeat(180) {
+                            if (closed || firstFrameRendered) return@repeat
                             delay(500L)
                         }
                     }
-                    if (!closed && !userPickedTextTrack && appliedAutoSubTier < 50) {
+                    if (!closed && firstFrameRendered) {
+                        delay(300L)
+                    }
+                    val candidateTier = deferredSubtitleCandidateTier(best.isHashMatch, best.source, best.score)
+                    val ready = player?.playbackState == Player.STATE_READY
+                    if (!closed && !userPickedTextTrack && shouldHotReloadDeferredSub(torrent, firstFrameRendered, ready, candidateTier, appliedAutoSubTier)) {
                         hotReloadSubtitle(
                             subUrl = best.url,
                             subLang = best.lang,
                             subLabel = best.label,
                             toastMsg = "",
-                            targetTier = if (best.isHashMatch) 50 else 42
+                            targetTier = candidateTier
                         )
                     }
                 }
@@ -1809,6 +1832,30 @@ class PlayerActivity : AppCompatActivity() {
             lastText: List<Triple<String?, String?, String?>>,
             userPicked: Boolean
         ): Boolean = newText.isNotEmpty() && newText != lastText && (lastText.isNotEmpty() || userPicked)
+
+        internal fun deferredSubtitleCandidateTier(
+            isHashMatch: Boolean,
+            source: String,
+            score: Int
+        ): Int = when {
+            isHashMatch -> 45
+            source.equals("stream", ignoreCase = true) -> 44
+            score >= 1200 -> 40
+            score > -1500 -> 20
+            else -> 0
+        }
+
+        internal fun shouldHotReloadDeferredSub(
+            isTorrent: Boolean,
+            firstFrameRendered: Boolean,
+            playbackStateReady: Boolean,
+            candidateTier: Int,
+            appliedAutoSubTier: Int
+        ): Boolean {
+            if (candidateTier <= appliedAutoSubTier) return false
+            if (isTorrent && (!firstFrameRendered || !playbackStateReady)) return false
+            return true
+        }
 
         internal fun rankSubtitleTrack(
             isExternal: Boolean,

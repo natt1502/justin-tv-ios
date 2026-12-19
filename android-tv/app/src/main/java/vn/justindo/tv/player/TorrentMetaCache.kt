@@ -19,8 +19,9 @@ object TorrentMetaCache {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(2500L, TimeUnit.MILLISECONDS)
-            .readTimeout(2500L, TimeUnit.MILLISECONDS)
+            .connectTimeout(1500L, TimeUnit.MILLISECONDS)
+            .readTimeout(1500L, TimeUnit.MILLISECONDS)
+            .callTimeout(2500L, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .dns(DohOkHttpDns())
             .build()
