@@ -41,7 +41,7 @@ class DohOkHttpDns : Dns {
             cache[host] = CachedEntry(dohIps, now + CACHE_TTL_MS)
             return dohIps.firstOrNull { it is Inet4Address }?.hostAddress
         }
-        negativeCache[host] = now + CACHE_TTL_MS
+        negativeCache[host] = now + NEGATIVE_CACHE_TTL_MS
         return null
     }
 
@@ -99,6 +99,7 @@ class DohOkHttpDns : Dns {
 
     companion object {
         private const val CACHE_TTL_MS = 10 * 60 * 1_000L
+        private const val NEGATIVE_CACHE_TTL_MS = 30_000L
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
         fun parseDohJsonIps(json: String): List<InetAddress> {

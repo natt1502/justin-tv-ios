@@ -814,4 +814,72 @@ class JustinJsonContractTest {
         assertNotNull(found)
         assertEquals("3.9.0", found!!.version)
     }
+
+    @Test
+    fun testTorrentSeekFocusProbeAndWeakStatus() {
+        val focus = vn.justindo.tv.player.TorrentEngine.buildSeekFocusPriorities(
+            totalPieces = 100,
+            firstPiece = 0,
+            lastPiece = 99,
+            targetPiece = 50
+        )
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[0])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, focus[20])
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, focus[50])
+        assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, focus[51])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[52])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[53])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[54])
+        assertEquals(org.libtorrent4j.Priority.TWO, focus[60])
+        assertEquals(org.libtorrent4j.Priority.IGNORE, focus[75])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[98])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[99])
+
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = true, hasExplicitEnd = true, start = 0L, end = 65_535L, totalSize = 500_000_000L
+            )
+        )
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = true, hasExplicitEnd = false, start = 499_500_000L, end = 499_999_999L, totalSize = 500_000_000L
+            )
+        )
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = true, hasExplicitEnd = false, start = 497_000_000L, end = 499_999_999L, totalSize = 500_000_000L
+            )
+        )
+        assertFalse(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = true, hasExplicitEnd = false, start = 200_000_000L, end = 499_999_999L, totalSize = 500_000_000L
+            )
+        )
+        assertFalse(
+            vn.justindo.tv.player.TorrentEngine.isMetadataProbeRange(
+                ranged = false, hasExplicitEnd = false, start = 0L, end = 10_000_000L, totalSize = 10_000_001L
+            )
+        )
+
+        assertFalse(
+            vn.justindo.tv.player.TorrentEngine.isWeakTorrentStatus(
+                elapsedSinceStartMs = 120_000L, waitElapsedMs = 1_500L, peers = 3, rateMb = 0.0, totalPayloadBytes = 50L * 1024L * 1024L
+            )
+        )
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isWeakTorrentStatus(
+                elapsedSinceStartMs = 120_000L, waitElapsedMs = 11_000L, peers = 8, rateMb = 0.05, totalPayloadBytes = 50L * 1024L * 1024L
+            )
+        )
+        assertFalse(
+            vn.justindo.tv.player.TorrentEngine.isWeakTorrentStatus(
+                elapsedSinceStartMs = 120_000L, waitElapsedMs = 11_000L, peers = 8, rateMb = 1.5, totalPayloadBytes = 50L * 1024L * 1024L
+            )
+        )
+        assertTrue(
+            vn.justindo.tv.player.TorrentEngine.isWeakTorrentStatus(
+                elapsedSinceStartMs = 16_000L, waitElapsedMs = 0L, peers = 2, rateMb = 0.05, totalPayloadBytes = 0L
+            )
+        )
+    }
 }

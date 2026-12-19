@@ -455,12 +455,12 @@ object I18n {
             "$peers 个节点 · ${"%.1f".format(rateMb)} MB/s"
         )
         return if (weak) {
-            base + pick(" (nguồn yếu — bấm ← đổi nguồn nhanh hơn)", " (slow — press ← for faster stream)", " (느림 — ← 눌러 다른 소스 선택)", " (低速 — ←で別ソースへ)", "（较慢 — 按 ← 换更快片源）")
+            base + pick(" (nguồn yếu — bấm Quay lại đổi nguồn nhanh hơn)", " (slow — press Back for faster stream)", " (느림 — 뒤로 눌러 다른 소스 선택)", " (低速 — 戻るで別ソースへ)", "（较慢 — 按返回换更快片源）")
         } else {
             base
         }
     }
-    val torrentNoSeeders get() = pick("Nguồn này hiện không có người chia sẻ. Bấm ← để chọn nguồn khác.", "No seeders available. Press ← to pick another stream.", "시더가 없습니다. ← 키를 눌러 다른 소스를 선택하세요.", "シードがありません。← で別のソースを選択してください。", "当前资源无做种节点，请按 ← 选择其他片源。")
+    val torrentNoSeeders get() = pick("Nguồn này hiện không có người chia sẻ. Bấm Quay lại để chọn nguồn khác.", "No seeders available. Press Back to pick another stream.", "시더가 없습니다. 뒤로 키를 눌러 다른 소스를 선택하세요.", "シードがありません。戻る で別のソースを選択してください。", "当前资源无做种节点，请按返回选择其他片源。")
     fun torrentLowStorage(mb: Long) = pick("Bộ nhớ trống không đủ tải nguồn này ($mb MB). Hãy chọn 1080p nhẹ hơn.", "Insufficient free storage ($mb MB). Pick a smaller 1080p stream.", "저장 공간이 부족합니다 ($mb MB). 더 작은 소스를 선택하세요.", "空き容量が不足しています ($mb MB)。軽いソースを選択してください。", "设备存储空间不足（$mb MB），请选择更小的片源。")
     val torrentInitError get() = pick("Không thể khởi động luồng tải này.", "Could not start torrent stream.", "토렌트 스트림을 시작할 수 없습니다.", "トレントを開始できませんでした。", "无法启动该种子流。")
     val torrentOpenError get() = pick("Không thể mở luồng phát này.", "Could not open stream.", "스트림을 열 수 없습니다.", "ストリームを開けません。", "无法打开该播放流。")

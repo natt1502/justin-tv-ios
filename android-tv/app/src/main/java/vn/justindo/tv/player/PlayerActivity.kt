@@ -205,6 +205,15 @@ class PlayerActivity : AppCompatActivity() {
     private val retries = ArrayDeque<Long>()
     private var lastText: List<Triple<String?, String?, String?>> = emptyList()
     private var torrentBannerVisible = false
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekDeltaMs: Long = 0L
+    private var bufferingSinceMs: Long = 0L
+    private val commitPendingSeek = Runnable {
+        val target = pendingSeekTargetMs ?: return@Runnable
+        pendingSeekTargetMs = null
+        pendingSeekDeltaMs = 0L
+        if (!closed) player?.seekTo(target)
+    }
     private val externalSubIds = HashSet<String>()
     private val externalSubMeta = HashMap<String, Pair<Int, Boolean>>()
     private var bestExternalSubId: String? = null
@@ -246,7 +255,9 @@ class PlayerActivity : AppCompatActivity() {
                     torrentBannerVisible = false
                     seekFlash.visibility = View.GONE
                 }
-            } else if (text != null) {
+            } else if (pendingSeekTargetMs != null) {
+                // Keep cumulative seek readout visible while user is scrubbing
+            } else if (text != null && bufferingSinceMs > 0L && (SystemClock.elapsedRealtime() - bufferingSinceMs) >= 900L) {
                 torrentBannerVisible = true
                 seekFlash.text = text
                 seekFlash.visibility = View.VISIBLE
@@ -365,7 +376,7 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
+            .setBufferDurationsMs(15_000, if (torrent) 45_000 else 30_000, if (torrent) 800 else 1_000, if (torrent) 1_500 else 2_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -543,6 +554,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                bufferingSinceMs = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 if (state == Player.STATE_READY && exo.videoFormat == null && ::loadingSplash.isInitialized) {
                     loadingSplash.dismiss {
                         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
@@ -940,12 +952,21 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun seek(direction: Int) {
         val exo = player ?: return
-        if (direction > 0) exo.seekForward() else exo.seekBack()
+        val dur = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+        val base = pendingSeekTargetMs ?: exo.currentPosition
+        val step = if (direction > 0) SEEK_STEP_MS else -SEEK_STEP_MS
+        val target = (base + step).coerceIn(0L, dur)
+        pendingSeekTargetMs = target
+        pendingSeekDeltaMs += step
+        val sec = pendingSeekDeltaMs / 1000L
+        val sign = if (sec >= 0) "+" else "−"
         torrentBannerVisible = false
-        seekFlash.text = if (direction > 0) "+10 s   ${clock(exo.currentPosition)}" else "−10 s   ${clock(exo.currentPosition)}"
+        seekFlash.text = "$sign${kotlin.math.abs(sec)} s   ${clock(target)}"
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)
-        handler.postDelayed(hideFlash, 900)
+        handler.postDelayed(hideFlash, 1100)
+        handler.removeCallbacks(commitPendingSeek)
+        handler.postDelayed(commitPendingSeek, 280)
     }
 
     private fun report() {
@@ -985,6 +1006,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun finishWith(ended: Boolean = false, error: String? = null, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null, pickVideoId: String? = null) {
         if (closed) return
         closed = true
+        pendingSeekTargetMs = null
+        pendingSeekDeltaMs = 0L
         handler.removeCallbacksAndMessages(null)
         if (::controls.isInitialized) controls.release()
         val exo = player
@@ -1614,13 +1637,21 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val best = deferredSubs.firstOrNull { !defaultSubtitlesOff && it.start }
                 if (best != null && !userPickedTextTrack && appliedAutoSubTier < 50) {
-                    hotReloadSubtitle(
-                        subUrl = best.url,
-                        subLang = best.lang,
-                        subLabel = best.label,
-                        toastMsg = "",
-                        targetTier = if (best.isHashMatch) 50 else 42
-                    )
+                    if (torrent && player?.playbackState != Player.STATE_READY) {
+                        repeat(30) {
+                            if (closed || player?.playbackState == Player.STATE_READY) return@repeat
+                            delay(500L)
+                        }
+                    }
+                    if (!closed && !userPickedTextTrack && appliedAutoSubTier < 50) {
+                        hotReloadSubtitle(
+                            subUrl = best.url,
+                            subLang = best.lang,
+                            subLabel = best.label,
+                            toastMsg = "",
+                            targetTier = if (best.isHashMatch) 50 else 42
+                        )
+                    }
                 }
             }
         }

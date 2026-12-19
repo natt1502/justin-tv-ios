@@ -1,6 +1,15 @@
-# PROGRESS — Justin TV (`v3.9.0` · Stremio-Parity Torrent P2P + Player/Dubbing/UI/OTA Fixes + Rust Core Hardening)
+# PROGRESS — Justin TV (`v3.9.1` · Sửa dứt điểm treo "nguồn yếu" & tua nhanh Torrentio)
 
 ## Trạng thái hiện tại (`2026-12-19`)
+- **Bản `v3.9.1` (`versionCode=30901`) — Vá treo nguồn yếu & tua chậm Torrent P2P:**
+  - **Tracker & DNS (`TorrentEngine.kt`, `DohOkHttpDns.kt`):** Giữ lại tối đa 20 tracker nhúng sẵn trong `.torrent` gộp với tracker từ addon và 18 `OPEN_TRACKERS` (giới hạn 40); không rớt UDP tracker khi latch DNS timeout (`2200ms`, 8 thread); pre-warm DNS `OPEN_TRACKERS` lúc khởi động engine; giảm negative cache DNS từ 10 phút xuống `30s`.
+  - **Cô lập luồng & tập trung mảnh khi tua (`TorrentEngine.kt`):** Thêm `mainStreamGen` hủy tức thì `PieceStream` cũ khi tua, `handle.clearPieceDeadlines()` khi nhảy xa, mở rộng ngưỡng tail probe lên `4 MB` (`>32 MB` file) để MKV Cues không kích `seek_focus`, `buildSeekFocusPriorities` đặt `(t, t+1)=TOP_PRIORITY`, `(t+2..t+4)=SIX`, giữ `(t+5..t+15)=TWO` chống rớt peer unchoke, cửa sổ trượt `48 MB`, `READ_AHEAD_PIECES=5`, bổ sung log `seeds`.
+  - **Player & cảnh báo nguồn yếu (`PlayerActivity.kt`, `I18n.kt`):** Gộp phím tua nhanh (`280ms` debounce, hiển thị tổng giây), `LoadControl` torrent `800ms/1500ms`, chờ `STATE_READY` trước khi `hotReloadSubtitle`, chỉ báo `"nguồn yếu"` khi kẹt mảnh `>=10s` (`rate < 0.15 MB/s`) hoặc mới mở `>=15s` tải `<2 MB`, chờ buffering `>=900ms` mới bật banner, đổi gợi ý `←` thành `Quay lại`/`Back` trên cả 5 ngôn ngữ.
+  - **Kiểm chứng thực tế:** `./gradlew test lintVitalRelease assembleRelease` (`BUILD SUCCESSFUL in 1m 59s`, `48/48` release unit tests `0` lỗi `0` skipped, `CN=Justin Do`, `34,476,033` bytes); test live FPT Play Box (`192.168.1.18:5555`):
+    - `Can.This.Love.Be.Translated.S01E10` (486 MB): `trackers=17`, `t_meta=2ms`, tail Cues không còn kích `seek_focus`, `seek_focus piece=4068` tải trong `781ms` (`peers=3 seeds=2`, trước đó kẹt `65s`).
+    - `Interstellar 1080p YIFY` (2319 MB): `t_meta=682ms`, `trackers=17`, `t_first_piece=6546ms` (`peers=16 seeds=13`), tua `+150s` kéo lên `peers=45 seeds=45` và `t_piece=7658ms` (`piece=56`).
+
+## Lịch sử trước đó (`v3.9.0`)
 - **Bản `v3.9.0` (`versionCode=30900`) — Gói tổng hợp 4 phần (Gói A + P2P + Player/UI + Rust Core):**
   - **Phần A (Torrent P2P tốc độ ngang Stremio):** DoH IPv4 (`DohOkHttpDns`), `replaceTrackers`, 2-phase piece bootstrap (`firstPiece`, `firstPiece+1`, `lastPiece`) với 1 lần gọi `prioritizePieces`, dọn `IGNORE` khi tua (`onSeek`), Peer ID/User-Agent `-qB4600-`/`qBittorrent/4.6.0`, vào player tức thì (giới hạn preload sub/skip `350ms` + deferred load).
   - **Phần B (Player, Dual Sub & AI Dubbing standalone):** Hỗ trợ span đa dòng cho phụ đề song ngữ, cô lập timeline MKV embedded với `.srt` ngoài, `activeJob` + `finally { restoreVolumeIfLatest(gen) }`, `hotReloadSubtitle` ngưỡng `>= 46`, `EdgeNeuralTts` `connectMutex` & không retry lượt đã huỷ, 3-strike backoff `1800ms`, sửa `matchLangToken` nhận diện `"English - SDH"`, `cycleSubtitle()` dùng `TrackSelectionOverride`.
