@@ -1,6 +1,13 @@
-# PROGRESS — Justin TV (`v3.9.1` · Sửa dứt điểm treo "nguồn yếu" & tua nhanh Torrentio)
+# PROGRESS — Justin TV (`v3.9.2` · Tích hợp sẵn TorrentsDB + Peerflix & gộp thông minh tracker/seed)
 
 ## Trạng thái hiện tại (`2026-12-19`)
+- **Bản `v3.9.2` (`versionCode=30902`) — Mở rộng nguồn P2P miễn phí 0đ & gộp tracker/seed:**
+  - **Rust Core (`stream_resolver.rs`, `Cargo.toml` = `3.9.2`):** Tự động truy vấn song song **`TorrentsDB`** (`https://torrentsdb.com/manifest.json`, `tt`/`kitsu`) và **`Peerflix`** (`https://peerflix.mov/manifest.json`, `tt`) với timeout `8s` nếu tài khoản Stremio chưa cài (`builtin_extra_stream_addons`). Gộp thông minh các torrent trùng `(infoHash, fileIdx)` bằng `dedup_and_merge_streams`: hợp nhất toàn bộ `trackers`, lấy `seeds` cao nhất, giữ metadata đầy đủ và chấm lại điểm.
+  - **Loại bỏ các endpoint đã chết/ngừng hỗ trợ sau khi probe thực tế:** `WebStreamr` & `NuvioStreams` (`hayd.uk` deprecated), `TPB+` (NXDOMAIN), `MediaFusion` (ElfHosted timeout), `Comet`/`Jackettio` (cần config Debrid), `NguonC` (embed iframe), `OPhim` (404).
+  - **Android UI (`AddonsDialog.kt`):** Bổ sung 2 nút preset cài 1 chạm **`TorrentsDB`** và **`Peerflix`** vào mục Cài đặt → Add-on.
+  - **Kiểm chứng thực tế:** Rust `cargo test` (`39 passed; 0 failed`), `cargo ndk` (`armeabi-v7a` & `arm64-v8a`), `./gradlew test lintVitalRelease assembleRelease` (`BUILD SUCCESSFUL in 2m 14s`, `48/48` Android release unit tests `0` lỗi `0` skipped, `CN=Justin Do`, `34,484,793` bytes); test live FPT Play Box (`192.168.1.18:5555`): *Tiếng Yêu Này, Anh Dịch Được Không? Tập 10* tăng từ `8` → **`20` nguồn** (`KKPhim (2)`, **`TorrentsDB (10)`**, `Torrentio (4)`, **`Peerflix (4)`**), mở `TorrentsDB 1080p WEB h264-EDITH` (`3706 MB`) đạt `t_meta=3ms`, `trackers=17`, `dhtNodes=88`.
+
+## Lịch sử trước đó (`v3.9.1`)
 - **Bản `v3.9.1` (`versionCode=30901`) — Vá treo nguồn yếu & tua chậm Torrent P2P:**
   - **Tracker & DNS (`TorrentEngine.kt`, `DohOkHttpDns.kt`):** Giữ lại tối đa 20 tracker nhúng sẵn trong `.torrent` gộp với tracker từ addon và 18 `OPEN_TRACKERS` (giới hạn 40); không rớt UDP tracker khi latch DNS timeout (`2200ms`, 8 thread); pre-warm DNS `OPEN_TRACKERS` lúc khởi động engine; giảm negative cache DNS từ 10 phút xuống `30s`.
   - **Cô lập luồng & tập trung mảnh khi tua (`TorrentEngine.kt`):** Thêm `mainStreamGen` hủy tức thì `PieceStream` cũ khi tua, `handle.clearPieceDeadlines()` khi nhảy xa, mở rộng ngưỡng tail probe lên `4 MB` (`>32 MB` file) để MKV Cues không kích `seek_focus`, `buildSeekFocusPriorities` đặt `(t, t+1)=TOP_PRIORITY`, `(t+2..t+4)=SIX`, giữ `(t+5..t+15)=TWO` chống rớt peer unchoke, cửa sổ trượt `48 MB`, `READ_AHEAD_PIECES=5`, bổ sung log `seeds`.

@@ -30,6 +30,8 @@ object AddonsDialog {
 
     private val PRESET_ADDONS = listOf(
         "Torrentio" to "https://torrentio.strem.fun/manifest.json",
+        "TorrentsDB" to "https://torrentsdb.com/manifest.json",
+        "Peerflix" to "https://peerflix.mov/manifest.json",
         "TOP Streaming VN" to "https://top-streaming.stream/manifest.json",
         "OpenSubtitles v3" to "https://opensubtitles-v3.strem.io/manifest.json",
         "Anime Kitsu" to "https://anime-kitsu.strem.fun/manifest.json",

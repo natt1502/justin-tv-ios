@@ -6,7 +6,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::i18n::{stream_best_badge, stream_instant_label, stream_seeds_label};
-use crate::models::{AddonEntry, StreamItem, StreamSubHint, StreamsResult};
+use crate::models::{AddonEntry, AddonManifest, StreamItem, StreamSubHint, StreamsResult};
 use crate::text_vi::{clean_display_title, fold_vi, has_vietnamese_diacritics};
 
 static RE_RES: Lazy<Regex> =
@@ -761,6 +761,106 @@ async fn lookup_cinemeta_imdb_id(
         .map(String::from)
 }
 
+pub fn builtin_extra_stream_addons(existing: &[AddonEntry]) -> Vec<AddonEntry> {
+    let mut extras = Vec::new();
+    let has_torrentsdb = existing.iter().any(|a| {
+        a.manifest.id.to_ascii_lowercase().contains("torrentsdb")
+            || a.transport_url.to_ascii_lowercase().contains("torrentsdb")
+    });
+    if !has_torrentsdb {
+        extras.push(AddonEntry {
+            transport_url: "https://torrentsdb.com/manifest.json".to_string(),
+            manifest: AddonManifest {
+                id: "com.torrentsdb.addon".to_string(),
+                name: "TorrentsDB".to_string(),
+                resources: vec![serde_json::json!({
+                    "name": "stream",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tt", "kitsu"]
+                })],
+                types: vec!["movie".to_string(), "series".to_string()],
+                ..Default::default()
+            },
+        });
+    }
+    let has_peerflix = existing.iter().any(|a| {
+        a.manifest.id.to_ascii_lowercase().contains("peerflix")
+            || a.transport_url.to_ascii_lowercase().contains("peerflix")
+    });
+    if !has_peerflix {
+        extras.push(AddonEntry {
+            transport_url: "https://peerflix.mov/manifest.json".to_string(),
+            manifest: AddonManifest {
+                id: "com.keopps.peerflix".to_string(),
+                name: "Peerflix".to_string(),
+                resources: vec![serde_json::json!({
+                    "name": "stream",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tt"]
+                })],
+                types: vec!["movie".to_string(), "series".to_string()],
+                ..Default::default()
+            },
+        });
+    }
+    extras
+}
+
+pub fn dedup_and_merge_streams(all: Vec<StreamItem>, is_low_gpu: bool) -> Vec<StreamItem> {
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<StreamItem> = Vec::new();
+    for incoming in all {
+        let key = if let Some(u) = &incoming.url {
+            format!("u:{u}")
+        } else {
+            format!(
+                "t:{}:{}",
+                incoming.info_hash.as_deref().unwrap_or(""),
+                incoming.file_idx.unwrap_or(-1)
+            )
+        };
+        if let Some(&idx) = index_by_key.get(&key) {
+            let base = &mut out[idx];
+            if base.is_torrent && incoming.is_torrent {
+                for tr in incoming.trackers {
+                    if !base.trackers.iter().any(|existing| existing == &tr) {
+                        base.trackers.push(tr);
+                    }
+                }
+                base.has_embedded_sub_hint |= incoming.has_embedded_sub_hint;
+                if base.filename.is_none() {
+                    base.filename = incoming.filename;
+                }
+                if base.video_size.is_none() {
+                    base.video_size = incoming.video_size;
+                }
+                if base.size_label.is_none() {
+                    base.size_label = incoming.size_label;
+                }
+                if base.binge_group.is_none() {
+                    base.binge_group = incoming.binge_group;
+                }
+                if base.detail_line.is_none() {
+                    base.detail_line = incoming.detail_line;
+                }
+                if base.hdr_tags.is_none() {
+                    base.hdr_tags = incoming.hdr_tags;
+                }
+                if incoming.seeds > base.seeds {
+                    base.seeds = incoming.seeds;
+                    base.subtitle = incoming.subtitle;
+                    base.provider = incoming.provider;
+                }
+                base.score = score_stream(base, is_low_gpu);
+            }
+        } else {
+            index_by_key.insert(key, out.len());
+            out.push(incoming);
+        }
+    }
+    out
+}
+
 pub async fn resolve_streams(
     client: &reqwest::Client,
     addons: &[AddonEntry],
@@ -777,8 +877,13 @@ pub async fn resolve_streams(
             imdb_vid = build_imdb_video_id(stream_vid, Some(&found_tt));
         }
     }
+    let extra_addons = builtin_extra_stream_addons(addons);
     let mut handles = Vec::new();
-    for addon in addons {
+    for (addon, timeout_s) in addons
+        .iter()
+        .map(|a| (a, 14u64))
+        .chain(extra_addons.iter().map(|a| (a, 8u64)))
+    {
         let Some(prefixes_opt) = stream_resource_info(addon, q.media_type) else {
             continue;
         };
@@ -802,7 +907,12 @@ pub async fn resolve_streams(
         let lang_owned = q.app_lang.to_string();
         handles.push(tokio::spawn(async move {
             let mut items = Vec::new();
-            let Ok(resp) = c.get(&url).timeout(Duration::from_secs(14)).send().await else {
+            let Ok(resp) = c
+                .get(&url)
+                .timeout(Duration::from_secs(timeout_s))
+                .send()
+                .await
+            else {
                 return items;
             };
             let Ok(json) = resp.json::<Value>().await else {
@@ -828,20 +938,8 @@ pub async fn resolve_streams(
         }
     }
 
-    // Khử trùng lặp theo URL hoặc infoHash:fileIdx
-    let mut seen = HashSet::new();
-    all.retain(|st| {
-        let key = if let Some(u) = &st.url {
-            format!("u:{u}")
-        } else {
-            format!(
-                "t:{}:{}",
-                st.info_hash.as_deref().unwrap_or(""),
-                st.file_idx.unwrap_or(-1)
-            )
-        };
-        seen.insert(key)
-    });
+    // Khử trùng lặp và gộp tracker / lấy số seed lớn nhất cho cùng (infoHash, fileIdx)
+    let mut all = dedup_and_merge_streams(all, q.is_low_gpu);
 
     // Phạt mạnh các addon bên thứ 3 trả nhầm phim khác tên (bỏ qua nếu đã có IMDb ID và khác ngôn ngữ giữa tên Việt & file Debrid tiếng Anh)
     if !q.title_hint.trim().is_empty() {
@@ -1153,5 +1251,73 @@ mod tests {
             ..Default::default()
         };
         assert!(score_stream(&fast_1080, false) > score_stream(&cam_rip, false));
+    }
+
+    #[test]
+    fn test_builtin_extra_stream_addons_skips_installed() {
+        let empty = builtin_extra_stream_addons(&[]);
+        assert_eq!(empty.len(), 2);
+        assert_eq!(empty[0].manifest.name, "TorrentsDB");
+        assert_eq!(empty[1].manifest.name, "Peerflix");
+
+        let with_tdb = vec![AddonEntry {
+            transport_url: "https://torrentsdb.com/manifest.json".to_string(),
+            manifest: AddonManifest {
+                id: "com.torrentsdb.addon".to_string(),
+                name: "TorrentsDB".to_string(),
+                ..Default::default()
+            },
+        }];
+        let only_peerflix = builtin_extra_stream_addons(&with_tdb);
+        assert_eq!(only_peerflix.len(), 1);
+        assert_eq!(only_peerflix[0].manifest.name, "Peerflix");
+    }
+
+    #[test]
+    fn test_dedup_and_merge_streams_combines_trackers_and_max_seeds() {
+        let a = StreamItem {
+            id: "Torrentio:0".to_string(),
+            provider: "Torrentio".to_string(),
+            title: "EDITH 1080p".to_string(),
+            subtitle: "Torrentio · 18 seeders".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            info_hash: Some("9219d0d89a4c5edc169ebfb7f0b6885026f22815".to_string()),
+            file_idx: Some(0),
+            trackers: vec!["udp://tracker.a:1337/announce".to_string()],
+            is_torrent: true,
+            seeds: 18,
+            ..Default::default()
+        };
+        let b = StreamItem {
+            id: "TorrentsDB:3".to_string(),
+            provider: "TorrentsDB".to_string(),
+            title: "EDITH 1080p".to_string(),
+            subtitle: "TorrentsDB · 72 seeders".to_string(),
+            quality: "1080p".to_string(),
+            resolution_px: 1080,
+            info_hash: Some("9219d0d89a4c5edc169ebfb7f0b6885026f22815".to_string()),
+            file_idx: Some(0),
+            trackers: vec![
+                "udp://tracker.a:1337/announce".to_string(),
+                "udp://tracker.b:6969/announce".to_string(),
+            ],
+            filename: Some("Can.This.Love.Be.Translated.S01E10.1080p.WEB.h264-EDITH.mkv".to_string()),
+            is_torrent: true,
+            seeds: 72,
+            ..Default::default()
+        };
+        let base_score = score_stream(&a, false);
+        let merged = dedup_and_merge_streams(vec![a, b], false);
+        assert_eq!(merged.len(), 1);
+        let m = &merged[0];
+        assert_eq!(m.seeds, 72);
+        assert_eq!(m.provider, "TorrentsDB");
+        assert_eq!(m.subtitle, "TorrentsDB · 72 seeders");
+        assert_eq!(m.trackers.len(), 2);
+        assert!(m.trackers.contains(&"udp://tracker.a:1337/announce".to_string()));
+        assert!(m.trackers.contains(&"udp://tracker.b:6969/announce".to_string()));
+        assert!(m.filename.is_some());
+        assert!(m.score > base_score);
     }
 }
