@@ -55,6 +55,23 @@ enum MPVResizeMode: Int, CaseIterable, Identifiable {
     }
 }
 
+struct MPVInitialConfig {
+    var hardwareDecoding: Bool = true
+    var hdrToneMapping: HDRToneMappingMode = .auto
+    var hdrComputePeak: Bool = true
+    var debandEnabled: Bool = false
+    var videoBrightness: Double = 0
+    var videoContrast: Double = 0
+    var videoSaturation: Double = 0
+    var videoGamma: Double = 0
+    var volumePercent: Double = 100
+    var audioDelaySec: Double = 0
+    var subDelaySec: Double = 0
+    var resizeMode: MPVResizeMode = .fit
+    var speed: Double = 1.0
+    var preferredAudioLang: String = "original"
+}
+
 final class MPVPlayerHost: ObservableObject {
     weak var vc: MPVPlayerViewController?
 
@@ -64,13 +81,26 @@ final class MPVPlayerHost: ObservableObject {
     @Published var duration: Double = 0
     @Published var bufferedTime: Double = 0
     @Published var speed: Double = 1.0
+    @Published var volume: Double = 100
+    @Published var audioDelay: Double = 0
+    @Published var subDelay: Double = 0
     @Published var resizeMode: MPVResizeMode = .fit
     @Published var audioTracks: [MPVTrack] = []
     @Published var embeddedSubTracks: [MPVTrack] = []
     @Published var embeddedSubText: String = ""
     @Published var playbackError: String?
 
+    var initialConfig = MPVInitialConfig()
     var onPeriodicTick: ((Double, Double) -> Void)?
+
+    func applyInitialConfig(_ config: MPVInitialConfig) {
+        initialConfig = config
+        resizeMode = config.resizeMode
+        speed = config.speed
+        volume = config.volumePercent
+        audioDelay = config.audioDelaySec
+        subDelay = config.subDelaySec
+    }
 
     func load(url: URL, headers: [String: String], startSeconds: Double) {
         playbackError = nil
@@ -101,6 +131,45 @@ final class MPVPlayerHost: ObservableObject {
     func setSpeed(_ nextSpeed: Double) {
         speed = nextSpeed
         vc?.setSpeed(nextSpeed)
+    }
+
+    func setVolume(_ percent: Double) {
+        let clamped = min(max(percent, 0), 150)
+        volume = clamped
+        vc?.setVolume(clamped)
+    }
+
+    func setAudioDelay(_ seconds: Double) {
+        let clamped = min(max(seconds, -2.0), 2.0)
+        audioDelay = clamped
+        vc?.setAudioDelay(clamped)
+    }
+
+    func setSubDelay(_ seconds: Double) {
+        let clamped = min(max(seconds, -10.0), 10.0)
+        subDelay = clamped
+        vc?.setSubDelay(clamped)
+    }
+
+    func setVideoEQ(brightness: Double, contrast: Double, saturation: Double, gamma: Double) {
+        vc?.setVideoEQ(brightness: brightness, contrast: contrast, saturation: saturation, gamma: gamma)
+    }
+
+    func setDeband(_ enabled: Bool) {
+        vc?.setDeband(enabled)
+    }
+
+    func setToneMapping(_ mode: HDRToneMappingMode, computePeak: Bool) {
+        vc?.setToneMapping(mode, computePeak: computePeak)
+    }
+
+    func setHardwareDecoding(_ enabled: Bool) {
+        vc?.setHardwareDecoding(enabled)
+    }
+
+    func setResizeMode(_ mode: MPVResizeMode) {
+        resizeMode = mode
+        vc?.setResizeMode(mode)
     }
 
     func cycleResizeMode() {
@@ -219,16 +288,19 @@ final class MPVPlayerViewController: UIViewController {
 
         mpv_request_log_messages(ctx, "warn")
 
+        let cfg = host?.initialConfig ?? MPVInitialConfig()
+
         var layerPtr = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
         mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerPtr)
         mpv_set_option_string(ctx, "vo", "gpu-next")
         mpv_set_option_string(ctx, "gpu-api", "vulkan")
         mpv_set_option_string(ctx, "gpu-context", "moltenvk")
-        mpv_set_option_string(ctx, "hwdec", "videotoolbox")
+        mpv_set_option_string(ctx, "hwdec", cfg.hardwareDecoding ? "videotoolbox" : "no")
         mpv_set_option_string(ctx, "hwdec-software-fallback", "300")
         mpv_set_option_string(ctx, "ao", "audiounit")
         mpv_set_option_string(ctx, "audio-channels", "auto")
         mpv_set_option_string(ctx, "audio-fallback-to-null", "yes")
+        mpv_set_option_string(ctx, "volume-max", "150")
         mpv_set_option_string(ctx, "vulkan-swap-mode", "fifo")
         mpv_set_option_string(ctx, "vulkan-queue-count", "1")
         mpv_set_option_string(ctx, "vulkan-async-compute", "no")
@@ -236,8 +308,9 @@ final class MPVPlayerViewController: UIViewController {
         mpv_set_option_string(ctx, "video-rotate", "no")
         mpv_set_option_string(ctx, "keep-open", "yes")
         mpv_set_option_string(ctx, "target-colorspace-hint", "yes")
-        mpv_set_option_string(ctx, "tone-mapping", "auto")
-        mpv_set_option_string(ctx, "hdr-compute-peak", "yes")
+        mpv_set_option_string(ctx, "tone-mapping", cfg.hdrToneMapping.rawValue)
+        mpv_set_option_string(ctx, "hdr-compute-peak", cfg.hdrComputePeak ? "yes" : "no")
+        mpv_set_option_string(ctx, "deband", cfg.debandEnabled ? "yes" : "no")
         mpv_set_option_string(ctx, "cache", "yes")
         mpv_set_option_string(ctx, "demuxer-max-bytes", "100MiB")
         mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
@@ -265,6 +338,18 @@ final class MPVPlayerViewController: UIViewController {
         stateLock.lock()
         mpv = ctx
         stateLock.unlock()
+
+        setResizeMode(cfg.resizeMode)
+        setSpeed(cfg.speed)
+        setVolume(cfg.volumePercent)
+        setAudioDelay(cfg.audioDelaySec)
+        setSubDelay(cfg.subDelaySec)
+        setVideoEQ(
+            brightness: cfg.videoBrightness,
+            contrast: cfg.videoContrast,
+            saturation: cfg.videoSaturation,
+            gamma: cfg.videoGamma
+        )
 
         let selfPtr = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         mpv_set_wakeup_callback(ctx, { rawCtx in
@@ -319,6 +404,26 @@ final class MPVPlayerViewController: UIViewController {
 
     private func handleFileLoaded() {
         enumerateTracks()
+        if let cfg = host?.initialConfig {
+            setResizeMode(cfg.resizeMode)
+            setSpeed(cfg.speed)
+            let pref = cfg.preferredAudioLang.lowercased()
+            if pref != "original" && !pref.isEmpty, let tracks = host?.audioTracks, tracks.count > 1 {
+                if let match = tracks.first(where: { track in
+                    let l = track.lang.lowercased()
+                    let t = track.title.lowercased()
+                    switch pref {
+                    case "vi": return l.hasPrefix("vi") || t.contains("viet")
+                    case "en": return l == "en" || l.hasPrefix("en-") || l == "eng" || t.contains("english")
+                    case "ja": return l.hasPrefix("ja") || l == "jpn" || t.contains("japan")
+                    case "ko": return l.hasPrefix("ko") || l == "kor" || t.contains("korea")
+                    default: return l.hasPrefix(pref)
+                    }
+                }) {
+                    selectAudioTrack(match.id)
+                }
+            }
+        }
         if !didSeekInitial && pendingStartSec > 3 {
             didSeekInitial = true
             seek(to: pendingStartSec)
@@ -393,6 +498,73 @@ final class MPVPlayerViewController: UIViewController {
         guard let ctx else { return }
         var val = speed
         mpv_set_property(ctx, "speed", MPV_FORMAT_DOUBLE, &val)
+    }
+
+    func setVolume(_ percent: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        var val = min(max(percent, 0), 150)
+        mpv_set_property(ctx, "volume", MPV_FORMAT_DOUBLE, &val)
+    }
+
+    func setAudioDelay(_ seconds: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        var val = min(max(seconds, -2.0), 2.0)
+        mpv_set_property(ctx, "audio-delay", MPV_FORMAT_DOUBLE, &val)
+    }
+
+    func setSubDelay(_ seconds: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        var val = min(max(seconds, -10.0), 10.0)
+        mpv_set_property(ctx, "sub-delay", MPV_FORMAT_DOUBLE, &val)
+    }
+
+    func setVideoEQ(brightness: Double, contrast: Double, saturation: Double, gamma: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        var b = min(max(brightness, -50), 50)
+        var c = min(max(contrast, -50), 50)
+        var s = min(max(saturation, -50), 50)
+        var g = min(max(gamma, -50), 50)
+        mpv_set_property(ctx, "brightness", MPV_FORMAT_DOUBLE, &b)
+        mpv_set_property(ctx, "contrast", MPV_FORMAT_DOUBLE, &c)
+        mpv_set_property(ctx, "saturation", MPV_FORMAT_DOUBLE, &s)
+        mpv_set_property(ctx, "gamma", MPV_FORMAT_DOUBLE, &g)
+    }
+
+    func setDeband(_ enabled: Bool) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        mpv_set_property_string(ctx, "deband", enabled ? "yes" : "no")
+    }
+
+    func setToneMapping(_ mode: HDRToneMappingMode, computePeak: Bool) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        mpv_set_property_string(ctx, "tone-mapping", mode.rawValue)
+        mpv_set_property_string(ctx, "hdr-compute-peak", computePeak ? "yes" : "no")
+    }
+
+    func setHardwareDecoding(_ enabled: Bool) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        mpv_set_property_string(ctx, "hwdec", enabled ? "videotoolbox" : "no")
     }
 
     func setResizeMode(_ mode: MPVResizeMode) {
@@ -494,7 +666,11 @@ final class MPVPlayerViewController: UIViewController {
             host.currentTime = pos
             host.onPeriodicTick?(pos, dur > 0 ? dur : host.duration)
         }
-        let subTxt = readString(ctx, "sub-text")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSub = readString(ctx, "sub-text") ?? ""
+        let subTxt = rawSub
+            .replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if host.embeddedSubText != subTxt {
             host.embeddedSubText = subTxt
         }

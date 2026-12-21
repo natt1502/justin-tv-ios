@@ -1,15 +1,20 @@
 import SwiftUI
+import UIKit
 
 struct DetailView: View {
     let card: MetaCard
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: AppSettings
+    @Environment(\.openURL) private var openURL
 
     @State private var detail: MetaDetail?
     @State private var similar: [MetaCard] = []
     @State private var isLoading = true
+    @State private var isAutoPlaying = false
     @State private var errorMessage: String?
     @State private var inLibrary = false
     @State private var selectedSeason: Int = 1
+    @State private var expandDescription = false
 
     @State private var pickerTarget: StreamPickerTarget?
 
@@ -24,68 +29,78 @@ struct DetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                headerBanner
+        let palette = settings.palette
+
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                headerBanner(palette: palette)
 
                 if let d = detail {
-                    VStack(alignment: .leading, spacing: 12) {
-                        metaBadges(d)
+                    VStack(alignment: .leading, spacing: 14) {
+                        metaBadges(d, palette: palette)
 
-                        HStack(spacing: 12) {
-                            Button {
-                                launchPrimaryPlay(d)
-                            } label: {
-                                Label(playButtonTitle(d), systemImage: "play.fill")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(JTTheme.accent)
+                        actionButtons(d, palette: palette)
 
-                            Button {
-                                Task { await toggleLibrary(d) }
-                            } label: {
-                                Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
-                                    .font(.title3)
-                                    .frame(width: 48, height: 48)
-                                    .background(JTTheme.surfaceElevated)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                        if !d.genres.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(d.genres, id: \.self) { g in
+                                        Text(g)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(.white.opacity(0.9))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(palette.surface)
+                                            .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
+                                            .clipShape(Capsule())
+                                    }
+                                }
                             }
-                            .foregroundColor(inLibrary ? JTTheme.accent : .white)
                         }
 
                         if !d.description.isEmpty {
-                            Text(d.description)
-                                .font(.callout)
-                                .foregroundColor(.white.opacity(0.86))
-                                .lineSpacing(3)
-                        }
-
-                        if !d.genres.isEmpty {
-                            Text(d.genres.joined(separator: " • "))
-                                .font(.caption)
-                                .foregroundColor(JTTheme.textSecondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(d.description)
+                                    .font(.callout)
+                                    .foregroundColor(.white.opacity(0.86))
+                                    .lineSpacing(3)
+                                    .lineLimit(expandDescription ? nil : 3)
+                                if d.description.count > 140 {
+                                    Button(expandDescription ? "Thu gọn" : "Xem thêm") {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            expandDescription.toggle()
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(palette.accent)
+                                }
+                            }
                         }
 
                         if !d.cast.isEmpty {
-                            Text("Diễn viên: \(d.cast.prefix(6).joined(separator: ", "))")
+                            Text("Diễn viên: \(d.cast.prefix(8).joined(separator: ", "))")
                                 .font(.caption)
-                                .foregroundColor(JTTheme.textSecondary)
+                                .foregroundColor(palette.textSecondary)
                         }
                     }
                     .padding(.horizontal, 16)
 
                     if !seasons.isEmpty {
-                        episodesSection(d)
+                        episodesSection(d, palette: palette)
                     }
 
                     if !similar.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Phim tương tự")
-                                .font(.headline.weight(.semibold))
-                                .padding(.horizontal, 16)
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(palette.accentGradient)
+                                    .frame(width: 3.5, height: 16)
+                                Text("Phim tương tự")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                            }
+                            .padding(.horizontal, 16)
+
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: 12) {
                                     ForEach(similar) { item in
@@ -102,10 +117,10 @@ struct DetailView: View {
                 } else if isLoading {
                     HStack {
                         Spacer()
-                        ProgressView().tint(JTTheme.accent)
+                        ProgressView().tint(palette.accent)
                         Spacer()
                     }
-                    .padding(.top, 40)
+                    .padding(.top, 50)
                 } else if let err = errorMessage {
                     VStack(spacing: 10) {
                         Text(err)
@@ -113,111 +128,227 @@ struct DetailView: View {
                             .foregroundColor(.orange)
                         Button("Thử lại") { Task { await load() } }
                             .buttonStyle(.borderedProminent)
-                            .tint(JTTheme.accent)
+                            .tint(palette.accent)
                     }
                     .frame(maxWidth: .infinity)
                     .padding()
                 }
             }
-            .padding(.bottom, 28)
+            .padding(.bottom, 40)
         }
-        .background(JTTheme.background.ignoresSafeArea())
+        .background(palette.background.ignoresSafeArea())
         .navigationTitle(card.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: card.id) {
             await load()
         }
         .sheet(item: $pickerTarget) { target in
             StreamPickerSheet(target: target) { stream in
                 pickerTarget = nil
-                let resumeSec: Double = {
-                    if let r = target.detail.resume, r.videoId == target.videoId, r.timeOffset > 5_000 {
-                        return Double(r.timeOffset) / 1000.0
-                    }
-                    return 0
-                }()
-                appState.activePlayer = PlayerLaunchRequest(
-                    meta: target.detail,
-                    videoId: target.videoId,
-                    title: target.title,
-                    stream: stream,
-                    startPositionSec: resumeSec
-                )
+                launchPlayer(target: target, stream: stream)
             }
+            .environmentObject(settings)
         }
     }
 
-    private var headerBanner: some View {
+    private func headerBanner(palette: NuvioPalette) -> some View {
         ZStack(alignment: .bottomLeading) {
             CachedAsyncImage(
                 url: URL(string: detail?.background ?? detail?.poster ?? card.background ?? card.poster ?? ""),
-                maxPixelSize: 960,
+                maxPixelSize: 1080,
                 isBackdrop: true,
                 showErrorIcon: false
             )
-            .frame(height: 250)
+            .frame(height: 310)
             .frame(maxWidth: .infinity)
             .clipped()
 
             LinearGradient(
-                colors: [.clear, JTTheme.background.opacity(0.6), JTTheme.background],
+                colors: [
+                    Color.black.opacity(0.45),
+                    .clear,
+                    palette.background.opacity(0.65),
+                    palette.background
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
 
-            Text(detail?.name ?? card.name)
-                .font(.title2.weight(.bold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+            VStack(alignment: .leading, spacing: 8) {
+                if let logoStr = detail?.logo ?? card.logo, !logoStr.isEmpty, let logoURL = URL(string: logoStr) {
+                    CachedAsyncImage(
+                        url: logoURL,
+                        maxPixelSize: 640,
+                        isBackdrop: true,
+                        showErrorIcon: false
+                    )
+                    .scaledToFit()
+                    .frame(maxWidth: 230, maxHeight: 74, alignment: .leading)
+                } else {
+                    Text(detail?.name ?? card.name)
+                        .font(.system(size: 26, weight: .black, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .shadow(color: .black.opacity(0.85), radius: 6, x: 0, y: 2)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
         }
     }
 
-    private func metaBadges(_ d: MetaDetail) -> some View {
+    private func metaBadges(_ d: MetaDetail, palette: NuvioPalette) -> some View {
         HStack(spacing: 10) {
             if let rating = d.imdbRating, !rating.isEmpty {
-                Label(rating, systemImage: "star.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.yellow)
+                HStack(spacing: 4) {
+                    Image(systemName: "star.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(Color(hex: "#FFD45C"))
+                    Text(rating)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(palette.surfaceElevated)
+                .clipShape(Capsule())
             }
             if let year = d.releaseInfo, !year.isEmpty {
                 Text(year)
-                    .font(.caption)
-                    .foregroundColor(JTTheme.textSecondary)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(palette.textSecondary)
             }
             if let rt = d.runtime, !rt.isEmpty {
                 Text(rt)
-                    .font(.caption)
-                    .foregroundColor(JTTheme.textSecondary)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(palette.textSecondary)
             }
             Text(d.type == "series" ? "Phim bộ" : "Phim lẻ")
-                .font(.caption2.weight(.semibold))
+                .font(.caption2.weight(.bold))
+                .foregroundColor(.white)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(JTTheme.surfaceElevated)
+                .padding(.vertical, 4)
+                .background(palette.surfaceElevated)
+                .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
                 .clipShape(Capsule())
         }
     }
 
-    private func episodesSection(_ d: MetaDetail) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Danh sách tập")
-                    .font(.headline.weight(.semibold))
-                Spacer()
-                if seasons.count > 1 {
-                    Picker("Phần", selection: $selectedSeason) {
-                        ForEach(seasons, id: \.self) { s in
-                            Text("Phần \(s)").tag(s)
-                        }
+    private func actionButtons(_ d: MetaDetail, palette: NuvioPalette) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                launchPrimaryPlay(d)
+            } label: {
+                HStack(spacing: 8) {
+                    if isAutoPlaying {
+                        ProgressView().tint(palette.onAccent).scaleEffect(0.85)
+                    } else {
+                        Image(systemName: "play.fill")
                     }
-                    .pickerStyle(.menu)
-                    .tint(JTTheme.accent)
+                    Text(playButtonTitle(d))
+                        .font(.subheadline.weight(.bold))
                 }
+                .foregroundColor(palette.onAccent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(palette.accentGradient)
+                .clipShape(Capsule())
+                .shadow(color: palette.accent.opacity(0.35), radius: 8, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(isAutoPlaying)
+
+            if settings.autoPlayBestStream {
+                Button {
+                    openStreamPicker(d)
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 46)
+                        .background(palette.surfaceElevated)
+                        .overlay(Circle().stroke(palette.borderSubtle, lineWidth: 0.8))
+                        .clipShape(Circle())
+                }
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await toggleLibrary(d) }
+            } label: {
+                Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(inLibrary ? palette.accent : .white)
+                    .frame(width: 46, height: 46)
+                    .background(palette.surfaceElevated)
+                    .overlay(Circle().stroke(inLibrary ? palette.accent.opacity(0.5) : palette.borderSubtle, lineWidth: 0.8))
+                    .clipShape(Circle())
+            }
+
+            if let yt = d.trailerYtId, !yt.isEmpty, let url = URL(string: "https://www.youtube.com/watch?v=\(yt)") {
+                Button {
+                    openURL(url)
+                } label: {
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 46)
+                        .background(palette.surfaceElevated)
+                        .overlay(Circle().stroke(palette.borderSubtle, lineWidth: 0.8))
+                        .clipShape(Circle())
+                }
+            }
+        }
+    }
+
+    private func episodesSection(_ d: MetaDetail, palette: NuvioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(palette.accentGradient)
+                    .frame(width: 3.5, height: 16)
+                Text("Danh sách tập (\(filteredEpisodes.count))")
+                    .font(.headline.weight(.bold))
+                    .foregroundColor(.white)
+                Spacer()
             }
             .padding(.horizontal, 16)
 
-            LazyVStack(spacing: 8) {
+            if seasons.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(seasons, id: \.self) { s in
+                            let selected = s == selectedSeason
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    selectedSeason = s
+                                }
+                            } label: {
+                                Text("Phần \(s)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(selected ? palette.onAccent : .white.opacity(0.82))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background {
+                                        if selected {
+                                            Capsule().fill(palette.accentGradient)
+                                        } else {
+                                            Capsule().fill(palette.surface)
+                                        }
+                                    }
+                                    .overlay(
+                                        Capsule().stroke(selected ? Color.clear : palette.borderSubtle, lineWidth: 0.7)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+
+            LazyVStack(spacing: 10) {
                 ForEach(filteredEpisodes) { ep in
                     Button {
                         pickerTarget = StreamPickerTarget(
@@ -227,35 +358,86 @@ struct DetailView: View {
                         )
                     } label: {
                         HStack(spacing: 12) {
-                            Text("E\(ep.episode)")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 36, height: 36)
-                                .background(JTTheme.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(ep.title.isEmpty ? "Tập \(ep.episode)" : ep.title)
-                                    .font(.subheadline.weight(.medium))
+                            ZStack(alignment: .bottomLeading) {
+                                CachedAsyncImage(
+                                    url: URL(string: ep.thumbnail ?? d.background ?? d.poster ?? ""),
+                                    maxPixelSize: 320,
+                                    isBackdrop: true,
+                                    showErrorIcon: false
+                                )
+                                .frame(width: 118, height: 68)
+                                .clipped()
+
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.75)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+
+                                Text("E\(ep.episode)")
+                                    .font(.system(size: 10, weight: .black))
                                     .foregroundColor(.white)
-                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.65))
+                                    .clipShape(Capsule())
+                                    .padding(5)
+
+                                if let ratio = ep.progressRatio, ratio > 0 {
+                                    VStack(spacing: 0) {
+                                        Spacer()
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .leading) {
+                                                Rectangle().fill(Color.white.opacity(0.25))
+                                                Rectangle()
+                                                    .fill(palette.accentGradient)
+                                                    .frame(width: geo.size.width * min(max(ratio, 0), 1))
+                                            }
+                                        }
+                                        .frame(height: 3)
+                                    }
+                                }
+                            }
+                            .frame(width: 118, height: 68)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(ep.title.isEmpty ? "Tập \(ep.episode)" : ep.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if ep.watched == true {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.green)
+                                    } else {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.subheadline)
+                                            .foregroundColor(palette.accent.opacity(0.9))
+                                    }
+                                }
                                 if let ov = ep.overview, !ov.isEmpty {
                                     Text(ov)
                                         .font(.caption2)
-                                        .foregroundColor(JTTheme.textSecondary)
+                                        .foregroundColor(palette.textSecondary)
                                         .lineLimit(2)
                                 }
-                            }
-                            Spacer()
-                            if ep.watched == true {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                            } else {
-                                Image(systemName: "play.circle")
-                                    .foregroundColor(JTTheme.textSecondary)
+                                if let rel = ep.released, !rel.isEmpty {
+                                    Text(String(rel.prefix(10)))
+                                        .font(.system(size: 10))
+                                        .foregroundColor(palette.textSecondary.opacity(0.75))
+                                }
                             }
                         }
-                        .padding(10)
-                        .background(JTTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(8)
+                        .background(palette.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(palette.borderSubtle, lineWidth: 0.7)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
@@ -266,19 +448,81 @@ struct DetailView: View {
 
     private func playButtonTitle(_ d: MetaDetail) -> String {
         if d.resume != nil { return "Tiếp tục xem" }
-        return "Chọn nguồn & phát"
+        return settings.autoPlayBestStream ? "Phát ngay" : "Chọn nguồn & phát"
+    }
+
+    private func primaryVideoId(_ d: MetaDetail) -> (String, String) {
+        if let r = d.resume, !r.videoId.isEmpty {
+            if let ep = d.episodes.first(where: { $0.id == r.videoId }) {
+                return (ep.id, "\(d.name) • S\(ep.season)E\(ep.episode)")
+            }
+            return (r.videoId, d.name)
+        } else if let first = d.episodes.first {
+            return (first.id, "\(d.name) • S\(first.season)E\(first.episode)")
+        } else {
+            return (d.id, d.name)
+        }
+    }
+
+    private func openStreamPicker(_ d: MetaDetail) {
+        let (vid, title) = primaryVideoId(d)
+        pickerTarget = StreamPickerTarget(detail: d, videoId: vid, title: title)
     }
 
     private func launchPrimaryPlay(_ d: MetaDetail) {
-        let vid: String
-        if let r = d.resume, !r.videoId.isEmpty {
-            vid = r.videoId
-        } else if let first = d.episodes.first {
-            vid = first.id
-        } else {
-            vid = d.id
+        guard settings.autoPlayBestStream else {
+            openStreamPicker(d)
+            return
         }
-        pickerTarget = StreamPickerTarget(detail: d, videoId: vid, title: d.name)
+        let (vid, title) = primaryVideoId(d)
+        let target = StreamPickerTarget(detail: d, videoId: vid, title: title)
+        Task {
+            isAutoPlaying = true
+            defer { isAutoPlaying = false }
+            var payload: [String: Any] = [
+                "type": d.type,
+                "id": d.id,
+                "videoId": vid,
+                "title": d.name
+            ]
+            if let tmdb = d.tmdbId { payload["tmdbId"] = tmdb }
+            if let imdb = d.imdbId { payload["imdbId"] = imdb }
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
+               let best = pickBestStream(res.streams) {
+                launchPlayer(target: target, stream: best)
+            } else {
+                pickerTarget = target
+            }
+        }
+    }
+
+    private func pickBestStream(_ streams: [StreamItem]) -> StreamItem? {
+        let filtered = streams.filter { stream in
+            if settings.hideLowSeedTorrents && !stream.isDirectPlayable && stream.seeds <= 0 {
+                return false
+            }
+            return stream.isDirectPlayable || stream.magnetURI != nil
+        }
+        if settings.preferDirectStreams, let direct = filtered.first(where: { $0.isDirectPlayable }) {
+            return direct
+        }
+        return filtered.first
+    }
+
+    private func launchPlayer(target: StreamPickerTarget, stream: StreamItem) {
+        let resumeSec: Double = {
+            if let r = target.detail.resume, r.videoId == target.videoId, r.timeOffset > 5_000 {
+                return Double(r.timeOffset) / 1000.0
+            }
+            return 0
+        }()
+        appState.activePlayer = PlayerLaunchRequest(
+            meta: target.detail,
+            videoId: target.videoId,
+            title: target.title,
+            stream: stream,
+            startPositionSec: resumeSec
+        )
     }
 
     private func toggleLibrary(_ d: MetaDetail) async {
@@ -333,69 +577,145 @@ struct StreamPickerTarget: Identifiable {
     let title: String
 }
 
+enum StreamFilterKind: String, CaseIterable, Identifiable {
+    case all = "Tất cả"
+    case direct = "Trực tiếp"
+    case torrent = "Torrent P2P"
+    case uhd = "4K"
+    case fhd = "1080p"
+
+    var id: String { rawValue }
+}
+
 private struct StreamPickerSheet: View {
+    @EnvironmentObject private var settings: AppSettings
     let target: StreamPickerTarget
     let onPlayDirect: (StreamItem) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     @State private var streams: [StreamItem] = []
+    @State private var selectedFilter: StreamFilterKind = .all
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var copiedHint = false
 
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 12) {
-                        ProgressView().tint(JTTheme.accent)
-                        Text("Đang tìm nguồn (KKPhim, Add-on, Torrentio, TorrentsDB, Peerflix)...")
-                            .font(.caption)
-                            .foregroundColor(JTTheme.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding()
-                } else if streams.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "film.stack")
-                            .font(.largeTitle)
-                            .foregroundColor(.gray)
-                        Text(errorMessage ?? "Không tìm thấy nguồn phát phù hợp.")
-                            .font(.callout)
-                            .foregroundColor(JTTheme.textSecondary)
-                    }
-                    .padding()
-                } else {
-                    List {
-                        Section {
-                            Text("Phát trực tiếp cả Direct/HLS/Debrid lẫn Torrent P2P (MKV/HEVC) ngay trong Justin TV iOS bằng lõi Rust + VLCKit.")
-                                .font(.caption2)
-                                .foregroundColor(JTTheme.textSecondary)
-                        }
+    private var displayedStreams: [StreamItem] {
+        var list = streams.filter { s in
+            if settings.hideLowSeedTorrents && !s.isDirectPlayable && s.seeds <= 0 {
+                return false
+            }
+            switch selectedFilter {
+            case .all: return true
+            case .direct: return s.isDirectPlayable
+            case .torrent: return !s.isDirectPlayable && s.magnetURI != nil
+            case .uhd: return s.quality.uppercased().contains("4K") || s.resolutionPx >= 2160
+            case .fhd: return s.quality.contains("1080") || s.resolutionPx == 1080
+            }
+        }
+        if settings.preferDirectStreams {
+            let direct = list.filter { $0.isDirectPlayable }
+            let rest = list.filter { !$0.isDirectPlayable }
+            list = direct + rest
+        }
+        return list
+    }
 
-                        ForEach(streams) { stream in
-                            StreamRowView(
-                                stream: stream,
-                                onPlay: {
-                                    if stream.isDirectPlayable || stream.magnetURI != nil {
-                                        onPlayDirect(stream)
-                                    }
-                                },
-                                onCopyMagnet: {
-                                    if let mag = stream.magnetURI {
-                                        UIPasteboard.general.string = mag
-                                        copiedHint = true
-                                    }
+    var body: some View {
+        let palette = settings.palette
+
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !isLoading && !streams.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(StreamFilterKind.allCases) { f in
+                                let active = selectedFilter == f
+                                Button {
+                                    selectedFilter = f
+                                } label: {
+                                    Text(f.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(active ? palette.onAccent : .white.opacity(0.85))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background {
+                                            if active {
+                                                Capsule().fill(palette.accentGradient)
+                                            } else {
+                                                Capsule().fill(palette.surfaceElevated)
+                                            }
+                                        }
                                 }
-                            )
-                            .listRowBackground(JTTheme.surface)
+                                .buttonStyle(.plain)
+                            }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
                     }
-                    .scrollContentBackground(.hidden)
+                }
+
+                Group {
+                    if isLoading {
+                        VStack(spacing: 12) {
+                            ProgressView().tint(palette.accent)
+                            Text("Đang tìm nguồn (KKPhim, Add-on, Torrentio, TorrentsDB, Peerflix)...")
+                                .font(.caption)
+                                .foregroundColor(palette.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding()
+                    } else if displayedStreams.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "film.stack")
+                                .font(.largeTitle)
+                                .foregroundColor(.gray)
+                            Text(errorMessage ?? "Không tìm thấy nguồn phát phù hợp với bộ lọc.")
+                                .font(.callout)
+                                .foregroundColor(palette.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding()
+                    } else {
+                        List {
+                            Section {
+                                Text("Phát trực tiếp cả Direct/HLS/Debrid lẫn Torrent P2P (MKV/HEVC/HDR) bằng lõi Rust + MPVKit (MoltenVK).")
+                                    .font(.caption2)
+                                    .foregroundColor(palette.textSecondary)
+                            }
+                            .listRowBackground(Color.clear)
+
+                            ForEach(displayedStreams) { stream in
+                                StreamRowView(
+                                    stream: stream,
+                                    palette: palette,
+                                    preferredExternal: settings.externalPlayer,
+                                    onPlay: {
+                                        if stream.isDirectPlayable || stream.magnetURI != nil {
+                                            onPlayDirect(stream)
+                                        }
+                                    },
+                                    onOpenExternal: { app in
+                                        if let raw = stream.url, let extURL = app.buildURL(for: raw) {
+                                            openURL(extURL)
+                                        }
+                                    },
+                                    onCopyMagnet: {
+                                        if let mag = stream.magnetURI {
+                                            UIPasteboard.general.string = mag
+                                            copiedHint = true
+                                        }
+                                    }
+                                )
+                                .listRowBackground(palette.surface)
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
                 }
             }
-            .background(JTTheme.background.ignoresSafeArea())
+            .background(palette.background.ignoresSafeArea())
             .navigationTitle("Chọn nguồn phát")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -409,7 +729,7 @@ private struct StreamPickerSheet: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Color.green.opacity(0.9))
+                        .background(Color.green.opacity(0.92))
                         .clipShape(Capsule())
                         .padding(.bottom, 12)
                 }
@@ -444,42 +764,66 @@ private struct StreamPickerSheet: View {
     }
 }
 
-private struct StreamRowView: View {
+struct StreamRowView: View {
     let stream: StreamItem
+    let palette: NuvioPalette
+    let preferredExternal: ExternalPlayerApp
     let onPlay: () -> Void
+    let onOpenExternal: (ExternalPlayerApp) -> Void
     let onCopyMagnet: () -> Void
+
+    private var qualityColor: Color {
+        let q = stream.quality.uppercased()
+        if q.contains("4K") || stream.resolutionPx >= 2160 {
+            return Color(hex: "#FFD45C")
+        }
+        if stream.isDirectPlayable {
+            return palette.accent
+        }
+        return .orange
+    }
 
     var body: some View {
         Button(action: onPlay) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Text(stream.quality.isEmpty ? "HD" : stream.quality)
-                        .font(.caption2.weight(.bold))
+                        .font(.system(size: 10.5, weight: .black))
                         .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(stream.isDirectPlayable ? JTTheme.accent : Color.orange.opacity(0.85))
-                        .foregroundColor(.white)
+                        .padding(.vertical, 2.5)
+                        .background(qualityColor)
+                        .foregroundColor(stream.quality.uppercased().contains("4K") ? .black : .white)
                         .clipShape(Capsule())
 
+                    if let hdr = stream.hdrTags, !hdr.isEmpty {
+                        Text(hdr)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.purple.opacity(0.32))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+
                     Text(stream.provider)
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(.bold))
                         .foregroundColor(.white)
 
                     if let sz = stream.sizeLabel, !sz.isEmpty {
                         Text(sz)
                             .font(.caption2)
-                            .foregroundColor(JTTheme.textSecondary)
+                            .foregroundColor(palette.textSecondary)
                     }
 
                     Spacer()
 
                     if stream.isDirectPlayable {
-                        Label("Phát ngay", systemImage: "play.fill")
+                        Label("Phát ngay", systemImage: "bolt.fill")
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(.green)
                     } else if stream.seeds > 0 {
                         Label("\(stream.seeds)", systemImage: "person.2.fill")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                             .foregroundColor(.orange)
                     }
                 }
@@ -489,16 +833,29 @@ private struct StreamRowView: View {
                     .foregroundColor(.white.opacity(0.88))
                     .lineLimit(2)
 
-                if !stream.isDirectPlayable, stream.magnetURI != nil {
-                    HStack {
-                        Text("Torrent P2P · Phát trực tiếp trong app (Rust + VLC)")
+                HStack(spacing: 12) {
+                    if !stream.isDirectPlayable, stream.magnetURI != nil {
+                        Text("Torrent P2P · Rust + MPVKit")
                             .font(.caption2)
-                            .foregroundColor(JTTheme.textSecondary)
+                            .foregroundColor(palette.textSecondary)
                         Spacer()
-                        Button("Sao chép") { onCopyMagnet() }
+                        Button("Sao chép Magnet") { onCopyMagnet() }
                             .font(.caption2.weight(.semibold))
                             .buttonStyle(.borderless)
                             .tint(.orange)
+                    } else if stream.isDirectPlayable {
+                        Text("Direct / HLS")
+                            .font(.caption2)
+                            .foregroundColor(palette.textSecondary)
+                        Spacer()
+                        if preferredExternal != .none {
+                            Button("Mở bằng \(preferredExternal.label)") {
+                                onOpenExternal(preferredExternal)
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .buttonStyle(.borderless)
+                            .tint(palette.accent)
+                        }
                     }
                 }
             }

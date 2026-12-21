@@ -1,173 +1,243 @@
 import SwiftUI
 
+enum SettingsRoute: String, Hashable, Identifiable, CaseIterable {
+    case account
+    case appearance
+    case player
+    case videoAudio
+    case subtitles
+    case streamsAddons
+    case system
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .account: return "Tài khoản & Đồng bộ"
+        case .appearance: return "Giao diện & Chủ đề"
+        case .player: return "Trình phát & Cử chỉ"
+        case .videoAudio: return "Video, HDR & Âm thanh"
+        case .subtitles: return "Phụ đề & Song ngữ"
+        case .streamsAddons: return "Nguồn phát & Add-ons"
+        case .system: return "Hệ thống, Cache & Cập nhật"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .account: return "Stremio Auth, đồng bộ thư viện & tiến độ"
+        case .appearance: return "8 chủ đề Nuvio, OLED, thanh nổi, cỡ poster"
+        case .player: return "Bước tua, giữ 2x, vuốt sáng/âm lượng, tự bỏ qua"
+        case .videoAudio: return "VideoToolbox, HDR Tone Map, EQ, tăng âm lượng"
+        case .subtitles: return "Dual Sub, dịch AI, màu sắc, cỡ chữ, độ trễ sync"
+        case .streamsAddons: return "Ưu tiên Direct, ẩn 0 seed, app ngoài, Add-ons"
+        case .system: return "Ngôn ngữ app, xóa cache, phiên bản, AltStore"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .account: return "person.crop.circle.fill"
+        case .appearance: return "paintpalette.fill"
+        case .player: return "play.circle.fill"
+        case .videoAudio: return "sparkles.tv.fill"
+        case .subtitles: return "captions.bubble.fill"
+        case .streamsAddons: return "puzzlepiece.extension.fill"
+        case .system: return "gearshape.2.fill"
+        }
+    }
+
+    var badgeColor: Color {
+        switch self {
+        case .account: return Color(hex: "#3185F5")
+        case .appearance: return Color(hex: "#EC70A9")
+        case .player: return Color(hex: "#E53935")
+        case .videoAudio: return Color(hex: "#8E24AA")
+        case .subtitles: return Color(hex: "#E8A91C")
+        case .streamsAddons: return Color(hex: "#22D37C")
+        case .system: return Color(hex: "#78909C")
+        }
+    }
+
+    var keywords: String {
+        switch self {
+        case .account: return "tài khoản stremio đăng nhập đồng bộ auth email mật khẩu"
+        case .appearance: return "giao diện màu theme chủ đề oled thanh nổi tabbar poster hero bo góc"
+        case .player: return "trình phát player cử chỉ tua skip intro outro tập tiếp theo tốc độ 2x xoay ngang"
+        case .videoAudio: return "video hdr videotoolbox deband eq sáng tương phản âm thanh volume delay"
+        case .subtitles: return "phụ đề subtitle song ngữ dual sub ai dịch màu cỡ chữ vị trí delay sync"
+        case .streamsAddons: return "nguồn stream direct hls torrent seed infuse vlc outplayer addon manifest"
+        case .system: return "hệ thống ngôn ngữ cache bộ nhớ xóa reset phiên bản cập nhật update altstore sidestore"
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: AppSettings
+    @State private var searchText = ""
 
-    @State private var email = ""
-    @State private var password = ""
-    @State private var addonURL = ""
-    @State private var statusMessage: String?
-    @State private var isWorking = false
+    private var bottomPad: CGFloat {
+        settings.navBarStyle == .floating ? 104 : 28
+    }
+
+    private func matches(_ route: SettingsRoute) -> Bool {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return true }
+        return route.title.lowercased().contains(q)
+            || route.subtitle.lowercased().contains(q)
+            || route.keywords.lowercased().contains(q)
+    }
 
     var body: some View {
-        Form {
-            Section("Tài khoản Stremio") {
-                if appState.authStatus.loggedIn {
-                    HStack {
-                        Image(systemName: "person.crop.circle.fill")
-                            .foregroundColor(.green)
-                        VStack(alignment: .leading) {
-                            Text(appState.authStatus.email ?? "Đã đăng nhập")
-                                .font(.subheadline.weight(.semibold))
-                            Text("Đồng bộ add-on và tiến độ xem")
-                                .font(.caption2)
-                                .foregroundColor(JTTheme.textSecondary)
-                        }
-                    }
-                    Button(role: .destructive) {
-                        Task { await appState.logout() }
-                    } label: {
-                        Text("Đăng xuất")
-                    }
-                } else {
-                    TextField("Email Stremio", text: $email)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Mật khẩu", text: $password)
-                    Button {
-                        Task { await handleLogin() }
-                    } label: {
-                        HStack {
-                            if isWorking { ProgressView().scaleEffect(0.8) }
-                            Text("Đăng nhập")
-                        }
-                    }
-                    .disabled(email.isEmpty || password.isEmpty || isWorking)
-                }
-            }
+        let palette = settings.palette
 
-            Section("Add-ons (\(appState.addons.count))") {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                // Top account card (Nuvio profile header)
+                NavigationLink(value: SettingsRoute.account) {
+                    accountHeaderCard(palette: palette)
+                }
+                .buttonStyle(.plain)
+
+                // Group 1: Personalize
+                settingsGroup(title: "CÁ NHÂN HÓA", routes: [.appearance], palette: palette)
+
+                // Group 2: Playback
+                settingsGroup(title: "PHÁT PHIM & HÌNH ẢNH", routes: [.player, .videoAudio, .subtitles], palette: palette)
+
+                // Group 3: Content & Add-ons
+                settingsGroup(title: "NGUỒN PHÁT & HỆ THỐNG", routes: [.streamsAddons, .system], palette: palette)
+
+                // Footer version stamp
                 HStack {
-                    TextField("Dán link manifest.json...", text: $addonURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Thêm") {
-                        Task { await handleInstallAddon() }
-                    }
-                    .disabled(addonURL.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-
-                Button {
-                    Task { await handleRefreshAddons() }
-                } label: {
-                    Label("Làm mới Add-ons", systemImage: "arrow.triangle.2.circlepath")
-                }
-
-                ForEach(appState.addons) { addon in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(addon.name)
-                                .font(.subheadline.weight(.medium))
-                            Text("v\(addon.version) · \(addon.description)")
-                                .font(.caption2)
-                                .foregroundColor(JTTheme.textSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button(role: .destructive) {
-                            Task {
-                                try? await appState.removeAddon(transportUrl: addon.transportUrl)
-                            }
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
-
-            Section("Ngôn ngữ & Giao diện") {
-                Picker("Ngôn ngữ", selection: Binding(
-                    get: { appState.appLang },
-                    set: { newLang in Task { await appState.setLanguage(newLang) } }
-                )) {
-                    Text("Tiếng Việt").tag("vi")
-                    Text("English").tag("en")
-                }
-            }
-
-            Section("Cập nhật & Phiên bản") {
-                HStack {
-                    Text("Phiên bản hiện tại")
                     Spacer()
-                    Text("v\(AppUpdateChecker.currentVersion) (Rust Core)")
-                        .foregroundColor(JTTheme.textSecondary)
+                    Text("Justin TV iOS v\(AppUpdateChecker.currentVersion) · Rust Core + MPVKit (MoltenVK)")
+                        .font(.caption2)
+                        .foregroundColor(palette.textSecondary.opacity(0.7))
+                    Spacer()
                 }
-                Button {
-                    Task { await checkUpdates() }
-                } label: {
-                    Label("Kiểm tra cập nhật", systemImage: "arrow.down.circle")
-                }
-                Button {
-                    UIPasteboard.general.string = AppUpdateChecker.altSourceURL
-                    statusMessage = "Đã sao chép AltStore/SideStore source.json"
-                } label: {
-                    Label("Sao chép nguồn AltStore/SideStore", systemImage: "doc.on.doc")
-                }
+                .padding(.top, 4)
             }
-
-            if let msg = statusMessage {
-                Section {
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, bottomPad)
         }
-        .scrollContentBackground(.hidden)
-        .background(JTTheme.background.ignoresSafeArea())
+        .background(palette.background.ignoresSafeArea())
         .navigationTitle("Cài đặt")
-    }
-
-    private func handleLogin() async {
-        isWorking = true
-        statusMessage = nil
-        defer { isWorking = false }
-        do {
-            try await appState.login(email: email, password: password)
-            password = ""
-            statusMessage = "Đăng nhập thành công."
-        } catch {
-            statusMessage = "Lỗi đăng nhập: \(error.localizedDescription)"
+        .searchable(text: $searchText, prompt: "Tìm cài đặt (màu sắc, HDR, phụ đề...)")
+        .navigationDestination(for: SettingsRoute.self) { route in
+            switch route {
+            case .account: AccountSettingsPage()
+            case .appearance: AppearanceSettingsPage()
+            case .player: PlayerSettingsPage()
+            case .videoAudio: VideoAudioSettingsPage()
+            case .subtitles: SubtitleAppearancePage()
+            case .streamsAddons: StreamsAddonsSettingsPage()
+            case .system: SystemStorageSettingsPage()
+            }
         }
     }
 
-    private func handleRefreshAddons() async {
-        do {
-            let count = try await appState.refreshAddons()
-            statusMessage = "Đã làm mới \(count) add-ons."
-        } catch {
-            statusMessage = "Lỗi làm mới: \(error.localizedDescription)"
+    private func accountHeaderCard(palette: NuvioPalette) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(palette.accentGradient)
+                    .frame(width: 50, height: 50)
+                Image(systemName: appState.authStatus.loggedIn ? "person.fill.checkmark" : "person.fill")
+                    .font(.title3.weight(.bold))
+                    .foregroundColor(palette.onAccent)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(appState.authStatus.loggedIn ? (appState.authStatus.email ?? "Đã đăng nhập Stremio") : "Chưa đăng nhập Stremio")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(appState.authStatus.loggedIn ? "Đang đồng bộ \(appState.addons.count) add-ons & tiến độ xem" : "Chạm để đăng nhập và đồng bộ thư viện")
+                    .font(.caption)
+                    .foregroundColor(palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundColor(palette.textSecondary)
         }
+        .padding(14)
+        .background(palette.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(palette.borderSubtle, lineWidth: 0.8)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func handleInstallAddon() async {
-        let url = addonURL
-        do {
-            try await appState.installAddon(url: url)
-            addonURL = ""
-            statusMessage = "Đã cài add-on mới."
-        } catch {
-            statusMessage = "Lỗi cài add-on: \(error.localizedDescription)"
-        }
-    }
+    @ViewBuilder
+    private func settingsGroup(title: String, routes: [SettingsRoute], palette: NuvioPalette) -> some View {
+        let filtered = routes.filter { matches($0) }
+        if !filtered.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(palette.textSecondary)
+                    .padding(.leading, 8)
 
-    private func checkUpdates() async {
-        if let upd = await AppUpdateChecker.checkLatest(force: true) {
-            appState.availableUpdate = upd
-        } else {
-            statusMessage = "Bạn đang dùng bản mới nhất (v\(AppUpdateChecker.currentVersion))."
+                VStack(spacing: 0) {
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, route in
+                        NavigationLink(value: route) {
+                            HStack(spacing: 12) {
+                                Image(systemName: route.icon)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 34, height: 34)
+                                    .background(route.badgeColor.opacity(0.88))
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(route.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.white)
+                                    Text(route.subtitle)
+                                        .font(.caption2)
+                                        .foregroundColor(palette.textSecondary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer()
+
+                                if route == .appearance {
+                                    Circle()
+                                        .fill(palette.accentGradient)
+                                        .frame(width: 14, height: 14)
+                                }
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(palette.textSecondary.opacity(0.75))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx < filtered.count - 1 {
+                            Divider()
+                                .background(Color.white.opacity(0.08))
+                                .padding(.leading, 58)
+                        }
+                    }
+                }
+                .background(palette.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(palette.borderSubtle, lineWidth: 0.7)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
         }
     }
 }

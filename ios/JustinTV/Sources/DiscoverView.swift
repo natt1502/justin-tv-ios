@@ -1,38 +1,51 @@
 import SwiftUI
 
 struct DiscoverView: View {
+    @EnvironmentObject private var settings: AppSettings
     @State private var catalogs: [DiscoverCatalogMeta] = []
     @State private var selectedCatalogIdx = 0
     @State private var selectedGenre = ""
     @State private var items: [MetaCard] = []
     @State private var isLoading = false
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 108, maximum: 140), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: settings.posterSize.width - 8, maximum: settings.posterSize.width + 24), spacing: 12)]
+    }
 
     private var currentCatalog: DiscoverCatalogMeta? {
         catalogs.first { $0.index == selectedCatalogIdx } ?? catalogs.first
     }
 
     var body: some View {
-        ScrollView {
+        let palette = settings.palette
+        let bottomPad: CGFloat = settings.navBarStyle == .floating ? 104 : 24
+
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 if !catalogs.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(catalogs) { cat in
+                                let active = selectedCatalogIdx == cat.index
                                 Button(cat.title) {
                                     selectedCatalogIdx = cat.index
                                     selectedGenre = ""
                                     Task { await load(skip: 0, append: false) }
                                 }
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(selectedCatalogIdx == cat.index ? JTTheme.accent : JTTheme.surfaceElevated)
-                                .foregroundColor(.white)
-                                .clipShape(Capsule())
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .foregroundColor(active ? palette.onAccent : .white.opacity(0.88))
+                                .background {
+                                    if active {
+                                        Capsule().fill(palette.accentGradient)
+                                    } else {
+                                        Capsule().fill(palette.surface)
+                                    }
+                                }
+                                .overlay(
+                                    Capsule().stroke(active ? Color.clear : palette.borderSubtle, lineWidth: 0.7)
+                                )
                             }
                         }
                         .padding(.horizontal, 16)
@@ -42,10 +55,10 @@ struct DiscoverView: View {
                 if let cat = currentCatalog, !cat.genres.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            genreChip(raw: "", label: "Tất cả")
+                            genreChip(raw: "", label: "Tất cả", palette: palette)
                             ForEach(Array(cat.genres.enumerated()), id: \.offset) { idx, g in
                                 let lbl = idx < cat.genreLabels.count ? cat.genreLabels[idx] : g
-                                genreChip(raw: g, label: lbl)
+                                genreChip(raw: g, label: lbl, palette: palette)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -55,15 +68,15 @@ struct DiscoverView: View {
                 if isLoading && items.isEmpty {
                     HStack {
                         Spacer()
-                        ProgressView().tint(JTTheme.accent)
+                        ProgressView().tint(palette.accent)
                         Spacer()
                     }
-                    .padding(.top, 60)
+                    .padding(.top, 80)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(items) { card in
                             NavigationLink(value: card) {
-                                PosterCardView(card: card, width: 108, height: 162)
+                                PosterCardView(card: card)
                             }
                             .buttonStyle(.plain)
                         }
@@ -74,22 +87,27 @@ struct DiscoverView: View {
                         Button {
                             Task { await load(skip: items.count, append: true) }
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 if isLoading { ProgressView().tint(.white) }
-                                Text("Tải thêm")
+                                Text("Tải thêm phim")
+                                    .font(.subheadline.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 12)
+                            .background(palette.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.borderSubtle, lineWidth: 0.8))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
+                        .foregroundColor(.white)
                         .padding(.horizontal, 16)
+                        .padding(.top, 4)
                     }
                 }
             }
-            .padding(.vertical, 12)
+            .padding(.top, 8)
+            .padding(.bottom, bottomPad)
         }
-        .background(JTTheme.background.ignoresSafeArea())
+        .background(palette.background.ignoresSafeArea())
         .navigationTitle("Khám phá")
         .navigationDestination(for: MetaCard.self) { card in
             DetailView(card: card)
@@ -101,16 +119,18 @@ struct DiscoverView: View {
         }
     }
 
-    private func genreChip(raw: String, label: String) -> some View {
-        Button(label) {
+    private func genreChip(raw: String, label: String, palette: NuvioPalette) -> some View {
+        let active = selectedGenre == raw
+        return Button(label) {
             selectedGenre = raw
             Task { await load(skip: 0, append: false) }
         }
-        .font(.caption2.weight(.medium))
-        .padding(.horizontal, 10)
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 11)
         .padding(.vertical, 6)
-        .background(selectedGenre == raw ? Color.white.opacity(0.24) : JTTheme.surface)
-        .foregroundColor(.white)
+        .background(active ? palette.accent.opacity(0.24) : palette.surface)
+        .overlay(Capsule().stroke(active ? palette.accent.opacity(0.6) : palette.borderSubtle, lineWidth: 0.7))
+        .foregroundColor(active ? palette.accent : .white.opacity(0.86))
         .clipShape(Capsule())
     }
 

@@ -1,90 +1,292 @@
 import SwiftUI
+import UIKit
 
-enum JTTheme {
-    static let background = Color(red: 0.039, green: 0.043, blue: 0.059)
-    static let surface = Color(red: 0.09, green: 0.10, blue: 0.13)
-    static let surfaceElevated = Color(red: 0.14, green: 0.15, blue: 0.19)
-    static let accent = Color(red: 0.898, green: 0.035, blue: 0.078)
-    static let textSecondary = Color(white: 0.68)
+enum MainTabItem: Int, CaseIterable, Identifiable {
+    case home = 0
+    case discover = 1
+    case search = 2
+    case library = 3
+    case settings = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "Trang chủ"
+        case .discover: return "Khám phá"
+        case .search: return "Tìm kiếm"
+        case .library: return "Thư viện"
+        case .settings: return "Cài đặt"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .home: return "Chính"
+        case .discover: return "Khám phá"
+        case .search: return "Tìm"
+        case .library: return "Thư viện"
+        case .settings: return "Cài đặt"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .discover: return "safari.fill"
+        case .search: return "magnifyingglass"
+        case .library: return "bookmark.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
 }
 
 struct ContentView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var selectedTab = 0
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var selectedTab: MainTabItem = .home
+    @State private var homePath = NavigationPath()
+    @State private var discoverPath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    @State private var libraryPath = NavigationPath()
+    @State private var settingsPath = NavigationPath()
+
+    private var activePathIsEmpty: Bool {
+        switch selectedTab {
+        case .home: return homePath.isEmpty
+        case .discover: return discoverPath.isEmpty
+        case .search: return searchPath.isEmpty
+        case .library: return libraryPath.isEmpty
+        case .settings: return settingsPath.isEmpty
+        }
+    }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            NavigationStack {
-                HomeView()
-            }
-            .tabItem { Label("Trang chủ", systemImage: "house.fill") }
-            .tag(0)
+        let palette = settings.palette
 
-            NavigationStack {
-                DiscoverView()
+        Group {
+            if settings.navBarStyle == .floating {
+                floatingRoot(palette: palette)
+            } else {
+                classicRoot(palette: palette)
             }
-            .tabItem { Label("Khám phá", systemImage: "safari.fill") }
-            .tag(1)
-
-            NavigationStack {
-                SearchView()
-            }
-            .tabItem { Label("Tìm kiếm", systemImage: "magnifyingglass") }
-            .tag(2)
-
-            NavigationStack {
-                LibraryView()
-            }
-            .tabItem { Label("Thư viện", systemImage: "bookmark.fill") }
-            .tag(3)
-
-            NavigationStack {
-                SettingsView()
-            }
-            .tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }
-            .tag(4)
         }
-        .tint(JTTheme.accent)
+        .tint(palette.accent)
         .fullScreenCover(item: $appState.activePlayer) { req in
             PlayerView(request: req)
                 .environmentObject(appState)
+                .environmentObject(settings)
         }
         .sheet(item: $appState.availableUpdate) { info in
             UpdateSheetView(info: info) {
                 appState.availableUpdate = nil
             }
+            .environmentObject(settings)
         }
+    }
+
+    private func floatingRoot(palette: NuvioPalette) -> some View {
+        ZStack(alignment: .bottom) {
+            palette.background.ignoresSafeArea()
+
+            ZStack {
+                NavigationStack(path: $homePath) {
+                    HomeView()
+                }
+                .opacity(selectedTab == .home ? 1 : 0)
+                .allowsHitTesting(selectedTab == .home)
+
+                NavigationStack(path: $discoverPath) {
+                    DiscoverView()
+                }
+                .opacity(selectedTab == .discover ? 1 : 0)
+                .allowsHitTesting(selectedTab == .discover)
+
+                NavigationStack(path: $searchPath) {
+                    SearchView()
+                }
+                .opacity(selectedTab == .search ? 1 : 0)
+                .allowsHitTesting(selectedTab == .search)
+
+                NavigationStack(path: $libraryPath) {
+                    LibraryView()
+                }
+                .opacity(selectedTab == .library ? 1 : 0)
+                .allowsHitTesting(selectedTab == .library)
+
+                NavigationStack(path: $settingsPath) {
+                    SettingsView()
+                }
+                .opacity(selectedTab == .settings ? 1 : 0)
+                .allowsHitTesting(selectedTab == .settings)
+            }
+
+            if activePathIsEmpty {
+                NuvioFloatingTabBar(selectedTab: $selectedTab, palette: palette)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activePathIsEmpty)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    private func classicRoot(palette: NuvioPalette) -> some View {
+        TabView(selection: $selectedTab) {
+            NavigationStack(path: $homePath) {
+                HomeView()
+            }
+            .tabItem { Label(MainTabItem.home.title, systemImage: MainTabItem.home.icon) }
+            .tag(MainTabItem.home)
+
+            NavigationStack(path: $discoverPath) {
+                DiscoverView()
+            }
+            .tabItem { Label(MainTabItem.discover.title, systemImage: MainTabItem.discover.icon) }
+            .tag(MainTabItem.discover)
+
+            NavigationStack(path: $searchPath) {
+                SearchView()
+            }
+            .tabItem { Label(MainTabItem.search.title, systemImage: MainTabItem.search.icon) }
+            .tag(MainTabItem.search)
+
+            NavigationStack(path: $libraryPath) {
+                LibraryView()
+            }
+            .tabItem { Label(MainTabItem.library.title, systemImage: MainTabItem.library.icon) }
+            .tag(MainTabItem.library)
+
+            NavigationStack(path: $settingsPath) {
+                SettingsView()
+            }
+            .tabItem { Label(MainTabItem.settings.title, systemImage: MainTabItem.settings.icon) }
+            .tag(MainTabItem.settings)
+        }
+        .tint(palette.accent)
+    }
+}
+
+private struct NuvioFloatingTabBar: View {
+    @Binding var selectedTab: MainTabItem
+    let palette: NuvioPalette
+    @Namespace private var tabHighlight
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(MainTabItem.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    if selectedTab != tab {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                            selectedTab = tab
+                        }
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 16, weight: isSelected ? .bold : .medium))
+                            .scaleEffect(isSelected ? 1.06 : 1.0)
+                        Text(tab.shortTitle)
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(isSelected ? palette.accent : Color.white.opacity(0.68))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(palette.accent.opacity(0.20))
+                                .overlay(
+                                    Capsule()
+                                        .stroke(palette.accent.opacity(0.32), lineWidth: 0.6)
+                                )
+                                .matchedGeometryEffect(id: "nuvioTabPill", in: tabHighlight)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(palette.surface.opacity(0.72))
+            }
+        )
+        .overlay(
+            Capsule()
+                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+        )
+        .shadow(color: .black.opacity(0.55), radius: 18, x: 0, y: 10)
     }
 }
 
 struct PosterCardView: View {
+    @EnvironmentObject private var settings: AppSettings
+
     let card: MetaCard
-    var width: CGFloat = 118
-    var height: CGFloat = 176
+    var width: CGFloat? = nil
+    var height: CGFloat? = nil
     var showProgress: Bool = false
 
     var body: some View {
+        let palette = settings.palette
+        let cardW = width ?? settings.posterSize.width
+        let cardH = height ?? settings.posterSize.height
+        let radius = CGFloat(settings.posterCornerRadius)
+
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(JTTheme.surface)
-                    .frame(width: width, height: height)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(palette.surface)
+                    .frame(width: cardW, height: cardH)
 
                 CachedAsyncImage(
                     url: card.imageURL,
-                    maxPixelSize: Int(max(width, height) * 2.5),
+                    maxPixelSize: Int(max(cardW, cardH) * 2.5),
                     isBackdrop: false,
                     showErrorIcon: true
                 )
-                .frame(width: width, height: height)
+                .frame(width: cardW, height: cardH)
                 .clipped()
+
+                // Subtle top-right IMDb rating badge
+                if settings.showRatingBadges, let rating = card.imdbRating, !rating.isEmpty {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundColor(Color(hex: "#FFD45C"))
+                                Text(rating)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.68))
+                            .clipShape(Capsule())
+                        }
+                        .padding(6)
+                        Spacer()
+                    }
+                    .frame(width: cardW, height: cardH)
+                }
 
                 if let rank = card.rank {
                     Text("\(rank)")
-                        .font(.system(size: 32, weight: .black, design: .rounded))
+                        .font(.system(size: 34, weight: .black, design: .rounded))
                         .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.9), radius: 4, x: 0, y: 2)
-                        .padding(.leading, 6)
+                        .shadow(color: .black.opacity(0.95), radius: 5, x: 0, y: 2)
+                        .padding(.leading, 7)
                         .padding(.bottom, 6)
                 }
 
@@ -93,58 +295,148 @@ struct PosterCardView: View {
                         Spacer()
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.white.opacity(0.25))
+                                Rectangle().fill(Color.white.opacity(0.24))
                                 Rectangle()
-                                    .fill(JTTheme.accent)
+                                    .fill(palette.accentGradient)
                                     .frame(width: geo.size.width * min(max(ratio, 0), 1))
                             }
                         }
                         .frame(height: 3.5)
                     }
-                    .frame(width: width, height: height)
+                    .frame(width: cardW, height: cardH)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(palette.borderSubtle, lineWidth: 0.7)
             )
 
-            Text(card.name)
-                .font(.caption.weight(.medium))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .frame(width: width, alignment: .leading)
-
-            if let ep = card.episodeLabel, !ep.isEmpty {
-                Text(ep)
-                    .font(.caption2)
-                    .foregroundColor(JTTheme.textSecondary)
+            if settings.showPosterTitles {
+                Text(card.name)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.white)
                     .lineLimit(1)
-                    .frame(width: width, alignment: .leading)
+                    .frame(width: cardW, alignment: .leading)
+
+                if let ep = card.episodeLabel, !ep.isEmpty {
+                    Text(ep)
+                        .font(.caption2)
+                        .foregroundColor(palette.textSecondary)
+                        .lineLimit(1)
+                        .frame(width: cardW, alignment: .leading)
+                }
             }
         }
     }
 }
 
+struct LandscapeContinueCardView: View {
+    @EnvironmentObject private var settings: AppSettings
+    let card: MetaCard
+    var width: CGFloat = 232
+    var height: CGFloat = 132
+
+    var body: some View {
+        let palette = settings.palette
+        let radius = CGFloat(min(settings.posterCornerRadius + 2, 18))
+
+        ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(palette.surface)
+                .frame(width: width, height: height)
+
+            CachedAsyncImage(
+                url: card.backdropURL ?? card.imageURL,
+                maxPixelSize: 640,
+                isBackdrop: true,
+                showErrorIcon: true
+            )
+            .frame(width: width, height: height)
+            .clipped()
+
+            LinearGradient(
+                colors: [.black.opacity(0.18), .clear, .black.opacity(0.84)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(width: width, height: height)
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    if let ep = card.episodeLabel, !ep.isEmpty {
+                        Text(ep)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(Color.black.opacity(0.65))
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 26, height: 26)
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.4))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 0.7))
+                }
+                .padding(8)
+
+                Spacer()
+
+                Text(card.name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 7)
+
+                if let ratio = card.progressRatio, ratio > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.24))
+                            Rectangle()
+                                .fill(palette.accentGradient)
+                                .frame(width: geo.size.width * min(max(ratio, 0), 1))
+                        }
+                    }
+                    .frame(height: 3.5)
+                }
+            }
+            .frame(width: width, height: height)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .stroke(palette.borderSubtle, lineWidth: 0.8)
+        )
+    }
+}
+
 struct UpdateSheetView: View {
+    @EnvironmentObject private var settings: AppSettings
     let info: AppUpdateInfo
     let onDismiss: () -> Void
     @Environment(\.openURL) private var openURL
 
     var body: some View {
+        let palette = settings.palette
+
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 40))
-                        .foregroundColor(JTTheme.accent)
+                        .foregroundColor(palette.accent)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Có bản cập nhật mới")
                             .font(.headline)
                         Text("Justin TV v\(info.version) · \(AppUpdateChecker.formattedSize(info.sizeBytes))")
                             .font(.subheadline)
-                            .foregroundColor(JTTheme.textSecondary)
+                            .foregroundColor(palette.textSecondary)
                     }
                 }
 
@@ -155,7 +447,7 @@ struct UpdateSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding()
-                .background(JTTheme.surface)
+                .background(palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 Button {
@@ -165,9 +457,10 @@ struct UpdateSheetView: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
+                        .foregroundColor(palette.onAccent)
+                        .background(palette.accentGradient)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(JTTheme.accent)
 
                 Button {
                     AppUpdateChecker.markSkipped(info.version)
@@ -177,10 +470,10 @@ struct UpdateSheetView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                 }
-                .foregroundColor(JTTheme.textSecondary)
+                .foregroundColor(palette.textSecondary)
             }
             .padding()
-            .background(JTTheme.background.ignoresSafeArea())
+            .background(palette.background.ignoresSafeArea())
             .navigationTitle("Cập nhật Justin TV")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

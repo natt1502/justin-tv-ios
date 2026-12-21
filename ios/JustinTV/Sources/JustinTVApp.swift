@@ -4,6 +4,7 @@ import SwiftUI
 struct JustinTVApp: App {
     @UIApplicationDelegateAdaptor(JustinAppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
+    @StateObject private var settings = AppSettings.shared
 
     init() {
         ImageLoader.configureSharedCache()
@@ -13,6 +14,7 @@ struct JustinTVApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
+                .environmentObject(settings)
                 .preferredColorScheme(.dark)
                 .task {
                     await appState.bootstrap()

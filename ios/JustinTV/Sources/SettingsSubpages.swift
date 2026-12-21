@@ -1,0 +1,646 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 1. Account & Sync
+
+struct AccountSettingsPage: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var email = ""
+    @State private var password = ""
+    @State private var isWorking = false
+    @State private var statusMessage: String?
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Tài khoản Stremio") {
+                if appState.authStatus.loggedIn {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title2)
+                            .foregroundColor(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(appState.authStatus.email ?? "Đã đăng nhập")
+                                .font(.subheadline.weight(.bold))
+                            Text("Đồng bộ add-on, thư viện và tiến độ xem")
+                                .font(.caption2)
+                                .foregroundColor(palette.textSecondary)
+                        }
+                    }
+                    Button(role: .destructive) {
+                        Task {
+                            await appState.logout()
+                            statusMessage = "Đã đăng xuất tài khoản Stremio."
+                        }
+                    } label: {
+                        Text("Đăng xuất")
+                    }
+                } else {
+                    TextField("Email Stremio", text: $email)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Mật khẩu", text: $password)
+                    Button {
+                        Task { await handleLogin() }
+                    } label: {
+                        HStack {
+                            if isWorking { ProgressView().scaleEffect(0.8) }
+                            Text("Đăng nhập")
+                        }
+                    }
+                    .disabled(email.isEmpty || password.isEmpty || isWorking)
+                }
+            }
+
+            if let msg = statusMessage {
+                Section {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Tài khoản & Đồng bộ")
+    }
+
+    private func handleLogin() async {
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+        do {
+            try await appState.login(email: email, password: password)
+            password = ""
+            statusMessage = "Đăng nhập thành công."
+        } catch {
+            statusMessage = "Lỗi đăng nhập: \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - 2. Appearance & Theme (Nuvio 8 Themes)
+
+struct AppearanceSettingsPage: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Bảng màu chủ đề Nuvio") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 12)], spacing: 14) {
+                    ForEach(NuvioThemePreset.allCases) { preset in
+                        let selected = settings.themePreset == preset
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                settings.themePreset = preset
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(preset.basePalette.accentGradient)
+                                        .frame(width: 44, height: 44)
+                                    if selected {
+                                        Circle()
+                                            .stroke(.white, lineWidth: 2.5)
+                                            .frame(width: 52, height: 52)
+                                        Image(systemName: "checkmark")
+                                            .font(.caption.weight(.black))
+                                            .foregroundColor(preset.basePalette.onAccent)
+                                    }
+                                }
+                                Text(preset.displayName)
+                                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                                    .foregroundColor(selected ? .white : palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 6)
+
+                // Live mini preview card
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: CGFloat(settings.posterCornerRadius))
+                        .fill(palette.surfaceElevated)
+                        .frame(width: 46, height: 68)
+                        .overlay(
+                            Image(systemName: "film.fill")
+                                .foregroundColor(palette.accent)
+                        )
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Xem trước chủ đề \(settings.themePreset.displayName)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                        Text("Nút nhấn & thanh tiến độ dùng màu nhấn mới")
+                            .font(.caption2)
+                            .foregroundColor(palette.textSecondary)
+                        Capsule()
+                            .fill(palette.accentGradient)
+                            .frame(width: 120, height: 4)
+                    }
+                    Spacer()
+                }
+                .padding(10)
+                .background(palette.background)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                Toggle("Nền đen tuyệt đối (OLED Pure Black)", isOn: $settings.usePureBlackBackground)
+            }
+
+            Section("Điều hướng & Trang chủ") {
+                Picker("Kiểu thanh điều hướng", selection: $settings.navBarStyle) {
+                    ForEach(NavBarStyle.allCases) { s in
+                        Text(s.label).tag(s)
+                    }
+                }
+                Toggle("Banner Hero Carousel toàn màn hình", isOn: $settings.showHeroCarousel)
+                Toggle("Tiếp tục xem dạng thẻ ngang 16:9", isOn: $settings.useLandscapeContinueWatching)
+            }
+
+            Section("Tùy chỉnh thẻ Poster") {
+                Picker("Kích thước Poster", selection: $settings.posterSize) {
+                    ForEach(PosterSizePreset.allCases) { sz in
+                        Text(sz.label).tag(sz)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("Bo góc thẻ", selection: $settings.posterCornerRadius) {
+                    Text("Gọn (8pt)").tag(8.0)
+                    Text("Chuẩn (12pt)").tag(12.0)
+                    Text("Tròn (16pt)").tag(16.0)
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Hiện tên phim dưới Poster", isOn: $settings.showPosterTitles)
+                Toggle("Hiện điểm IMDb trên Poster", isOn: $settings.showRatingBadges)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Giao diện & Chủ đề")
+    }
+}
+
+// MARK: - 3. Player & Gestures
+
+struct PlayerSettingsPage: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Mặc định khi phát") {
+                Picker("Tỉ lệ khung hình mặc định", selection: $settings.defaultResizeMode) {
+                    ForEach(MPVResizeMode.allCases) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                Picker("Tốc độ phát mặc định", selection: $settings.defaultPlaybackSpeed) {
+                    ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { spd in
+                        Text(spd == 1.0 ? "1.0x (Chuẩn)" : String(format: "%.2gx", spd)).tag(spd)
+                    }
+                }
+                Picker("Bước tua nhanh / lùi", selection: $settings.seekStepSeconds) {
+                    ForEach([5, 10, 15, 30], id: \.self) { sec in
+                        Text("\(sec) giây").tag(sec)
+                    }
+                }
+                Picker("Tự ẩn thanh điều khiển sau", selection: $settings.autoHideControlsSeconds) {
+                    ForEach([3.0, 4.0, 6.0, 8.0], id: \.self) { sec in
+                        Text("\(Int(sec)) giây").tag(sec)
+                    }
+                }
+            }
+
+            Section("Cử chỉ cảm ứng (kiểu Nuvio)") {
+                Toggle("Vuốt dọc chỉnh sáng / âm lượng", isOn: $settings.touchGesturesEnabled)
+                Toggle("Nhấn giữ màn hình để tua nhanh", isOn: $settings.holdToSpeedEnabled)
+                if settings.holdToSpeedEnabled {
+                    Picker("Tốc độ khi nhấn giữ", selection: $settings.holdToSpeedValue) {
+                        ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { spd in
+                            Text(String(format: "%.1fx", spd)).tag(spd)
+                        }
+                    }
+                }
+            }
+
+            Section("Tiện ích & Tự động") {
+                Toggle("Tự xoay ngang khi mở phim", isOn: $settings.autoLandscapePlayer)
+                Toggle("Giữ màn hình luôn sáng khi xem", isOn: $settings.keepScreenAwake)
+                Toggle("Hiện thông số chất lượng & P2P", isOn: $settings.showStreamBadgesInPlayer)
+                Toggle("Hiện thời gian còn lại (-mm:ss)", isOn: $settings.showRemainingTime)
+                Toggle("Tự bỏ qua Intro (mở đầu)", isOn: $settings.autoSkipIntro)
+                Toggle("Tự bỏ qua Outro (kết thúc)", isOn: $settings.autoSkipOutro)
+                Toggle("Hiện thẻ Tập tiếp theo cuối tập", isOn: $settings.autoPlayNextEpisode)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Trình phát & Cử chỉ")
+    }
+}
+
+// MARK: - 4. Video, HDR & Audio (MPVKit)
+
+struct VideoAudioSettingsPage: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Video & HDR (MPVKit / MoltenVK)") {
+                Toggle("Giải mã phần cứng (VideoToolbox)", isOn: $settings.hardwareDecoding)
+                Picker("Tone Mapping HDR", selection: $settings.hdrToneMapping) {
+                    ForEach(HDRToneMappingMode.allCases) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                Toggle("HDR Peak Detection", isOn: $settings.hdrComputePeak)
+                Toggle("Khử sọc màu (Deband)", isOn: $settings.debandEnabled)
+            }
+
+            Section("Cân chỉnh hình ảnh (EQ mặc định)") {
+                eqRow("Độ sáng", value: $settings.videoBrightness, accent: palette.accent)
+                eqRow("Độ tương phản", value: $settings.videoContrast, accent: palette.accent)
+                eqRow("Độ bão hòa", value: $settings.videoSaturation, accent: palette.accent)
+                eqRow("Gamma", value: $settings.videoGamma, accent: palette.accent)
+
+                Button("Đặt lại cân chỉnh hình ảnh") {
+                    settings.resetVideoEQ()
+                }
+                .foregroundColor(palette.accent)
+            }
+
+            Section("Âm thanh") {
+                Picker("Ngôn ngữ âm thanh ưu tiên", selection: $settings.preferredAudioLang) {
+                    Text("Gốc (mặc định phim)").tag("original")
+                    Text("Tiếng Việt").tag("vi")
+                    Text("English").tag("en")
+                    Text("日本語 (Nhật)").tag("ja")
+                    Text("한국어 (Hàn)").tag("ko")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Khuếch đại âm lượng mặc định")
+                        Spacer()
+                        Text("\(Int(settings.audioVolumeBoost))%")
+                            .foregroundColor(palette.textSecondary)
+                    }
+                    .font(.subheadline)
+                    Slider(value: $settings.audioVolumeBoost, in: 100...150, step: 5)
+                        .tint(palette.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Độ trễ âm thanh mặc định")
+                        Spacer()
+                        Text(String(format: "%+.1fs", settings.audioDelaySec))
+                            .foregroundColor(palette.textSecondary)
+                    }
+                    .font(.subheadline)
+                    Slider(value: $settings.audioDelaySec, in: -2.0...2.0, step: 0.1)
+                        .tint(palette.accent)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Video, HDR & Âm thanh")
+    }
+
+    private func eqRow(_ title: String, value: Binding<Double>, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(String(format: "%+.0f", value.wrappedValue))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(settings.palette.textSecondary)
+            }
+            Slider(value: value, in: -50...50, step: 1)
+                .tint(accent)
+        }
+    }
+}
+
+// MARK: - 5. Subtitles & Live Preview
+
+struct SubtitleAppearancePage: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    private let colorChoices: [(String, String)] = [
+        ("Trắng", "#FFFFFF"),
+        ("Vàng", "#FFD54F"),
+        ("Xanh", "#4DE3FF"),
+        ("Lá", "#7BF08D")
+    ]
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Xem trước phụ đề trực tiếp") {
+                ZStack(alignment: .bottom) {
+                    LinearGradient(
+                        colors: [Color(hex: "#16202E"), Color(hex: "#0A0C10")],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(height: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    VStack(spacing: 3) {
+                        Text("Xin chào, đây là phụ đề tiếng Việt!")
+                            .font(.system(size: min(settings.subFontSize, 24), weight: settings.subBold ? .semibold : .regular))
+                            .foregroundColor(Color(hex: settings.subTextColorHex))
+                            .multilineTextAlignment(.center)
+                            .shadow(color: settings.subShadowEnabled ? .black : .clear, radius: 3, x: 0, y: 1)
+                        if settings.enableDualSub {
+                            Text("Hello, this is the secondary subtitle line.")
+                                .font(.system(size: max(11, min(settings.subFontSize, 24) - 4), weight: .regular))
+                                .foregroundColor(Color(hex: settings.subSecondaryColorHex))
+                                .multilineTextAlignment(.center)
+                                .shadow(color: settings.subShadowEnabled ? .black : .clear, radius: 3, x: 0, y: 1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(settings.subBackgroundOpacity))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(.bottom, 14)
+                }
+            }
+
+            Section("Ngôn ngữ & Dịch AI") {
+                Picker("Ngôn ngữ phụ đề ưu tiên", selection: $settings.preferredSubLang) {
+                    Text("Tiếng Việt").tag("vi")
+                    Text("English").tag("en")
+                    Text("Tắt mặc định").tag("off")
+                }
+                Toggle("Phụ đề song ngữ (Dual Sub)", isOn: $settings.enableDualSub)
+                Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $settings.enableAISubTranslate)
+            }
+
+            Section("Kiểu chữ & Vị trí") {
+                VStack(alignment: .leading) {
+                    Text("Cỡ chữ: \(Int(settings.subFontSize)) pt").font(.subheadline)
+                    Slider(value: $settings.subFontSize, in: 13...32, step: 1)
+                        .tint(palette.accent)
+                }
+                VStack(alignment: .leading) {
+                    Text("Vị trí cách đáy: \(Int(settings.subBottomOffset)) pt").font(.subheadline)
+                    Slider(value: $settings.subBottomOffset, in: 16...160, step: 4)
+                        .tint(palette.accent)
+                }
+                VStack(alignment: .leading) {
+                    Text("Độ mờ nền đen: \(Int(settings.subBackgroundOpacity * 100))%").font(.subheadline)
+                    Slider(value: $settings.subBackgroundOpacity, in: 0...0.85, step: 0.05)
+                        .tint(palette.accent)
+                }
+                Picker("Màu dòng chính", selection: $settings.subTextColorHex) {
+                    ForEach(colorChoices, id: \.1) { name, hex in
+                        Text(name).tag(hex)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("Màu dòng phụ (Dual Sub)", selection: $settings.subSecondaryColorHex) {
+                    ForEach(colorChoices, id: \.1) { name, hex in
+                        Text(name).tag(hex)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Chữ đậm (Bold)", isOn: $settings.subBold)
+                Toggle("Đổ bóng viền chữ", isOn: $settings.subShadowEnabled)
+            }
+
+            Section("Đồng bộ thời gian") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(format: "Độ trễ phụ đề mặc định: %+.1f giây", settings.subDelaySec))
+                        .font(.subheadline)
+                    Slider(value: $settings.subDelaySec, in: -10...10, step: 0.1)
+                        .tint(palette.accent)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Phụ đề & Song ngữ")
+    }
+}
+
+// MARK: - 6. Streams & Add-ons
+
+struct StreamsAddonsSettingsPage: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var addonURL = ""
+    @State private var statusMessage: String?
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Tùy chọn nguồn phát") {
+                Toggle("Ưu tiên nguồn Direct / HLS lên đầu", isOn: $settings.preferDirectStreams)
+                Toggle("Ẩn Torrent 0 seed (không người chia sẻ)", isOn: $settings.hideLowSeedTorrents)
+                Toggle("Tự phát nguồn tốt nhất (bỏ qua chọn)", isOn: $settings.autoPlayBestStream)
+                Picker("Trình phát ngoài (nguồn Direct)", selection: $settings.externalPlayer) {
+                    ForEach(ExternalPlayerApp.allCases) { app in
+                        Text(app.label).tag(app)
+                    }
+                }
+            }
+
+            Section("Add-ons đã cài (\(appState.addons.count))") {
+                HStack {
+                    TextField("Dán link manifest.json...", text: $addonURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Thêm") {
+                        Task { await handleInstallAddon() }
+                    }
+                    .disabled(addonURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                Button {
+                    Task { await handleRefreshAddons() }
+                } label: {
+                    Label("Làm mới Add-ons", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+                ForEach(appState.addons) { addon in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(addon.name)
+                                .font(.subheadline.weight(.medium))
+                            Text("v\(addon.version) · \(addon.description)")
+                                .font(.caption2)
+                                .foregroundColor(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            Task {
+                                try? await appState.removeAddon(transportUrl: addon.transportUrl)
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            if let msg = statusMessage {
+                Section {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Nguồn phát & Add-ons")
+    }
+
+    private func handleRefreshAddons() async {
+        do {
+            let count = try await appState.refreshAddons()
+            statusMessage = "Đã làm mới \(count) add-ons."
+        } catch {
+            statusMessage = "Lỗi làm mới: \(error.localizedDescription)"
+        }
+    }
+
+    private func handleInstallAddon() async {
+        let url = addonURL
+        do {
+            try await appState.installAddon(url: url)
+            addonURL = ""
+            statusMessage = "Đã cài add-on mới."
+        } catch {
+            statusMessage = "Lỗi cài add-on: \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - 7. System, Storage & Updates
+
+struct SystemStorageSettingsPage: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var cacheSizeText = ""
+    @State private var statusMessage: String?
+    @State private var showResetConfirm = false
+
+    var body: some View {
+        let palette = settings.palette
+
+        Form {
+            Section("Ngôn ngữ ứng dụng") {
+                Picker("Ngôn ngữ", selection: Binding(
+                    get: { appState.appLang },
+                    set: { newLang in Task { await appState.setLanguage(newLang) } }
+                )) {
+                    Text("Tiếng Việt").tag("vi")
+                    Text("English").tag("en")
+                }
+            }
+
+            Section("Bộ nhớ & Cache") {
+                HStack {
+                    Text("Dung lượng cache ảnh")
+                    Spacer()
+                    Text(cacheSizeText.isEmpty ? "0 KB" : cacheSizeText)
+                        .foregroundColor(palette.textSecondary)
+                }
+                Button("Xóa cache ảnh (Poster / Backdrop)") {
+                    settings.clearImageCache()
+                    cacheSizeText = settings.formattedImageCacheSize()
+                    statusMessage = "Đã xóa cache ảnh."
+                }
+                Button("Xóa cache phụ đề AI đã dịch") {
+                    settings.clearSubtitleCache()
+                    statusMessage = "Đã xóa cache phụ đề AI."
+                }
+                Button("Xóa lịch sử tìm kiếm") {
+                    settings.clearRecentSearches()
+                    statusMessage = "Đã xóa lịch sử tìm kiếm."
+                }
+                Button("Đặt lại toàn bộ cài đặt về mặc định", role: .destructive) {
+                    showResetConfirm = true
+                }
+            }
+
+            Section("Cập nhật & Phiên bản") {
+                HStack {
+                    Text("Phiên bản hiện tại")
+                    Spacer()
+                    Text("v\(AppUpdateChecker.currentVersion) (MPVKit + Rust)")
+                        .foregroundColor(palette.textSecondary)
+                }
+                Button {
+                    Task { await checkUpdates() }
+                } label: {
+                    Label("Kiểm tra cập nhật", systemImage: "arrow.down.circle")
+                }
+                Button {
+                    UIPasteboard.general.string = AppUpdateChecker.altSourceURL
+                    statusMessage = "Đã sao chép AltStore/SideStore source.json"
+                } label: {
+                    Label("Sao chép nguồn AltStore/SideStore", systemImage: "doc.on.doc")
+                }
+            }
+
+            if let msg = statusMessage {
+                Section {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(palette.background.ignoresSafeArea())
+        .navigationTitle("Hệ thống & Cập nhật")
+        .onAppear {
+            cacheSizeText = settings.formattedImageCacheSize()
+        }
+        .alert("Đặt lại cài đặt?", isPresented: $showResetConfirm) {
+            Button("Hủy", role: .cancel) {}
+            Button("Đặt lại", role: .destructive) {
+                settings.resetAllToDefaults()
+                statusMessage = "Đã đặt lại toàn bộ cài đặt về mặc định."
+            }
+        } message: {
+            Text("Giao diện, tùy chỉnh trình phát, video EQ và phụ đề sẽ về mặc định. Tài khoản Stremio và Add-ons được giữ nguyên.")
+        }
+    }
+
+    private func checkUpdates() async {
+        if let upd = await AppUpdateChecker.checkLatest(force: true) {
+            appState.availableUpdate = upd
+        } else {
+            statusMessage = "Bạn đang dùng bản mới nhất (v\(AppUpdateChecker.currentVersion))."
+        }
+    }
+}
