@@ -28,6 +28,8 @@ jobs:
         run: cargo test --manifest-path rust-core/Cargo.toml --no-default-features --features ios-torrent
 
       - name: Build Rust static library (justin_core + librqbit)
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         run: |
           cargo build --release --manifest-path rust-core/Cargo.toml --no-default-features --features ios-torrent --target aarch64-apple-ios
           mkdir -p ios/Vendor
