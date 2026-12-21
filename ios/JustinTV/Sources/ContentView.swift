@@ -70,28 +70,14 @@ struct PosterCardView: View {
                     .fill(JTTheme.surface)
                     .frame(width: width, height: height)
 
-                if let url = card.imageURL {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: width, height: height)
-                                .clipped()
-                        default:
-                            Image(systemName: "film")
-                                .font(.title2)
-                                .foregroundColor(.gray.opacity(0.6))
-                                .frame(width: width, height: height)
-                        }
-                    }
-                } else {
-                    Image(systemName: "film")
-                        .font(.title2)
-                        .foregroundColor(.gray.opacity(0.6))
-                        .frame(width: width, height: height)
-                }
+                CachedAsyncImage(
+                    url: card.imageURL,
+                    maxPixelSize: Int(max(width, height) * 2.5),
+                    isBackdrop: false,
+                    showErrorIcon: true
+                )
+                .frame(width: width, height: height)
+                .clipped()
 
                 if let rank = card.rank {
                     Text("\(rank)")

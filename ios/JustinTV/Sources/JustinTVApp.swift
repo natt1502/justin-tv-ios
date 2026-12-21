@@ -4,6 +4,10 @@ import SwiftUI
 struct JustinTVApp: App {
     @StateObject private var appState = AppState()
 
+    init() {
+        ImageLoader.configureSharedCache()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

@@ -35,6 +35,7 @@ final class AppState: ObservableObject {
             )
             if cached.cached, let cachedHome = cached.home {
                 home = cachedHome
+                Task { await ImageLoader.shared.prefetch(home: cachedHome) }
             }
         } catch {
             homeError = error.localizedDescription
@@ -54,7 +55,9 @@ final class AppState: ObservableObject {
         homeError = nil
         defer { isLoadingHome = false }
         do {
-            home = try await JustinCoreBridge.shared.call("home_load", as: HomeData.self)
+            let loaded = try await JustinCoreBridge.shared.call("home_load", as: HomeData.self)
+            home = loaded
+            Task { await ImageLoader.shared.prefetch(home: loaded) }
         } catch {
             if home == nil {
                 homeError = error.localizedDescription

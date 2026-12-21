@@ -149,21 +149,15 @@ struct DetailView: View {
 
     private var headerBanner: some View {
         ZStack(alignment: .bottomLeading) {
-            if let url = URL(string: detail?.background ?? detail?.poster ?? card.background ?? card.poster ?? "") {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        JTTheme.surface
-                    }
-                }
-                .frame(height: 250)
-                .frame(maxWidth: .infinity)
-                .clipped()
-            } else {
-                JTTheme.surface.frame(height: 220)
-            }
+            CachedAsyncImage(
+                url: URL(string: detail?.background ?? detail?.poster ?? card.background ?? card.poster ?? ""),
+                maxPixelSize: 960,
+                isBackdrop: true,
+                showErrorIcon: false
+            )
+            .frame(height: 250)
+            .frame(maxWidth: .infinity)
+            .clipped()
 
             LinearGradient(
                 colors: [.clear, JTTheme.background.opacity(0.6), JTTheme.background],

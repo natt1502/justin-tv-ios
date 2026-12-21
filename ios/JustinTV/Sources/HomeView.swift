@@ -143,25 +143,15 @@ private struct SpotlightHeroCard: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if let url = card.backdropURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    default:
-                        JTTheme.surface
-                    }
-                }
-                .frame(height: 240)
-                .frame(maxWidth: .infinity)
-                .clipped()
-            } else {
-                JTTheme.surface
-                    .frame(height: 240)
-                    .frame(maxWidth: .infinity)
-            }
+            CachedAsyncImage(
+                url: card.backdropURL,
+                maxPixelSize: 960,
+                isBackdrop: true,
+                showErrorIcon: false
+            )
+            .frame(height: 240)
+            .frame(maxWidth: .infinity)
+            .clipped()
 
             LinearGradient(
                 colors: [.clear, Color.black.opacity(0.45), JTTheme.background],
