@@ -1,0 +1,583 @@
+import Foundation
+import UIKit
+import AVFoundation
+import QuartzCore
+import SwiftUI
+import Libmpv
+
+struct MPVTrack: Identifiable, Hashable {
+    let id: Int
+    let type: String
+    let title: String
+    let lang: String
+    let codec: String
+    let selected: Bool
+
+    var displayLabel: String {
+        var parts: [String] = []
+        if !title.isEmpty {
+            parts.append(title)
+        }
+        if !lang.isEmpty && !title.lowercased().contains(lang.lowercased()) {
+            parts.append(lang.uppercased())
+        }
+        if !codec.isEmpty {
+            parts.append(codec.uppercased())
+        }
+        if parts.isEmpty {
+            return "Track \(id)"
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+enum MPVResizeMode: Int, CaseIterable, Identifiable {
+    case fit = 0
+    case fill = 1
+    case stretch = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .fit: return "Vừa"
+        case .fill: return "Tràn"
+        case .stretch: return "Giãn"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .fit: return "aspectratio"
+        case .fill: return "arrow.up.left.and.arrow.down.right"
+        case .stretch: return "rectangle.arrowtriangle.2.outward"
+        }
+    }
+}
+
+final class MPVPlayerHost: ObservableObject {
+    weak var vc: MPVPlayerViewController?
+
+    @Published var isPlaying: Bool = false
+    @Published var isBuffering: Bool = true
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+    @Published var bufferedTime: Double = 0
+    @Published var speed: Double = 1.0
+    @Published var resizeMode: MPVResizeMode = .fit
+    @Published var audioTracks: [MPVTrack] = []
+    @Published var embeddedSubTracks: [MPVTrack] = []
+    @Published var playbackError: String?
+
+    var onPeriodicTick: ((Double, Double) -> Void)?
+
+    func load(url: URL, headers: [String: String], startSeconds: Double) {
+        playbackError = nil
+        isBuffering = true
+        vc?.load(url: url, headers: headers, startSeconds: startSeconds)
+    }
+
+    func togglePlayPause() {
+        vc?.togglePlayPause()
+    }
+
+    func setPaused(_ paused: Bool) {
+        vc?.setPaused(paused)
+    }
+
+    func seek(to seconds: Double) {
+        let clamped = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        currentTime = clamped
+        vc?.seek(to: clamped)
+    }
+
+    func seekBy(_ delta: Double) {
+        let next = max(0, duration > 0 ? min(currentTime + delta, duration) : currentTime + delta)
+        currentTime = next
+        vc?.seekBy(delta)
+    }
+
+    func setSpeed(_ nextSpeed: Double) {
+        speed = nextSpeed
+        vc?.setSpeed(nextSpeed)
+    }
+
+    func cycleResizeMode() {
+        let all = MPVResizeMode.allCases
+        let nextIdx = ((all.firstIndex(of: resizeMode) ?? 0) + 1) % all.count
+        let next = all[nextIdx]
+        resizeMode = next
+        vc?.setResizeMode(next)
+    }
+
+    func selectAudioTrack(_ id: Int) {
+        vc?.selectAudioTrack(id)
+    }
+
+    func selectEmbeddedSubtitle(_ id: Int?) {
+        vc?.selectEmbeddedSubtitle(id)
+    }
+
+    func destroy() {
+        vc?.destroyPlayer()
+    }
+}
+
+final class MPVPlayerViewController: UIViewController {
+    weak var host: MPVPlayerHost?
+
+    private let metalLayer = MetalLayer()
+    private let eventQueue = DispatchQueue(label: "vn.justindo.mpv.events")
+    private let stateLock = NSLock()
+    private var mpv: OpaquePointer?
+    private var pollTimer: Timer?
+    private var lastAppliedDrawableSize: CGSize = .zero
+    private var pendingLoad: (url: URL, headers: [String: String], startSeconds: Double)?
+    private var pendingStartSec: Double = 0
+    private var didSeekInitial = false
+    private var isDestroyed = false
+
+    override var canBecomeFirstResponder: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var prefersStatusBarHidden: Bool { true }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.bottom, .left, .right] }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        view.layer.masksToBounds = true
+
+        metalLayer.contentsGravity = .resize
+        metalLayer.contentsScale = view.window?.screen.nativeScale ?? UIScreen.main.nativeScale
+        metalLayer.framebufferOnly = true
+        metalLayer.backgroundColor = UIColor.black.cgColor
+        metalLayer.wantsExtendedDynamicRangeContent = true
+        metalLayer.anchorPoint = .zero
+        metalLayer.position = .zero
+        view.layer.addSublayer(metalLayer)
+
+        layoutMetalLayer()
+        setupMpv()
+        startPolling()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutMetalLayer()
+        attemptStartPendingLoad()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+        layoutMetalLayer()
+        attemptStartPendingLoad()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        layoutMetalLayer()
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.layoutMetalLayer()
+        }, completion: { [weak self] _ in
+            self?.layoutMetalLayer()
+        })
+    }
+
+    deinit {
+        destroyPlayer()
+    }
+
+    private func layoutMetalLayer() {
+        let bounds = view.bounds
+        guard bounds.width > 1 && bounds.height > 1 else { return }
+        let scale = view.window?.screen.nativeScale ?? UIScreen.main.nativeScale
+        let drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.contentsScale = scale
+        metalLayer.position = .zero
+        metalLayer.bounds = CGRect(origin: .zero, size: bounds.size)
+        if drawableSize != lastAppliedDrawableSize {
+            metalLayer.drawableSize = drawableSize
+            lastAppliedDrawableSize = drawableSize
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: - Libmpv setup (adapted from NuvioMobile MPVPlayerBridge.swift)
+
+    private func setupMpv() {
+        guard let ctx = mpv_create() else {
+            DispatchQueue.main.async { [weak self] in
+                self?.host?.playbackError = "Không khởi tạo được trình phát MPVKit."
+            }
+            return
+        }
+
+        mpv_request_log_messages(ctx, "warn")
+
+        var layerPtr = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
+        mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerPtr)
+        mpv_set_option_string(ctx, "vo", "gpu-next")
+        mpv_set_option_string(ctx, "gpu-api", "vulkan")
+        mpv_set_option_string(ctx, "gpu-context", "moltenvk")
+        mpv_set_option_string(ctx, "hwdec", "videotoolbox")
+        mpv_set_option_string(ctx, "hwdec-software-fallback", "300")
+        mpv_set_option_string(ctx, "ao", "audiounit")
+        mpv_set_option_string(ctx, "audio-channels", "auto")
+        mpv_set_option_string(ctx, "audio-fallback-to-null", "yes")
+        mpv_set_option_string(ctx, "vulkan-swap-mode", "fifo")
+        mpv_set_option_string(ctx, "vulkan-queue-count", "1")
+        mpv_set_option_string(ctx, "vulkan-async-compute", "no")
+        mpv_set_option_string(ctx, "vulkan-async-transfer", "no")
+        mpv_set_option_string(ctx, "video-rotate", "no")
+        mpv_set_option_string(ctx, "keep-open", "yes")
+        mpv_set_option_string(ctx, "target-colorspace-hint", "yes")
+        mpv_set_option_string(ctx, "tone-mapping", "auto")
+        mpv_set_option_string(ctx, "hdr-compute-peak", "yes")
+        mpv_set_option_string(ctx, "cache", "yes")
+        mpv_set_option_string(ctx, "demuxer-max-bytes", "100MiB")
+        mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
+        // Keep embedded subs off initially so SwiftUI Dual Sub doesn't double-render.
+        mpv_set_option_string(ctx, "sid", "no")
+
+        let initStatus = mpv_initialize(ctx)
+        if initStatus < 0 {
+            let errText = String(cString: mpv_error_string(initStatus))
+            mpv_terminate_destroy(ctx)
+            DispatchQueue.main.async { [weak self] in
+                self?.host?.playbackError = "Lỗi khởi tạo MPVKit: \(errText)"
+            }
+            return
+        }
+
+        stateLock.lock()
+        mpv = ctx
+        stateLock.unlock()
+
+        let selfPtr = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        mpv_set_wakeup_callback(ctx, { rawCtx in
+            guard let rawCtx else { return }
+            let controller = Unmanaged<MPVPlayerViewController>.fromOpaque(rawCtx).takeUnretainedValue()
+            controller.scheduleEventDrain()
+        }, selfPtr)
+    }
+
+    private func scheduleEventDrain() {
+        eventQueue.async { [weak self] in
+            guard let self else { return }
+            while true {
+                self.stateLock.lock()
+                let ctx = self.mpv
+                self.stateLock.unlock()
+                guard let ctx else { return }
+
+                guard let event = mpv_wait_event(ctx, 0) else { return }
+                let eventId = event.pointee.event_id
+                if eventId == MPV_EVENT_NONE { return }
+                if eventId == MPV_EVENT_SHUTDOWN { return }
+
+                switch eventId {
+                case MPV_EVENT_FILE_LOADED:
+                    DispatchQueue.main.async { [weak self] in
+                        self?.handleFileLoaded()
+                    }
+                case MPV_EVENT_END_FILE:
+                    if let dataPtr = event.pointee.data {
+                        let endFile = dataPtr.assumingMemoryBound(to: mpv_event_end_file.self).pointee
+                        if endFile.reason == MPV_END_FILE_REASON_ERROR {
+                            let errCode = endFile.error
+                            let msg = String(cString: mpv_error_string(errCode))
+                            DispatchQueue.main.async { [weak self] in
+                                self?.host?.isBuffering = false
+                                self?.host?.isPlaying = false
+                                self?.host?.playbackError = "Không phát được nguồn này: \(msg)"
+                            }
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func handleFileLoaded() {
+        enumerateTracks()
+        if !didSeekInitial && pendingStartSec > 3 {
+            didSeekInitial = true
+            seek(to: pendingStartSec)
+        }
+        setPaused(false)
+    }
+
+    // MARK: - Controls
+
+    func load(url: URL, headers: [String: String], startSeconds: Double) {
+        pendingStartSec = startSeconds
+        didSeekInitial = false
+        pendingLoad = (url, headers, startSeconds)
+        attemptStartPendingLoad()
+    }
+
+    private func attemptStartPendingLoad() {
+        guard let req = pendingLoad else { return }
+        guard view.window != nil, view.bounds.width > 1, view.bounds.height > 1 else { return }
+
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+
+        pendingLoad = nil
+        layoutMetalLayer()
+        applyHTTPHeaders(ctx, headers: req.headers)
+        runCommand(ctx, args: ["loadfile", req.url.absoluteString, "replace"])
+    }
+
+    func togglePlayPause() {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        let paused = readFlag(ctx, "pause")
+        setPaused(!paused)
+    }
+
+    func setPaused(_ paused: Bool) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        mpv_set_property_string(ctx, "pause", paused ? "yes" : "no")
+        DispatchQueue.main.async { [weak self] in
+            self?.host?.isPlaying = !paused
+        }
+    }
+
+    func seek(to seconds: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        runCommand(ctx, args: ["seek", String(format: "%.3f", max(0, seconds)), "absolute"])
+    }
+
+    func seekBy(_ delta: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        runCommand(ctx, args: ["seek", String(format: "%.3f", delta), "relative"])
+    }
+
+    func setSpeed(_ speed: Double) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        var val = speed
+        mpv_set_property(ctx, "speed", MPV_FORMAT_DOUBLE, &val)
+    }
+
+    func setResizeMode(_ mode: MPVResizeMode) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        switch mode {
+        case .fit:
+            mpv_set_property_string(ctx, "keepaspect", "yes")
+            mpv_set_property_string(ctx, "panscan", "0")
+        case .fill:
+            mpv_set_property_string(ctx, "keepaspect", "yes")
+            mpv_set_property_string(ctx, "panscan", "1")
+        case .stretch:
+            mpv_set_property_string(ctx, "keepaspect", "no")
+            mpv_set_property_string(ctx, "panscan", "0")
+        }
+    }
+
+    func selectAudioTrack(_ id: Int) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        mpv_set_property_string(ctx, "aid", "\(id)")
+        enumerateTracks()
+    }
+
+    func selectEmbeddedSubtitle(_ id: Int?) {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx else { return }
+        if let id {
+            mpv_set_property_string(ctx, "sid", "\(id)")
+        } else {
+            mpv_set_property_string(ctx, "sid", "no")
+        }
+        enumerateTracks()
+    }
+
+    func destroyPlayer() {
+        stateLock.lock()
+        if isDestroyed {
+            stateLock.unlock()
+            return
+        }
+        isDestroyed = true
+        let ctx = mpv
+        mpv = nil
+        stateLock.unlock()
+
+        pendingLoad = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+
+        if let ctx {
+            mpv_set_wakeup_callback(ctx, nil, nil)
+            mpv_terminate_destroy(ctx)
+        }
+    }
+
+    // MARK: - Polling & tracks
+
+    private func startPolling() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.pollState()
+        }
+    }
+
+    private func pollState() {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx, let host else { return }
+
+        let pos = readDouble(ctx, "time-pos")
+        let dur = readDouble(ctx, "duration")
+        let cached = readDouble(ctx, "demuxer-cache-time")
+        let paused = readFlag(ctx, "pause")
+        let eof = readFlag(ctx, "eof-reached")
+        let idle = readFlag(ctx, "core-idle")
+        let seeking = readFlag(ctx, "seeking")
+        let bufferingCache = readFlag(ctx, "paused-for-cache")
+
+        let isLoading = (idle && !paused && !eof) || seeking || bufferingCache
+        let isPlaying = !paused && !idle && !eof
+
+        host.isBuffering = isLoading
+        host.isPlaying = isPlaying
+        if dur.isFinite && dur > 0 { host.duration = dur }
+        if cached.isFinite && cached >= 0 { host.bufferedTime = cached }
+        if pos.isFinite && pos >= 0 {
+            host.currentTime = pos
+            host.onPeriodicTick?(pos, dur > 0 ? dur : host.duration)
+        }
+    }
+
+    private func enumerateTracks() {
+        stateLock.lock()
+        let ctx = mpv
+        stateLock.unlock()
+        guard let ctx, let host else { return }
+
+        let countStr = readString(ctx, "track-list/count") ?? "0"
+        let count = Int(countStr) ?? 0
+
+        var audio: [MPVTrack] = []
+        var subs: [MPVTrack] = []
+
+        for i in 0..<count {
+            let type = readString(ctx, "track-list/\(i)/type") ?? ""
+            guard type == "audio" || type == "sub" else { continue }
+            let id = Int(readString(ctx, "track-list/\(i)/id") ?? "") ?? 0
+            guard id > 0 else { continue }
+            let title = readString(ctx, "track-list/\(i)/title") ?? ""
+            let lang = readString(ctx, "track-list/\(i)/lang") ?? ""
+            let codec = readString(ctx, "track-list/\(i)/codec") ?? ""
+            let selected = readFlag(ctx, "track-list/\(i)/selected")
+
+            let track = MPVTrack(id: id, type: type, title: title, lang: lang, codec: codec, selected: selected)
+            if type == "audio" {
+                audio.append(track)
+            } else {
+                subs.append(track)
+            }
+        }
+
+        host.audioTracks = audio
+        host.embeddedSubTracks = subs
+    }
+
+    // MARK: - C helpers
+
+    private func applyHTTPHeaders(_ ctx: OpaquePointer, headers: [String: String]) {
+        if headers.isEmpty {
+            mpv_set_property_string(ctx, "http-header-fields", "")
+            return
+        }
+        let serialized = headers
+            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+            .map { key, value in
+                let escaped = value
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: ",", with: "\\,")
+                return "\(key): \(escaped)"
+            }
+            .joined(separator: ",")
+        mpv_set_property_string(ctx, "http-header-fields", serialized)
+    }
+
+    private func runCommand(_ ctx: OpaquePointer, args: [String]) {
+        var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+        cArgs.append(nil)
+        defer {
+            for ptr in cArgs {
+                if let ptr { free(ptr) }
+            }
+        }
+        cArgs.withUnsafeMutableBufferPointer { buf in
+            let constPtr = buf.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: buf.count) { $0 }
+            mpv_command(ctx, constPtr)
+        }
+    }
+
+    private func readDouble(_ ctx: OpaquePointer, _ name: String) -> Double {
+        var val: Double = 0
+        let rc = mpv_get_property(ctx, name, MPV_FORMAT_DOUBLE, &val)
+        return rc >= 0 ? val : 0
+    }
+
+    private func readFlag(_ ctx: OpaquePointer, _ name: String) -> Bool {
+        var val: Int32 = 0
+        let rc = mpv_get_property(ctx, name, MPV_FORMAT_FLAG, &val)
+        return rc >= 0 && val != 0
+    }
+
+    private func readString(_ ctx: OpaquePointer, _ name: String) -> String? {
+        guard let cStr = mpv_get_property_string(ctx, name) else { return nil }
+        defer { mpv_free(cStr) }
+        return String(cString: cStr)
+    }
+}
+
+struct MPVPlayerSurface: UIViewControllerRepresentable {
+    @ObservedObject var host: MPVPlayerHost
+
+    func makeUIViewController(context: Context) -> MPVPlayerViewController {
+        let vc = MPVPlayerViewController()
+        vc.host = host
+        host.vc = vc
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: MPVPlayerViewController, context: Context) {
+        uiViewController.host = host
+        host.vc = uiViewController
+    }
+}

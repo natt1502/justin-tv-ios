@@ -4,9 +4,9 @@ options:
   deploymentTarget:
     iOS: "16.0"
 packages:
-  VLCKit:
-    url: https://github.com/rsalesas/VLCKit.git
-    exactVersion: 3.6.6
+  MPVKit:
+    url: https://github.com/NuvioMedia/MPVKit.git
+    branch: Nuvio
 targets:
   JustinTV:
     type: application
@@ -28,25 +28,27 @@ targets:
           - -lz
           - -lbz2
           - -liconv
+          - -lexpat
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_BITCODE: NO
     dependencies:
-      - package: VLCKit
-        product: VLCKit
+      - package: MPVKit
+        product: MPVKit
       - sdk: Foundation.framework
       - sdk: AVFoundation.framework
-      - sdk: AVKit.framework
       - sdk: AudioToolbox.framework
-      - sdk: CFNetwork.framework
-      - sdk: CoreGraphics.framework
+      - sdk: CoreAudio.framework
+      - sdk: CoreVideo.framework
       - sdk: CoreMedia.framework
+      - sdk: CoreGraphics.framework
       - sdk: CoreText.framework
-      - sdk: OpenGLES.framework
+      - sdk: Metal.framework
       - sdk: QuartzCore.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CFNetwork.framework
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
       - sdk: UIKit.framework
-      - sdk: VideoToolbox.framework
       - sdk: SwiftUI.framework

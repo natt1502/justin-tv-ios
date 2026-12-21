@@ -74,7 +74,7 @@ jobs:
           else
             gh release create "$TAG" "$IPA_PATH" \
               --title "Justin TV iOS ${TAG}" \
-              --notes "Justin TV iOS native (Rust core + SwiftUI + AVPlayer + AI Dual-Sub). Build từ commit ${GITHUB_SHA::7}."
+              --notes "Justin TV iOS v${APP_VERSION} (Rust core + librqbit P2P + Nuvio MPVKit/MoltenVK Metal + AI/Addon Dual-Sub). Build từ commit ${GITHUB_SHA::7}."
           fi
 
       - name: Update AltStore/SideStore source.json

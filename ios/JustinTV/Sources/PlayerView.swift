@@ -1,35 +1,33 @@
 import AVFoundation
-import AVKit
 import SwiftUI
-import VLCKit
 
 struct PlayerView: View {
     let request: PlayerLaunchRequest
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    @State private var avPlayer: AVPlayer?
-    @StateObject private var vlcController = VLCPlayerController()
+    @StateObject private var mpvHost = MPVPlayerHost()
 
     @State private var resolvedURL: URL?
-    @State private var usingVLC = false
     @State private var isTorrentSession = false
     @State private var torrentStatusText = ""
     @State private var torrentError: String?
     @State private var isBufferingTorrent = false
     @State private var statsTask: Task<Void, Never>?
+    @State private var hideControlsTask: Task<Void, Never>?
+    @State private var seekToastTask: Task<Void, Never>?
+    @State private var seekToastText: String?
 
-    @State private var isPlaying = true
     @State private var showControls = true
-    @State private var currentTime: Double = 0
-    @State private var duration: Double = 0
+    @State private var isLocked = false
     @State private var isScrubbing = false
-    @State private var timeObserver: Any?
+    @State private var scrubTime: Double = 0
 
     @State private var skipSegments: [SkipSegment] = []
     @State private var subtitles: [SubtitleItem] = []
     @State private var selectedSubtitle: SubtitleItem?
     @State private var secondarySubtitle: SubtitleItem?
+    @State private var selectedEmbeddedSubId: Int?
     @State private var primaryCues: [SubtitleCue] = []
     @State private var secondaryCues: [SubtitleCue] = []
     @State private var translatedCues: [SubtitleCue] = []
@@ -37,19 +35,25 @@ struct PlayerView: View {
     @State private var enableAI = true
     @State private var enableDualSub = true
     @State private var subFontSize: Double = 18
-    @State private var subBottomOffset: Double = 46
+    @State private var subBottomOffset: Double = 42
     @State private var showSubSheet = false
+    @State private var showAudioSheet = false
     @State private var lastProgressSaveAt: Double = 0
     @State private var resolvedFilename: String?
 
+    private var displayTime: Double {
+        isScrubbing ? scrubTime : mpvHost.currentTime
+    }
+
     private var activeSkip: SkipSegment? {
-        skipSegments.first { currentTime >= $0.start && currentTime < ($0.end - 1) }
+        skipSegments.first { displayTime >= $0.start && displayTime < ($0.end - 1) }
     }
 
     private var activeSubDisplay: ActiveSubtitleDisplay? {
-        let base = SubtitleEngine.findCue(in: primaryCues, at: currentTime)
-        let extra = enableDualSub ? SubtitleEngine.findCue(in: secondaryCues, at: currentTime) : nil
-        let vi = SubtitleEngine.findCue(in: translatedCues, at: currentTime)
+        guard selectedEmbeddedSubId == nil else { return nil }
+        let base = SubtitleEngine.findCue(in: primaryCues, at: displayTime)
+        let extra = enableDualSub ? SubtitleEngine.findCue(in: secondaryCues, at: displayTime) : nil
+        let vi = SubtitleEngine.findCue(in: translatedCues, at: displayTime)
 
         if let v = vi {
             if enableDualSub {
@@ -72,29 +76,64 @@ struct PlayerView: View {
         return nil
     }
 
+    private var displayError: String? {
+        torrentError ?? mpvHost.playbackError
+    }
+
+    private var isBuffering: Bool {
+        displayError == nil && (isBufferingTorrent || resolvedURL == nil || mpvHost.isBuffering)
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if usingVLC, resolvedURL != nil {
-                VLCPlayerSurface(controller: vlcController)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls.toggle()
+            // Unified Nuvio MPVKit + MoltenVK Metal surface
+            MPVPlayerSurface(host: mpvHost)
+                .ignoresSafeArea()
+
+            // Gesture layer: single tap toggles controls, double tap left/right seeks ±10s
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            guard !isLocked else { return }
+                            performRelativeSeek(-10)
                         }
-                    }
-            } else if let player = avPlayer {
-                AVPlayerLayerView(player: player)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls.toggle()
+                        .onTapGesture(count: 1) {
+                            handleSurfaceTap()
                         }
-                    }
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            guard !isLocked else { return }
+                            performRelativeSeek(10)
+                        }
+                        .onTapGesture(count: 1) {
+                            handleSurfaceTap()
+                        }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .ignoresSafeArea()
+
+            // Double-tap seek feedback pill
+            if let toast = seekToastText {
+                Text(toast)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Capsule())
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
-            if let err = torrentError {
+            // Error overlay
+            if let err = displayError {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.largeTitle)
@@ -103,15 +142,28 @@ struct PlayerView: View {
                         .font(.callout)
                         .foregroundColor(.white)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    Button("Đóng") {
-                        teardownPlayer()
-                        dismiss()
+                        .padding(.horizontal, 28)
+                    HStack(spacing: 12) {
+                        Button("Thử lại") {
+                            torrentError = nil
+                            mpvHost.playbackError = nil
+                            Task { await startPlaybackFlow() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(JTTheme.accent)
+
+                        Button("Đóng") {
+                            teardownPlayer()
+                            dismiss()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(JTTheme.accent)
                 }
-            } else if isBufferingTorrent || (resolvedURL == nil) || (usingVLC && vlcController.isBuffering) {
+                .padding(24)
+                .background(Color.black.opacity(0.78))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            } else if isBuffering {
                 VStack(spacing: 12) {
                     if !torrentStatusText.isEmpty {
                         Text(torrentStatusText)
@@ -119,7 +171,7 @@ struct PlayerView: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(Color.black.opacity(0.65))
+                            .background(Color.black.opacity(0.68))
                             .clipShape(Capsule())
                     }
                     ProgressView()
@@ -129,6 +181,7 @@ struct PlayerView: View {
                 .allowsHitTesting(false)
             }
 
+            // Crisp SwiftUI Dual Sub overlay
             if let sub = activeSubDisplay {
                 VStack(spacing: 4) {
                     Spacer()
@@ -151,22 +204,48 @@ struct PlayerView: View {
                     .background(Color.black.opacity(0.55))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .padding(.horizontal, 24)
-                    .padding(.bottom, subBottomOffset + (showControls ? 82 : 0))
+                    .padding(.bottom, subBottomOffset + ((showControls && !isLocked) ? 74 : 0))
                 }
                 .allowsHitTesting(false)
             }
 
-            if showControls {
+            // Lock mode minimal unlock pill
+            if isLocked {
+                if showControls {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                isLocked = false
+                                scheduleControlsAutoHide()
+                            } label: {
+                                Label("Mở khóa", systemImage: "lock.open.fill")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.black.opacity(0.72))
+                                    .foregroundColor(.white)
+                                    .clipShape(Capsule())
+                            }
+                            .padding(.top, 18)
+                            .padding(.trailing, 20)
+                        }
+                        Spacer()
+                    }
+                }
+            } else if showControls {
                 controlsOverlay
             }
 
-            if let skip = activeSkip {
+            // Skip intro / outro pill
+            if let skip = activeSkip, !isLocked {
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
                         Button {
-                            seek(to: skip.end)
+                            mpvHost.seek(to: skip.end)
+                            scheduleControlsAutoHide()
                         } label: {
                             Label(skip.type == "outro" ? "Bỏ qua kết thúc" : "Bỏ qua mở đầu", systemImage: "forward.fill")
                                 .font(.caption.weight(.bold))
@@ -178,20 +257,42 @@ struct PlayerView: View {
                                 .clipShape(Capsule())
                         }
                         .padding(.trailing, 24)
-                        .padding(.bottom, showControls ? 110 : 40)
+                        .padding(.bottom, showControls ? 96 : 34)
                     }
                 }
             }
         }
         .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .onAppear {
+            OrientationLockCoordinator.shared.setLandscapeLock(true)
+            UIApplication.shared.isIdleTimerDisabled = true
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
+            mpvHost.onPeriodicTick = { cur, _ in
+                if cur - lastProgressSaveAt >= 15 {
+                    lastProgressSaveAt = cur
+                    saveProgress(ended: false)
+                }
+            }
+            scheduleControlsAutoHide()
             Task { await startPlaybackFlow() }
         }
-        .onDisappear { teardownPlayer() }
+        .onDisappear {
+            teardownPlayer()
+        }
+        .sheet(isPresented: $showAudioSheet) {
+            AudioTrackSheet(
+                tracks: mpvHost.audioTracks,
+                onSelect: { id in
+                    mpvHost.selectAudioTrack(id)
+                }
+            )
+        }
         .sheet(isPresented: $showSubSheet) {
             SubtitleSettingsSheet(
+                embeddedTracks: mpvHost.embeddedSubTracks,
+                selectedEmbeddedId: selectedEmbeddedSubId,
                 subtitles: subtitles,
                 selected: $selectedSubtitle,
                 secondary: $secondarySubtitle,
@@ -200,11 +301,26 @@ struct PlayerView: View {
                 fontSize: $subFontSize,
                 bottomOffset: $subBottomOffset,
                 isTranslating: isTranslatingSub,
+                onSelectEmbedded: { trackId in
+                    selectedEmbeddedSubId = trackId
+                    if trackId != nil {
+                        selectedSubtitle = nil
+                        secondarySubtitle = nil
+                        primaryCues = []
+                        secondaryCues = []
+                        translatedCues = []
+                    }
+                    mpvHost.selectEmbeddedSubtitle(trackId)
+                },
                 onSelect: { item in
+                    selectedEmbeddedSubId = nil
+                    mpvHost.selectEmbeddedSubtitle(nil)
                     selectedSubtitle = item
                     Task { await applySubtitle(item) }
                 },
                 onSelectSecondary: { item in
+                    selectedEmbeddedSubId = nil
+                    mpvHost.selectEmbeddedSubtitle(nil)
                     secondarySubtitle = item
                     Task { await applySecondarySubtitle(item) }
                 }
@@ -214,9 +330,11 @@ struct PlayerView: View {
 
     private var controlsOverlay: some View {
         VStack {
-            HStack(spacing: 12) {
+            // Top bar
+            HStack(spacing: 10) {
                 Button {
                     saveProgress(ended: false)
+                    teardownPlayer()
                     dismiss()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -236,11 +354,70 @@ struct PlayerView: View {
                         }
                     }
                     .font(.caption2)
-                    .foregroundColor(.white.opacity(0.75))
+                    .foregroundColor(.white.opacity(0.78))
                     .lineLimit(1)
                 }
+
                 Spacer()
 
+                // Playback speed menu
+                Menu {
+                    ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { spd in
+                        Button {
+                            mpvHost.setSpeed(spd)
+                            scheduleControlsAutoHide()
+                        } label: {
+                            HStack {
+                                Text(spd == 1.0 ? "1.0x (Chuẩn)" : String(format: "%.2gx", spd))
+                                if abs(mpvHost.speed - spd) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(mpvHost.speed == 1.0 ? "1x" : String(format: "%.2gx", mpvHost.speed))
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.5))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                }
+
+                // Aspect ratio / resize toggle
+                Button {
+                    mpvHost.cycleResizeMode()
+                    scheduleControlsAutoHide()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mpvHost.resizeMode.iconName)
+                        Text(mpvHost.resizeMode.label)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.5))
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                }
+
+                // Audio track selector
+                if mpvHost.audioTracks.count > 1 {
+                    Button {
+                        showAudioSheet = true
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.5))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+                }
+
+                // Subtitles & Dual Sub button
                 Button {
                     showSubSheet = true
                 } label: {
@@ -250,91 +427,183 @@ struct PlayerView: View {
                             ProgressView().scaleEffect(0.6).tint(.white)
                         }
                     }
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.black.opacity(0.5))
                     .foregroundColor(.white)
                     .clipShape(Capsule())
                 }
+
+                // Screen lock button
+                Button {
+                    isLocked = true
+                    showControls = true
+                    scheduleControlsAutoHide()
+                } label: {
+                    Image(systemName: "lock.fill")
+                        .font(.subheadline)
+                        .padding(7)
+                        .background(Color.black.opacity(0.5))
+                        .foregroundColor(.white)
+                        .clipShape(Circle())
+                }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
 
             Spacer()
 
-            HStack(spacing: 40) {
-                Button { seek(to: max(0, currentTime - 10)) } label: {
-                    Image(systemName: "gobackward.10")
-                        .font(.system(size: 30))
-                        .foregroundColor(.white)
-                }
-                Button { togglePlayPause() } label: {
-                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 56))
-                        .foregroundColor(.white)
-                }
-                Button { seek(to: min(max(duration, 1), currentTime + 10)) } label: {
-                    Image(systemName: "goforward.10")
-                        .font(.system(size: 30))
-                        .foregroundColor(.white)
-                }
-            }
-
-            Spacer()
-
-            VStack(spacing: 6) {
-                Slider(
-                    value: Binding(
-                        get: { duration > 0 ? currentTime : 0 },
-                        set: { newVal in
-                            isScrubbing = true
-                            currentTime = newVal
-                        }
-                    ),
-                    in: 0...max(duration, 1),
-                    onEditingChanged: { editing in
-                        if !editing {
-                            isScrubbing = false
-                            seek(to: currentTime)
-                        }
+            // Center controls (hidden when buffering spinner is active)
+            if !isBuffering && displayError == nil {
+                HStack(spacing: 48) {
+                    Button {
+                        performRelativeSeek(-10)
+                    } label: {
+                        Image(systemName: "gobackward.10")
+                            .font(.system(size: 30))
+                            .foregroundColor(.white)
                     }
-                )
-                .tint(JTTheme.accent)
+
+                    Button {
+                        mpvHost.togglePlayPause()
+                        scheduleControlsAutoHide()
+                    } label: {
+                        Image(systemName: mpvHost.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 60))
+                            .foregroundColor(.white)
+                    }
+
+                    Button {
+                        performRelativeSeek(10)
+                    } label: {
+                        Image(systemName: "goforward.10")
+                            .font(.system(size: 30))
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+
+            Spacer()
+
+            // Bottom progress bar with buffered indicator
+            VStack(spacing: 6) {
+                ZStack(alignment: .leading) {
+                    GeometryReader { geo in
+                        let dur = max(mpvHost.duration, 1)
+                        let bufRatio = min(max(mpvHost.bufferedTime / dur, 0), 1)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.22))
+                                .frame(height: 4)
+                            Capsule()
+                                .fill(Color.white.opacity(0.45))
+                                .frame(width: geo.size.width * bufRatio, height: 4)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: 20)
+                    .allowsHitTesting(false)
+
+                    Slider(
+                        value: Binding(
+                            get: { displayTime },
+                            set: { newVal in
+                                isScrubbing = true
+                                scrubTime = newVal
+                            }
+                        ),
+                        in: 0...max(mpvHost.duration, 1),
+                        onEditingChanged: { editing in
+                            if editing {
+                                hideControlsTask?.cancel()
+                            } else {
+                                isScrubbing = false
+                                mpvHost.seek(to: scrubTime)
+                                scheduleControlsAutoHide()
+                            }
+                        }
+                    )
+                    .tint(JTTheme.accent)
+                }
 
                 HStack {
-                    Text(formatTime(currentTime))
+                    Text(formatTime(displayTime))
                     Spacer()
-                    Text(formatTime(duration))
+                    Text(formatTime(mpvHost.duration))
                 }
                 .font(.caption2.monospacedDigit())
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(.white.opacity(0.88))
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
         }
         .background(
             LinearGradient(
-                colors: [Color.black.opacity(0.65), .clear, Color.black.opacity(0.75)],
+                colors: [Color.black.opacity(0.72), .clear, Color.black.opacity(0.78)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea()
+            .allowsHitTesting(false)
         )
     }
+
+    // MARK: - Interaction helpers
+
+    private func handleSurfaceTap() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showControls.toggle()
+        }
+        if showControls {
+            scheduleControlsAutoHide()
+        } else {
+            hideControlsTask?.cancel()
+        }
+    }
+
+    private func scheduleControlsAutoHide() {
+        hideControlsTask?.cancel()
+        hideControlsTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if mpvHost.isPlaying && !isScrubbing && !showSubSheet && !showAudioSheet {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showControls = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func performRelativeSeek(_ delta: Double) {
+        mpvHost.seekBy(delta)
+        seekToastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) {
+            seekToastText = delta > 0 ? "+\(Int(delta))s" : "\(Int(delta))s"
+        }
+        seekToastTask = Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeIn(duration: 0.18)) {
+                    seekToastText = nil
+                }
+            }
+        }
+        scheduleControlsAutoHide()
+    }
+
+    // MARK: - Playback & Rust core integration
 
     private func startPlaybackFlow() async {
         resolvedFilename = request.stream.filename
         if request.stream.isDirectPlayable, let raw = request.stream.url, let url = URL(string: raw) {
-            let lower = raw.lowercased()
-            let needsVLC = lower.contains(".mkv") || lower.contains(".avi") || lower.contains(".wmv")
+            isTorrentSession = false
+            isBufferingTorrent = false
             resolvedURL = url
-            usingVLC = needsVLC
-            if needsVLC {
-                startVLC(url: url, headers: request.stream.headers)
-            } else {
-                startAVPlayer(url: url, headers: request.stream.headers)
-            }
+            mpvHost.load(url: url, headers: request.stream.headers, startSeconds: request.startPositionSec)
             await loadMetadataAndSubtitles()
             return
         }
@@ -369,9 +638,8 @@ struct PlayerView: View {
             }
             resolvedFilename = started.filename
             resolvedURL = url
-            usingVLC = true
             isBufferingTorrent = false
-            startVLC(url: url, headers: [:])
+            mpvHost.load(url: url, headers: [:], startSeconds: request.startPositionSec)
             await loadMetadataAndSubtitles()
         } catch {
             isBufferingTorrent = false
@@ -400,71 +668,17 @@ struct PlayerView: View {
         }
     }
 
-    private func startAVPlayer(url: URL, headers: [String: String]) {
-        var options: [String: Any] = [:]
-        if !headers.isEmpty {
-            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
-        }
-        let asset = AVURLAsset(url: url, options: options)
-        let item = AVPlayerItem(asset: asset)
-        let p = AVPlayer(playerItem: item)
-        avPlayer = p
-
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            if !isScrubbing {
-                let sec = CMTimeGetSeconds(time)
-                if sec.isFinite { currentTime = sec }
-            }
-            if let dur = p.currentItem?.duration {
-                let dSec = CMTimeGetSeconds(dur)
-                if dSec.isFinite && dSec > 0 { duration = dSec }
-            }
-            maybeSavePeriodicProgress()
-        }
-
-        if request.startPositionSec > 3 {
-            p.seek(to: CMTime(seconds: request.startPositionSec, preferredTimescale: 600))
-        }
-        p.play()
-        isPlaying = true
-    }
-
-    private func startVLC(url: URL, headers: [String: String]) {
-        vlcController.onTimeUpdate = { cur, dur in
-            if !isScrubbing {
-                currentTime = cur
-            }
-            if dur > 0 {
-                duration = dur
-            }
-            maybeSavePeriodicProgress()
-        }
-        vlcController.onPlayingChange = { playing in
-            isPlaying = playing
-        }
-        vlcController.play(url: url, headers: headers, startSeconds: request.startPositionSec)
-        isPlaying = true
-    }
-
-    private func maybeSavePeriodicProgress() {
-        if currentTime - lastProgressSaveAt >= 15 {
-            lastProgressSaveAt = currentTime
-            saveProgress(ended: false)
-        }
-    }
-
     private func teardownPlayer() {
         statsTask?.cancel()
         statsTask = nil
-        saveProgress(ended: duration > 0 && currentTime >= duration - 10)
-        if let obs = timeObserver, let p = avPlayer {
-            p.removeTimeObserver(obs)
-        }
-        timeObserver = nil
-        avPlayer?.pause()
-        avPlayer = nil
-        vlcController.stop()
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        seekToastTask?.cancel()
+        seekToastTask = nil
+        OrientationLockCoordinator.shared.setLandscapeLock(false)
+        UIApplication.shared.isIdleTimerDisabled = false
+        saveProgress(ended: mpvHost.duration > 0 && mpvHost.currentTime >= mpvHost.duration - 10)
+        mpvHost.destroy()
         if isTorrentSession {
             Task {
                 _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self)
@@ -472,32 +686,9 @@ struct PlayerView: View {
         }
     }
 
-    private func togglePlayPause() {
-        if usingVLC {
-            vlcController.togglePlayPause()
-        } else if let p = avPlayer {
-            if isPlaying {
-                p.pause()
-                isPlaying = false
-            } else {
-                p.play()
-                isPlaying = true
-            }
-        }
-    }
-
-    private func seek(to seconds: Double) {
-        if usingVLC {
-            vlcController.seek(to: seconds)
-        } else {
-            avPlayer?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-        }
-        currentTime = seconds
-    }
-
     private func saveProgress(ended: Bool) {
-        let offMs = Int64(max(0, currentTime) * 1000)
-        let durMs = Int64(max(0, duration) * 1000)
+        let offMs = Int64(max(0, mpvHost.currentTime) * 1000)
+        let durMs = Int64(max(0, mpvHost.duration) * 1000)
         guard offMs > 5_000 || ended else { return }
         let meta = request.meta
         let vid = request.videoId
@@ -589,7 +780,7 @@ struct PlayerView: View {
             if isVi {
                 if enableDualSub && autoPairSecondary {
                     if let currentSec = secondarySubtitle, currentSec.id != item.id, !isVietnameseSub(currentSec) {
-                        // Keep user's existing secondary subtitle
+                        // Keep existing secondary subtitle
                     } else if let pair = subtitles.first(where: { $0.id != item.id && isEnglishSub($0) })
                         ?? subtitles.first(where: { $0.id != item.id && !isVietnameseSub($0) }) {
                         secondarySubtitle = pair
@@ -624,191 +815,46 @@ struct PlayerView: View {
     }
 }
 
-final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDelegate {
-    let mediaPlayer = VLCMediaPlayer()
-    @Published var isBuffering = true
-    var onTimeUpdate: ((Double, Double) -> Void)?
-    var onPlayingChange: ((Bool) -> Void)?
+private struct AudioTrackSheet: View {
+    let tracks: [MPVTrack]
+    let onSelect: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
 
-    private var pendingStartSec: Double = 0
-    private var didSeekInitial = false
-    private weak var attachedView: UIView?
-    private var pendingPlay: (url: URL, headers: [String: String], startSeconds: Double)?
-
-    override init() {
-        super.init()
-        mediaPlayer.delegate = self
-    }
-
-    func attach(to view: UIView) {
-        if attachedView !== view {
-            attachedView = view
-            mediaPlayer.drawable = view
-        } else if (mediaPlayer.drawable as? UIView) !== view {
-            mediaPlayer.drawable = view
-        }
-        startPendingIfReady()
-    }
-
-    func viewLayoutDidUpdate(_ view: UIView) {
-        attach(to: view)
-        startPendingIfReady()
-    }
-
-    func play(url: URL, headers: [String: String], startSeconds: Double) {
-        pendingStartSec = startSeconds
-        didSeekInitial = false
-        isBuffering = true
-        pendingPlay = (url, headers, startSeconds)
-        startPendingIfReady()
-    }
-
-    private func startPendingIfReady() {
-        guard let req = pendingPlay else { return }
-        guard let view = attachedView, view.window != nil, view.bounds.width > 1, view.bounds.height > 1 else {
-            return
-        }
-        pendingPlay = nil
-
-        let media = VLCMedia(url: req.url)
-        var options: [String: Any] = [
-            "network-caching": 3000,
-            "file-caching": 1500
-        ]
-        if let ua = req.headers["User-Agent"] {
-            options["http-user-agent"] = ua
-        }
-        if let ref = req.headers["Referer"] {
-            options["http-referrer"] = ref
-        }
-        media.addOptions(options)
-
-        if (mediaPlayer.drawable as? UIView) !== view {
-            mediaPlayer.drawable = view
-        }
-        mediaPlayer.videoAspectRatio = nil
-        mediaPlayer.scaleFactor = 0
-        mediaPlayer.media = media
-        mediaPlayer.play()
-    }
-
-    func togglePlayPause() {
-        if mediaPlayer.isPlaying {
-            mediaPlayer.pause()
-            onPlayingChange?(false)
-        } else {
-            mediaPlayer.play()
-            onPlayingChange?(true)
-        }
-    }
-
-    func seek(to seconds: Double) {
-        let targetMs = Int32(min(max(0, seconds * 1000.0), Double(Int32.max - 1)))
-        mediaPlayer.time = VLCTime(int: targetMs)
-    }
-
-    func stop() {
-        pendingPlay = nil
-        mediaPlayer.stop()
-        mediaPlayer.media = nil
-        mediaPlayer.drawable = nil
-        attachedView = nil
-    }
-
-    func mediaPlayerStateChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            switch self.mediaPlayer.state {
-            case .playing:
-                self.isBuffering = false
-                self.onPlayingChange?(true)
-                if !self.didSeekInitial && self.pendingStartSec > 3 {
-                    self.didSeekInitial = true
-                    self.seek(to: self.pendingStartSec)
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(tracks) { track in
+                    Button {
+                        onSelect(track.id)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(track.displayLabel)
+                                .foregroundColor(.white)
+                            Spacer()
+                            if track.selected {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(JTTheme.accent)
+                            }
+                        }
+                    }
                 }
-            case .paused:
-                self.isBuffering = false
-                self.onPlayingChange?(false)
-            case .buffering, .opening:
-                self.isBuffering = true
-            case .ended, .stopped, .error:
-                self.isBuffering = false
-                self.onPlayingChange?(false)
-            default:
-                break
+            }
+            .navigationTitle("Âm thanh")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { dismiss() }
+                }
             }
         }
-    }
-
-    func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            let cur = Double(self.mediaPlayer.time.intValue) / 1000.0
-            let dur = Double(self.mediaPlayer.media?.length.intValue ?? 0) / 1000.0
-            if cur >= 0 {
-                self.isBuffering = false
-                self.onTimeUpdate?(cur, max(0, dur))
-            }
-        }
-    }
-}
-
-private final class VLCDrawableContainerView: UIView {
-    weak var controller: VLCPlayerController?
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil {
-            controller?.viewLayoutDidUpdate(self)
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if bounds.width > 1 && bounds.height > 1 {
-            controller?.viewLayoutDidUpdate(self)
-        }
-    }
-}
-
-private struct VLCPlayerSurface: UIViewRepresentable {
-    let controller: VLCPlayerController
-
-    func makeUIView(context: Context) -> VLCDrawableContainerView {
-        let view = VLCDrawableContainerView()
-        view.backgroundColor = .black
-        view.clipsToBounds = true
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.controller = controller
-        controller.attach(to: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: VLCDrawableContainerView, context: Context) {
-        uiView.controller = controller
-        controller.viewLayoutDidUpdate(uiView)
-    }
-}
-
-private struct AVPlayerLayerView: UIViewControllerRepresentable {
-    let player: AVPlayer
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = player
-        vc.showsPlaybackControls = false
-        vc.videoGravity = .resizeAspect
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if uiViewController.player !== player {
-            uiViewController.player = player
-        }
+        .presentationDetents([.medium])
     }
 }
 
 private struct SubtitleSettingsSheet: View {
+    let embeddedTracks: [MPVTrack]
+    let selectedEmbeddedId: Int?
     let subtitles: [SubtitleItem]
     @Binding var selected: SubtitleItem?
     @Binding var secondary: SubtitleItem?
@@ -817,6 +863,7 @@ private struct SubtitleSettingsSheet: View {
     @Binding var fontSize: Double
     @Binding var bottomOffset: Double
     let isTranslating: Bool
+    let onSelectEmbedded: (Int?) -> Void
     let onSelect: (SubtitleItem?) -> Void
     let onSelectSecondary: (SubtitleItem?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -837,15 +884,37 @@ private struct SubtitleSettingsSheet: View {
                     }
                 }
 
-                Section("Phụ đề chính · Dòng 1 (\(subtitles.count))") {
+                if !embeddedTracks.isEmpty {
+                    Section("Phụ đề nhúng trong video (MKV)") {
+                        ForEach(embeddedTracks) { track in
+                            Button {
+                                onSelectEmbedded(track.id)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(track.displayLabel)
+                                        .font(.subheadline)
+                                        .foregroundColor(.white)
+                                    Spacer()
+                                    if selectedEmbeddedId == track.id {
+                                        Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Phụ đề chính từ Addon · Dòng 1 (\(subtitles.count))") {
                     Button {
+                        onSelectEmbedded(nil)
                         onSelect(nil)
                         dismiss()
                     } label: {
                         HStack {
                             Text("Tắt phụ đề")
                             Spacer()
-                            if selected == nil {
+                            if selected == nil && selectedEmbeddedId == nil {
                                 Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
                             }
                         }
@@ -866,7 +935,7 @@ private struct SubtitleSettingsSheet: View {
                                         .foregroundColor(JTTheme.textSecondary)
                                 }
                                 Spacer()
-                                if selected?.id == sub.id {
+                                if selected?.id == sub.id && selectedEmbeddedId == nil {
                                     Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
                                 }
                             }
@@ -904,7 +973,7 @@ private struct SubtitleSettingsSheet: View {
                                             .foregroundColor(JTTheme.textSecondary)
                                     }
                                     Spacer()
-                                    if secondary?.id == sub.id {
+                                    if secondary?.id == sub.id && selectedEmbeddedId == nil {
                                         Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
                                     }
                                 }
