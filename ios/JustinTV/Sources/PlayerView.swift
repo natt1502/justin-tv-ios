@@ -1156,7 +1156,7 @@ struct PlayerView: View {
         let meta = request.meta
         let currentIsDirect = currentStream.isDirectPlayable
         let currentBinge = currentStream.bingeGroup
-        let currentAddon = currentStream.addonName
+        let currentAddon = currentStream.provider
         let excluded = failedStreamIds
 
         fallbackTask?.cancel()
@@ -1232,7 +1232,7 @@ struct PlayerView: View {
         saveProgress(ended: true)
         let prevIsDirect = currentStream.isDirectPlayable
         let prevBinge = currentStream.bingeGroup
-        let prevAddon = currentStream.addonName
+        let prevAddon = currentStream.provider
         let wasTorrent = isTorrentSession
 
         playbackGeneration += 1

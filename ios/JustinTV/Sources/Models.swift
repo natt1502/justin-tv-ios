@@ -415,7 +415,7 @@ enum StreamBestMatch {
         }
 
         if let addon = preferredAddon, !addon.isEmpty,
-           s.addonName.caseInsensitiveCompare(addon) == .orderedSame {
+           s.provider.caseInsensitiveCompare(addon) == .orderedSame {
             total += 250
         }
 
