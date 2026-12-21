@@ -29,6 +29,9 @@ librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
+[patch.crates-io]
+librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }
+
 [profile.release]
 lto = true
 codegen-units = 1
