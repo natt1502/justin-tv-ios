@@ -372,6 +372,7 @@ struct PlayerLaunchRequest: Identifiable {
     let title: String
     let stream: StreamItem
     let startPositionSec: Double
+    var isManualSelection: Bool = false
 }
 
 struct TorrentStartResponse: Decodable {
@@ -404,12 +405,18 @@ enum StreamBestMatch {
         _ s: StreamItem,
         preferredQuality: PreferredQualityPreset,
         preferDirect: Bool,
-        preferredBingeGroup: String? = nil
+        preferredBingeGroup: String? = nil,
+        preferredAddon: String? = nil
     ) -> Int {
         var total = s.score
 
         if let bg = preferredBingeGroup, !bg.isEmpty, s.bingeGroup == bg {
             total += 400
+        }
+
+        if let addon = preferredAddon, !addon.isEmpty,
+           s.addonName.caseInsensitiveCompare(addon) == .orderedSame {
+            total += 250
         }
 
         if s.isDirectPlayable {
@@ -491,6 +498,7 @@ enum StreamBestMatch {
         preferDirect: Bool,
         hideLowSeed: Bool,
         preferredBingeGroup: String? = nil,
+        preferredAddon: String? = nil,
         excludingIds: Set<String> = []
     ) -> [StreamItem] {
         let filtered = streams.filter { s in
@@ -499,8 +507,8 @@ enum StreamBestMatch {
             return s.isDirectPlayable || s.magnetURI != nil
         }
         return filtered.sorted { a, b in
-            let sa = score(a, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup)
-            let sb = score(b, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup)
+            let sa = score(a, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup, preferredAddon: preferredAddon)
+            let sb = score(b, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup, preferredAddon: preferredAddon)
             if sa != sb { return sa > sb }
             return a.seeds > b.seeds
         }
@@ -512,6 +520,7 @@ enum StreamBestMatch {
         preferDirect: Bool,
         hideLowSeed: Bool,
         preferredBingeGroup: String? = nil,
+        preferredAddon: String? = nil,
         excludingIds: Set<String> = []
     ) -> StreamItem? {
         rank(
@@ -520,6 +529,7 @@ enum StreamBestMatch {
             preferDirect: preferDirect,
             hideLowSeed: hideLowSeed,
             preferredBingeGroup: preferredBingeGroup,
+            preferredAddon: preferredAddon,
             excludingIds: excludingIds
         ).first
     }

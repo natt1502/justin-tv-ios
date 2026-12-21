@@ -51,6 +51,10 @@ struct PlayerView: View {
     @State private var sleepTimerTask: Task<Void, Never>?
     @State private var failedStreamIds: Set<String> = []
     @State private var autoFallbackAttempts = 0
+    @State private var isManualStreamSelection: Bool
+    @State private var playbackGeneration: Int = 0
+    @State private var playbackTask: Task<Void, Never>?
+    @State private var fallbackTask: Task<Void, Never>?
 
     // Subtitles
     @State private var subtitles: [SubtitleItem] = []
@@ -79,6 +83,7 @@ struct PlayerView: View {
         _currentVideoId = State(initialValue: request.videoId)
         _currentTitle = State(initialValue: request.title)
         _currentStartPos = State(initialValue: request.startPositionSec)
+        _isManualStreamSelection = State(initialValue: request.isManualSelection)
     }
 
     private enum VerticalGestureSide {
@@ -362,7 +367,7 @@ struct PlayerView: View {
                 }
             }
             scheduleControlsAutoHide()
-            Task { await startPlaybackFlow() }
+            launchCurrentPlayback(stopPreviousTorrent: false)
         }
         .onDisappear {
             teardownPlayer()
@@ -380,8 +385,8 @@ struct PlayerView: View {
             }
         }
         .onChange(of: mpvHost.playbackError) { err in
-            if err != nil {
-                attemptAutoFallbackStream()
+            if err != nil && !isManualStreamSelection {
+                attemptAutoFallbackStream(forGeneration: playbackGeneration)
             }
         }
         .sheet(isPresented: $showAudioSheet) {
@@ -413,7 +418,7 @@ struct PlayerView: View {
                 currentStreamId: currentStream.id,
                 onSelect: { newStream in
                     showStreamSwitchSheet = false
-                    switchToStream(newStream)
+                    switchToStream(newStream, isManual: true)
                 }
             )
             .environmentObject(settings)
@@ -933,7 +938,7 @@ struct PlayerView: View {
                 Button("Thử lại") {
                     torrentError = nil
                     mpvHost.playbackError = nil
-                    Task { await startPlaybackFlow() }
+                    launchCurrentPlayback(stopPreviousTorrent: isTorrentSession)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(palette.accent)
@@ -1140,13 +1145,22 @@ struct PlayerView: View {
         nextEpCountdown = nil
     }
 
-    private func attemptAutoFallbackStream() {
-        guard settings.autoSwitchStreamOnError, autoFallbackAttempts < 2 else { return }
+    private func attemptAutoFallbackStream(forGeneration gen: Int) {
+        guard !isManualStreamSelection,
+              settings.autoSwitchStreamOnError,
+              autoFallbackAttempts < 2,
+              gen == playbackGeneration else { return }
         failedStreamIds.insert(currentStream.id)
         autoFallbackAttempts += 1
         let targetVideoId = currentVideoId
         let meta = request.meta
-        Task {
+        let currentIsDirect = currentStream.isDirectPlayable
+        let currentBinge = currentStream.bingeGroup
+        let currentAddon = currentStream.addonName
+        let excluded = failedStreamIds
+
+        fallbackTask?.cancel()
+        fallbackTask = Task {
             var payload: [String: Any] = [
                 "type": meta.type,
                 "id": meta.id,
@@ -1155,33 +1169,60 @@ struct PlayerView: View {
             ]
             if let tmdb = meta.tmdbId { payload["tmdbId"] = tmdb }
             if let imdb = meta.imdbId { payload["imdbId"] = imdb }
-            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
-               let next = StreamBestMatch.pickBest(
-                   res.streams,
-                   preferredQuality: settings.preferredMaxQuality,
-                   preferDirect: settings.preferDirectStreams,
-                   hideLowSeed: settings.hideLowSeedTorrents,
-                   preferredBingeGroup: currentStream.bingeGroup,
-                   excludingIds: failedStreamIds
-               ) {
-                showToast("Nguồn lỗi — tự chuyển nguồn dự phòng...")
-                switchToStream(next)
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self) {
+                guard !Task.isCancelled, gen == playbackGeneration, !isManualStreamSelection else { return }
+                let sameKindCandidates = res.streams.filter { $0.isDirectPlayable == currentIsDirect }
+                guard let next = StreamBestMatch.pickBest(
+                    sameKindCandidates,
+                    preferredQuality: settings.preferredMaxQuality,
+                    preferDirect: currentIsDirect ? settings.preferDirectStreams : false,
+                    hideLowSeed: settings.hideLowSeedTorrents,
+                    preferredBingeGroup: currentBinge,
+                    preferredAddon: currentAddon,
+                    excludingIds: excluded
+                ) else { return }
+                showToast("Nguồn lỗi — tự chuyển nguồn dự phòng cùng loại...")
+                switchToStream(next, isManual: false)
             }
         }
     }
 
     // MARK: - Live Episode / Stream switching
 
-    private func switchToStream(_ newStream: StreamItem) {
+    private func launchCurrentPlayback(stopPreviousTorrent: Bool) {
+        playbackGeneration += 1
+        let gen = playbackGeneration
+        playbackTask?.cancel()
+        fallbackTask?.cancel()
+        statsTask?.cancel()
+        statsTask = nil
+        playbackTask = Task {
+            if stopPreviousTorrent {
+                _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self)
+            }
+            guard !Task.isCancelled, gen == playbackGeneration else { return }
+            await startPlaybackFlow(generation: gen)
+        }
+    }
+
+    private func switchToStream(_ newStream: StreamItem, isManual: Bool = false) {
         let keepPos = mpvHost.currentTime
-        if isTorrentSession {
-            Task { _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self) }
+        let shouldStopTorrent = isTorrentSession
+        playbackGeneration += 1
+        playbackTask?.cancel()
+        fallbackTask?.cancel()
+        statsTask?.cancel()
+        statsTask = nil
+        if isManual {
+            isManualStreamSelection = true
+            failedStreamIds = []
+            autoFallbackAttempts = 0
         }
         torrentError = nil
         mpvHost.playbackError = nil
         currentStream = newStream
         currentStartPos = keepPos
-        Task { await startPlaybackFlow() }
+        launchCurrentPlayback(stopPreviousTorrent: shouldStopTorrent)
     }
 
     private func switchToEpisode(_ ep: EpisodeInfo) {
@@ -1189,9 +1230,18 @@ struct PlayerView: View {
         failedStreamIds = []
         autoFallbackAttempts = 0
         saveProgress(ended: true)
-        if isTorrentSession {
-            Task { _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self) }
-        }
+        let prevIsDirect = currentStream.isDirectPlayable
+        let prevBinge = currentStream.bingeGroup
+        let prevAddon = currentStream.addonName
+        let wasTorrent = isTorrentSession
+
+        playbackGeneration += 1
+        let gen = playbackGeneration
+        playbackTask?.cancel()
+        fallbackTask?.cancel()
+        statsTask?.cancel()
+        statsTask = nil
+
         dismissedNextEpisode = false
         autoSkippedIds.removeAll()
         primaryCues = []
@@ -1208,7 +1258,12 @@ struct PlayerView: View {
         torrentStatusText = "Đang tìm nguồn cho S\(ep.season)E\(ep.episode)..."
         isBufferingTorrent = true
 
-        Task {
+        playbackTask = Task {
+            if wasTorrent {
+                _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self)
+            }
+            guard !Task.isCancelled, gen == playbackGeneration else { return }
+
             var payload: [String: Any] = [
                 "type": request.meta.type,
                 "id": request.meta.id,
@@ -1217,17 +1272,28 @@ struct PlayerView: View {
             ]
             if let tmdb = request.meta.tmdbId { payload["tmdbId"] = tmdb }
             if let imdb = request.meta.imdbId { payload["imdbId"] = imdb }
-            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
-               let best = StreamBestMatch.pickBest(
-                   res.streams,
-                   preferredQuality: settings.preferredMaxQuality,
-                   preferDirect: settings.preferDirectStreams,
-                   hideLowSeed: settings.hideLowSeedTorrents,
-                   preferredBingeGroup: currentStream.bingeGroup
-               ) {
-                currentStream = best
-                await startPlaybackFlow()
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self) {
+                guard !Task.isCancelled, gen == playbackGeneration else { return }
+                let preferredPool = prevIsDirect
+                    ? res.streams
+                    : res.streams.filter { !$0.isDirectPlayable }
+                let candidates = preferredPool.isEmpty ? res.streams : preferredPool
+                if let best = StreamBestMatch.pickBest(
+                    candidates,
+                    preferredQuality: settings.preferredMaxQuality,
+                    preferDirect: prevIsDirect ? settings.preferDirectStreams : false,
+                    hideLowSeed: settings.hideLowSeedTorrents,
+                    preferredBingeGroup: prevBinge,
+                    preferredAddon: prevAddon
+                ) {
+                    currentStream = best
+                    await startPlaybackFlow(generation: gen)
+                } else {
+                    isBufferingTorrent = false
+                    torrentError = "Không tìm thấy nguồn phát cho tập S\(ep.season)E\(ep.episode)."
+                }
             } else {
+                guard !Task.isCancelled, gen == playbackGeneration else { return }
                 isBufferingTorrent = false
                 torrentError = "Không tìm thấy nguồn phát cho tập S\(ep.season)E\(ep.episode)."
             }
@@ -1236,7 +1302,8 @@ struct PlayerView: View {
 
     // MARK: - Playback & Rust core integration
 
-    private func startPlaybackFlow() async {
+    private func startPlaybackFlow(generation gen: Int) async {
+        guard !Task.isCancelled, gen == playbackGeneration else { return }
         resolvedFilename = currentStream.filename
         if currentStream.isDirectPlayable, let raw = currentStream.url, let url = URL(string: raw) {
             isTorrentSession = false
@@ -1270,6 +1337,7 @@ struct PlayerView: View {
                 payload: payload,
                 as: TorrentStartResponse.self
             )
+            guard !Task.isCancelled, gen == playbackGeneration else { return }
             guard let url = URL(string: started.url) else {
                 torrentError = "Không tạo được URL phát nội bộ."
                 isBufferingTorrent = false
@@ -1281,9 +1349,12 @@ struct PlayerView: View {
             mpvHost.load(url: url, headers: [:], startSeconds: currentStartPos)
             await loadMetadataAndSubtitles()
         } catch {
+            guard !Task.isCancelled, gen == playbackGeneration else { return }
             isBufferingTorrent = false
             torrentError = error.localizedDescription
-            attemptAutoFallbackStream()
+            if !isManualStreamSelection {
+                attemptAutoFallbackStream(forGeneration: gen)
+            }
         }
     }
 
@@ -1309,6 +1380,11 @@ struct PlayerView: View {
     }
 
     private func teardownPlayer() {
+        playbackGeneration += 1
+        playbackTask?.cancel()
+        playbackTask = nil
+        fallbackTask?.cancel()
+        fallbackTask = nil
         statsTask?.cancel()
         statsTask = nil
         hideControlsTask?.cancel()

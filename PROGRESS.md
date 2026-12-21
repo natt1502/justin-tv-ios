@@ -1,6 +1,11 @@
-# PROGRESS — Justin TV (`v3.9.3` Android TV · `v2.4.0` iOS Native)
+# PROGRESS — Justin TV (`v3.9.3` Android TV · `v2.4.1` iOS Native)
 
 ## Trạng thái hiện tại — iOS Native (`2026-12-21`)
+- **Bản `Justin TV iOS v2.4.1` (build `241`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Ngăn tự động nhảy về KKPhim khi chọn nguồn khác:**
+  - **Khóa nguồn chọn tay (`Models.swift`, `DetailView.swift`, `PlayerView.swift`):** Thêm `isManualSelection` cho `PlayerLaunchRequest` (gán `true` khi chọn từ `StreamPickerSheet` hoặc `InPlayerStreamSwitcherSheet`). Khi user đã chọn tay, tắt hoàn toàn `attemptAutoFallbackStream` để không bao giờ tự cướp nguồn sang KKPhim.
+  - **Mặc định tắt tự đổi nguồn ngầm (`AppSettings.swift`):** Đổi mặc định `autoSwitchStreamOnError` từ `true` sang `false` (cả `init()` và `resetAllToDefaults()`). Khi người dùng tự bật, fallback chỉ chọn nguồn **cùng loại** (`isDirectPlayable == currentStream.isDirectPlayable`) và ưu tiên cùng `addonName` (`+250`).
+  - **Sửa race condition `switchToStream` & `switchToEpisode` (`PlayerView.swift`):** Thêm `playbackGeneration`, `playbackTask`, `fallbackTask`; chạy `await torrent_stop` tuần tự trước khi gọi `streams_load`/`torrent_start` mới; giữ loại nguồn (`Torrent` vs `Direct`) và ưu tiên `addonName` khi chuyển tập.
+- **Lịch sử iOS trước đó (`v2.4.0`, build `240`):**
 - **Bản `Justin TV iOS v2.4.0` (build `240`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Best Match Auto Stream, Auto Dual Sub, Sleep Timer & Thương hiệu Justin:**
   - **Đổi toàn bộ chữ giao diện `Nuvio` → `Justin` (`AppSettings.swift`, `SettingsView.swift`, `SettingsSubpages.swift`):** Thanh nổi Justin, Bảng màu chủ đề Justin, Cử chỉ cảm ứng Justin.
   - **Auto chọn nguồn ngon nhất Best Match & tự chuyển dự phòng (`Models.swift`, `DetailView.swift`, `PlayerView.swift`, `AppSettings.swift`):** Thêm `StreamBestMatch` chấm điểm thông minh (Direct/HLS, độ phân giải ưu tiên `Tự động / 4K HDR / 1080p / 720p`, số seed, `bingeGroup` nối mạch tập phim bộ, phạt file torrent quá nặng), huy hiệu `BEST MATCH`, mặc định bật `autoPlayBestStream`, và tự động đổi sang nguồn dự phòng (tối đa 2 lần) khi lỗi phát.

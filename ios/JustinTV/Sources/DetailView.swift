@@ -157,7 +157,7 @@ struct DetailView: View {
         .sheet(item: $pickerTarget) { target in
             StreamPickerSheet(target: target) { stream in
                 pickerTarget = nil
-                launchPlayer(target: target, stream: stream)
+                launchPlayer(target: target, stream: stream, isManualSelection: true)
             }
             .environmentObject(settings)
         }
@@ -612,7 +612,7 @@ struct DetailView: View {
         )
     }
 
-    private func launchPlayer(target: StreamPickerTarget, stream: StreamItem) {
+    private func launchPlayer(target: StreamPickerTarget, stream: StreamItem, isManualSelection: Bool = false) {
         let resumeSec: Double = {
             if let r = target.detail.resume, r.videoId == target.videoId, r.timeOffset > 5_000 {
                 return Double(r.timeOffset) / 1000.0
@@ -624,7 +624,8 @@ struct DetailView: View {
             videoId: target.videoId,
             title: target.title,
             stream: stream,
-            startPositionSec: resumeSec
+            startPositionSec: resumeSec,
+            isManualSelection: isManualSelection
         )
     }
 

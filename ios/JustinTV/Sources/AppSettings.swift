@@ -470,7 +470,7 @@ final class AppSettings: ObservableObject {
         hideLowSeedTorrents = bool("hideLowSeedTorrents", false)
         autoPlayBestStream = bool("autoPlayBestStream", true)
         preferredMaxQuality = PreferredQualityPreset(rawValue: str("preferredMaxQuality", "auto")) ?? .auto
-        autoSwitchStreamOnError = bool("autoSwitchStreamOnError", true)
+        autoSwitchStreamOnError = bool("autoSwitchStreamOnError", false)
         externalPlayer = ExternalPlayerApp(rawValue: str("externalPlayer", "none")) ?? .none
         recentSearches = d.stringArray(forKey: "jt_set_recentSearches") ?? []
     }
@@ -564,7 +564,7 @@ final class AppSettings: ObservableObject {
         hideLowSeedTorrents = false
         autoPlayBestStream = true
         preferredMaxQuality = .auto
-        autoSwitchStreamOnError = true
+        autoSwitchStreamOnError = false
         externalPlayer = .none
     }
 
