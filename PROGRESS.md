@@ -1,6 +1,18 @@
-# PROGRESS — Justin TV (`v3.9.3` · Tăng tốc khởi phát Torrent P2P)
+# PROGRESS — Justin TV (`v3.9.3` Android TV · `v1.0.0` iOS Native)
 
-## Trạng thái hiện tại (`2026-12-19`)
+## Trạng thái hiện tại — iOS Native (`2026-12-21`)
+- **Bản `Justin TV iOS v1.0.0` (`vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Đã chuyển sang lõi Rust thật (`libjustin_core.a`):**
+  - **Tách `rust-core` đa nền tảng (`rust-core/Cargo.toml`, `lib.rs`, `runtime.rs`, `ffi.rs`, `jni_bridge.rs`):** Giữ nguyên JNI cho Android (`android-remote-hub` mặc định bật) và thêm tầng C-ABI (`jt_init`, `jt_call`, `jt_free_string` + `catch_unwind` + lọc NUL byte) xuất `staticlib` cho iOS.
+  - **Ứng dụng SwiftUI gốc (`ios/`):** `JustinCoreBridge`, `AppState`, `HomeView`, `DetailView`, `StreamPickerSheet`, `PlayerView` (`AVPlayer` + headers + Skip Intro/Outro + lưu tiến độ mỗi 15s), `SubtitleEngine` (SRT/VTT, AI Vietsub qua `sub_translate`, Dual Sub song ngữ chỉnh cỡ chữ/vị trí), `DiscoverView`, `SearchView`, `LibraryView`, `SettingsView` (Stremio login, quản lý add-on, ngôn ngữ, OTA `AppUpdateChecker`).
+  - **CI & phát hành (`natt1502/justin-tv-ios`):** Workflow `.github/workflows/build-ios-ipa.yml` (macOS arm64, `cargo test --no-default-features`, build `libjustin_core.a` `aarch64-apple-ios`, `xcodegen` + `xcodebuild`, tự động tạo GitHub Release và cập nhật `source.json` AltStore/SideStore).
+  - **Kiểm chứng thực tế:**
+    - Local `cargo test --manifest-path rust-core/Cargo.toml --no-default-features` → `40 passed; 0 failed` (bao gồm `ffi::tests::test_ffi_init_call_and_free`).
+    - Local `cargo test --manifest-path rust-core/Cargo.toml` (default Android) → `40 passed; 0 failed`.
+    - GitHub Actions run `50736781784` (`344ca2f`) → `✓ build-ios in 2m44s` (Release `v1.0.0`, `source.json` auto-updated).
+    - IPA xác minh cục bộ: [JustinTV-v1.0.0.ipa](file:///C:/Users/Phuc/Downloads/JustinTV-v1.0.0.ipa) (`4,567,073` bytes, binary `11,208,296` bytes, `CFBundleDisplayName=Justin TV`, `CFBundleIdentifier=vn.justindo.tv.ios`, `Assets.car=True`).
+    - **Giới hạn V1 iOS (đã ghi rõ):** Nguồn Direct/HLS/Debrid phát trực tiếp trong app bằng `AVPlayer`; nguồn Torrent P2P chưa nhúng engine torrent nội bộ trên iOS (hỗ trợ mở/sao chép Magnet sang app ngoài/Debrid). Chưa cài test runtime trên iPhone thật.
+
+## Trạng thái Android TV (`2026-12-19`)
 - **Bản `v3.9.3` (`versionCode=30903`) — Vá 4 điểm nghẽn làm chậm khởi phát Torrent P2P:**
   - **Bỏ chờ 5s trong `Server.send()` & chỉnh `libtorrent4j` `SettingsPack` ([TorrentEngine.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/TorrentEngine.kt)):** Bỏ vòng sleep `50 × 100ms` chờ `a.path.exists()` (dời guard ngắn sang `PieceStream.read()` sau khi `awaitPiece` đã có dữ liệu). Tắt `strict_end_game_mode`, bật `mixed_mode_algorithm=prefer_tcp`, hạ `whole_pieces_threshold=5`, `piece_timeout=5`, `request_timeout=4`, tăng `connection_speed=80`, `aio_threads=4`.
   - **Mở rộng bootstrap & chuyển pha ngay khi mảnh đầu về ([TorrentEngine.kt](file:///C:/Users/Phuc/.gemini/antigravity/scratch/justin-tv-rust/android-tv/app/src/main/java/vn/justindo/tv/player/TorrentEngine.kt)):** `buildBootstrapPiecePriorities` đặt `(f, f+1)=TOP`, `(f+2..f+4)=SIX`, `(f+5..f+15)=TWO`, `(l-1)=SIX`, `l=TOP`; đặt deadline song song cho mảnh đầu/cuối; thêm `Active.onPieceArrived` mở cửa sổ trượt `48 MB` ngay khi `firstPiece` tải xong; mở rộng tail probe lên `8 MB` cho file `>256 MB`.
