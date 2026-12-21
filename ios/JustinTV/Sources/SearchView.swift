@@ -21,7 +21,7 @@ struct SearchView: View {
         if let spot = appState.home?.spotlight, !spot.isEmpty {
             return Array(spot.prefix(12))
         }
-        if let first = appState.home?.catalogs.first?.items, !first.isEmpty {
+        if let first = appState.home?.rows.first?.items, !first.isEmpty {
             return Array(first.prefix(12))
         }
         return []
