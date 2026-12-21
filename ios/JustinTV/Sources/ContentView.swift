@@ -196,7 +196,7 @@ private struct NuvioFloatingTabBar: View {
                     }
                     .foregroundColor(isSelected ? palette.accent : Color.white.opacity(0.68))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8)
                     .background {
                         if isSelected {
                             Capsule()
@@ -212,19 +212,19 @@ private struct NuvioFloatingTabBar: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 5)
         .background(
             ZStack {
                 Capsule().fill(.ultraThinMaterial)
-                Capsule().fill(palette.surface.opacity(0.72))
+                Capsule().fill(palette.surface.opacity(0.76))
             }
         )
         .overlay(
             Capsule()
                 .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
         )
-        .shadow(color: .black.opacity(0.55), radius: 18, x: 0, y: 10)
+        .shadow(color: .black.opacity(0.6), radius: 18, x: 0, y: 10)
     }
 }
 
@@ -234,6 +234,7 @@ struct PosterCardView: View {
     let card: MetaCard
     var width: CGFloat? = nil
     var height: CGFloat? = nil
+    var fillWidth: Bool = false
     var showProgress: Bool = false
 
     var body: some View {
@@ -243,67 +244,14 @@ struct PosterCardView: View {
         let radius = CGFloat(settings.posterCornerRadius)
 
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(palette.surface)
-                    .frame(width: cardW, height: cardH)
-
-                CachedAsyncImage(
-                    url: card.imageURL,
-                    maxPixelSize: Int(max(cardW, cardH) * 2.5),
-                    isBackdrop: false,
-                    showErrorIcon: true
-                )
-                .frame(width: cardW, height: cardH)
-                .clipped()
-
-                // Subtle top-right IMDb rating badge
-                if settings.showRatingBadges, let rating = card.imdbRating, !rating.isEmpty {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            HStack(spacing: 3) {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundColor(Color(hex: "#FFD45C"))
-                                Text(rating)
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundColor(.white)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.68))
-                            .clipShape(Capsule())
-                        }
-                        .padding(6)
-                        Spacer()
-                    }
-                    .frame(width: cardW, height: cardH)
-                }
-
-                if let rank = card.rank {
-                    Text("\(rank)")
-                        .font(.system(size: 34, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.95), radius: 5, x: 0, y: 2)
-                        .padding(.leading, 7)
-                        .padding(.bottom, 6)
-                }
-
-                if showProgress, let ratio = card.progressRatio, ratio > 0 {
-                    VStack(spacing: 0) {
-                        Spacer()
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.white.opacity(0.24))
-                                Rectangle()
-                                    .fill(palette.accentGradient)
-                                    .frame(width: geo.size.width * min(max(ratio, 0), 1))
-                            }
-                        }
-                        .frame(height: 3.5)
-                    }
-                    .frame(width: cardW, height: cardH)
+            Group {
+                if fillWidth {
+                    posterArt(palette: palette, maxPixel: 420)
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                } else {
+                    posterArt(palette: palette, maxPixel: Int(max(cardW, cardH) * 2.5))
+                        .frame(width: cardW, height: cardH)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -313,21 +261,156 @@ struct PosterCardView: View {
             )
 
             if settings.showPosterTitles {
-                Text(card.name)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .frame(width: cardW, alignment: .leading)
+                if fillWidth {
+                    Text(card.name)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let ep = card.episodeLabel, !ep.isEmpty {
-                    Text(ep)
-                        .font(.caption2)
-                        .foregroundColor(palette.textSecondary)
+                    if let ep = card.episodeLabel, !ep.isEmpty {
+                        Text(ep)
+                            .font(.caption2)
+                            .foregroundColor(palette.textSecondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(card.name)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.white)
                         .lineLimit(1)
                         .frame(width: cardW, alignment: .leading)
+
+                    if let ep = card.episodeLabel, !ep.isEmpty {
+                        Text(ep)
+                            .font(.caption2)
+                            .foregroundColor(palette.textSecondary)
+                            .lineLimit(1)
+                            .frame(width: cardW, alignment: .leading)
+                    }
                 }
             }
         }
+    }
+
+    private func posterArt(palette: NuvioPalette, maxPixel: Int) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            palette.surface
+
+            CachedAsyncImage(
+                url: card.imageURL,
+                maxPixelSize: maxPixel,
+                isBackdrop: false,
+                showErrorIcon: true
+            )
+
+            // Subtle top-right IMDb rating badge
+            if settings.showRatingBadges, let rating = card.imdbRating, !rating.isEmpty {
+                VStack {
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(Color(hex: "#FFD45C"))
+                            Text(rating)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                    }
+                    .padding(6)
+                    Spacer()
+                }
+            }
+
+            if showProgress, let ratio = card.progressRatio, ratio > 0 {
+                VStack(spacing: 0) {
+                    Spacer()
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.24))
+                            Rectangle()
+                                .fill(palette.accentGradient)
+                                .frame(width: geo.size.width * min(max(ratio, 0), 1))
+                        }
+                    }
+                    .frame(height: 3.5)
+                }
+            }
+        }
+    }
+}
+
+struct Top10PosterCardView: View {
+    @EnvironmentObject private var settings: AppSettings
+    let card: MetaCard
+    let rank: Int
+
+    var body: some View {
+        let palette = settings.palette
+        let cardW = settings.posterSize.width
+        let cardH = settings.posterSize.height
+        let radius = CGFloat(settings.posterCornerRadius)
+        let rankFontSize: CGFloat = rank >= 10 ? 58 : 74
+
+        ZStack(alignment: .bottomLeading) {
+            ZStack(alignment: .bottomLeading) {
+                palette.surface
+
+                CachedAsyncImage(
+                    url: card.imageURL,
+                    maxPixelSize: Int(max(cardW, cardH) * 2.5),
+                    isBackdrop: false,
+                    showErrorIcon: true
+                )
+
+                if settings.showRatingBadges, let rating = card.imdbRating, !rating.isEmpty {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundColor(Color(hex: "#FFD45C"))
+                                Text(rating)
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2.5)
+                            .background(Color.black.opacity(0.7))
+                            .clipShape(Capsule())
+                        }
+                        .padding(6)
+                        Spacer()
+                    }
+                }
+            }
+            .frame(width: cardW, height: cardH)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(palette.borderSubtle, lineWidth: 0.7)
+            )
+            .padding(.leading, rank >= 10 ? 28 : 22)
+
+            // Netflix-inspired bold rank numeral anchored bottom-left
+            Text("\(rank)")
+                .font(.system(size: rankFontSize, weight: .black, design: .rounded))
+                .foregroundColor(palette.background)
+                .shadow(color: .white.opacity(0.92), radius: 0, x: 1.5, y: 0)
+                .shadow(color: .white.opacity(0.92), radius: 0, x: -1.5, y: 0)
+                .shadow(color: .white.opacity(0.92), radius: 0, x: 0, y: 1.5)
+                .shadow(color: .white.opacity(0.92), radius: 0, x: 0, y: -1.5)
+                .shadow(color: .black.opacity(0.9), radius: 8, x: 2, y: 2)
+                .offset(x: -2, y: 10)
+        }
+        .padding(.bottom, 6)
     }
 }
 

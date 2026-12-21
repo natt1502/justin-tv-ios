@@ -9,7 +9,7 @@ struct DiscoverView: View {
     @State private var isLoading = false
 
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: settings.posterSize.width - 8, maximum: settings.posterSize.width + 24), spacing: 12)]
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: settings.posterSize.gridColumns)
     }
 
     private var currentCatalog: DiscoverCatalogMeta? {
@@ -76,7 +76,7 @@ struct DiscoverView: View {
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(items) { card in
                             NavigationLink(value: card) {
-                                PosterCardView(card: card)
+                                PosterCardView(card: card, fillWidth: true)
                             }
                             .buttonStyle(.plain)
                         }

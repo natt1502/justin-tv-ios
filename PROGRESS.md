@@ -1,6 +1,13 @@
-# PROGRESS — Justin TV (`v3.9.3` Android TV · `v1.0.0` iOS Native)
+# PROGRESS — Justin TV (`v3.9.3` Android TV · `v2.2.0` iOS Native)
 
 ## Trạng thái hiện tại — iOS Native (`2026-12-21`)
+- **Bản `Justin TV iOS v2.2.0` (build `220`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Vá lỗi tràn khung SwiftUI & Giao diện Netflix × Nuvio:**
+  - **Vá triệt để lỗi tràn ngang & cắt mép (`ImageLoader.swift`, `HomeView.swift`, `DetailView.swift`):** Sửa `CachedAsyncImage` khi `contentMode == .fill` bọc `Image` trong `Color.clear.overlay(...).clipped()` để ảnh 16:9 không còn đẩy `ZStack`/`ScrollView`/`TabView` rộng hơn 390pt; thêm `TitleLogoView` hiển thị logo phim chuẩn hoặc fallback tiêu đề đậm không hộp xám. Ràng buộc `GeometryReader` `screenWidth` chặt cho cả `HomeView` và `DetailView`.
+  - **Giao diện Netflix × Nuvio (`NuvioTheme.swift`, `ContentView.swift`, `HomeView.swift`, `DetailView.swift`):** Chỉnh bảng màu mặc định `.crimson` sang obsidian điện ảnh (`#E50914` / `#0A0A0C`); thanh top bar nổi chữ `JUSTIN TV` + bộ lọc nhanh `Tất cả / Phim lẻ / Phim bộ`; Hero Carousel 500pt với cặp nút `Xem ngay` trắng & `Thông tin` kính mờ; hàng `Top 10` số hạng lớn kiểu Netflix (`Top10PosterCardView`); `DetailView` bỏ dải đen trên đỉnh (`ignoresSafeArea(.top)`), banner 360pt, nút `Phát` full-width & hàng nút phụ gọn gàng, thẻ tập 16:9 có nút play giữa.
+  - **Vá đè cột lưới poster (`DiscoverView.swift`, `SearchView.swift`, `LibraryView.swift`, `AppSettings.swift`):** Đổi `GridItem(.adaptive)` sang cột cố định theo `PosterSizePreset.gridColumns` (`4/3/2`) kết hợp `PosterCardView(fillWidth: true)` tỉ lệ `2:3`.
+- **Lịch sử iOS trước đó (`v2.1.0`, build `210`):**
+  - Giao diện Nuvio đầu tiên (8 bảng màu, OLED Pure Black, Floating Glass Pill nav, 7 trang Cài đặt, 2-tier Player HUD với cử chỉ vuốt sáng/âm lượng, giữ 2x, `InPlayerVideoSettingsSheet`, `AudioTrackSheet` 150%, `SubtitleSettingsSheet`). GitHub Actions run `50752538091` xanh; IPA `JustinTV-v2.1.0.ipa` (`19.38 MB`).
+- **Lịch sử iOS trước đó (`v1.0.0`):**
 - **Bản `Justin TV iOS v1.0.0` (`vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Đã chuyển sang lõi Rust thật (`libjustin_core.a`):**
   - **Tách `rust-core` đa nền tảng (`rust-core/Cargo.toml`, `lib.rs`, `runtime.rs`, `ffi.rs`, `jni_bridge.rs`):** Giữ nguyên JNI cho Android (`android-remote-hub` mặc định bật) và thêm tầng C-ABI (`jt_init`, `jt_call`, `jt_free_string` + `catch_unwind` + lọc NUL byte) xuất `staticlib` cho iOS.
   - **Ứng dụng SwiftUI gốc (`ios/`):** `JustinCoreBridge`, `AppState`, `HomeView`, `DetailView`, `StreamPickerSheet`, `PlayerView` (`AVPlayer` + headers + Skip Intro/Outro + lưu tiến độ mỗi 15s), `SubtitleEngine` (SRT/VTT, AI Vietsub qua `sub_translate`, Dual Sub song ngữ chỉnh cỡ chữ/vị trí), `DiscoverView`, `SearchView`, `LibraryView`, `SettingsView` (Stremio login, quản lý add-on, ngôn ngữ, OTA `AppUpdateChecker`).

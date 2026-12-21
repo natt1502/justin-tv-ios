@@ -187,6 +187,8 @@ struct CachedAsyncImage: View {
     var maxPixelSize: Int = 420
     var isBackdrop: Bool = false
     var showErrorIcon: Bool = true
+    var contentMode: ContentMode = .fill
+    var transparentPlaceholder: Bool = false
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -209,10 +211,23 @@ struct CachedAsyncImage: View {
 
         ZStack {
             if let uiImage = syncHit {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(loadedFromNetwork ? .opacity : .identity)
+                if contentMode == .fill {
+                    Color.clear
+                        .overlay(
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFill()
+                        )
+                        .clipped()
+                        .transition(loadedFromNetwork ? .opacity : .identity)
+                } else {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .transition(loadedFromNetwork ? .opacity : .identity)
+                }
+            } else if transparentPlaceholder {
+                Color.clear
             } else if failed || currentURL == nil {
                 JTTheme.surface
                 if showErrorIcon {
@@ -261,6 +276,74 @@ struct CachedAsyncImage: View {
                 }
             } else {
                 failed = true
+            }
+        }
+    }
+}
+
+struct TitleLogoView: View {
+    let logoURLString: String?
+    let fallbackTitle: String
+    var maxWidth: CGFloat = 250
+    var maxHeight: CGFloat = 76
+    var alignment: Alignment = .leading
+    var fontSize: CGFloat = 26
+
+    @State private var logoImage: UIImage?
+
+    private var logoURL: URL? {
+        guard let s = logoURLString?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+            return nil
+        }
+        return URL(string: s)
+    }
+
+    private var textAlignment: TextAlignment {
+        switch alignment {
+        case .center: return .center
+        case .trailing, .topTrailing, .bottomTrailing: return .trailing
+        default: return .leading
+        }
+    }
+
+    var body: some View {
+        let syncLogo: UIImage? = {
+            if let img = logoImage { return img }
+            guard let u = logoURL else { return nil }
+            let opt = ImageURLOptimizer.optimize(u, isBackdrop: true)
+            let key = ImageLoader.cacheKey(for: opt, maxPixelSize: 640)
+            return ImageCache.shared.image(for: key)
+        }()
+
+        Group {
+            if let img = syncLogo {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: maxWidth, maxHeight: maxHeight, alignment: alignment)
+                    .shadow(color: .black.opacity(0.65), radius: 8, x: 0, y: 2)
+            } else {
+                Text(fallbackTitle)
+                    .font(.system(size: fontSize, weight: .black, design: .rounded))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(textAlignment)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: maxWidth, alignment: alignment)
+                    .shadow(color: .black.opacity(0.85), radius: 8, x: 0, y: 2)
+            }
+        }
+        .task(id: logoURL) {
+            guard let u = logoURL else { return }
+            let opt = ImageURLOptimizer.optimize(u, isBackdrop: true)
+            let key = ImageLoader.cacheKey(for: opt, maxPixelSize: 640)
+            if let hit = ImageCache.shared.image(for: key) {
+                logoImage = hit
+                return
+            }
+            if let loaded = await ImageLoader.shared.load(url: u, maxPixelSize: 640, isBackdrop: true),
+               !Task.isCancelled {
+                logoImage = loaded
             }
         }
     }

@@ -29,13 +29,13 @@ enum NuvioThemePreset: String, CaseIterable, Identifiable {
         switch self {
         case .crimson:
             return NuvioPalette(
-                accent: Color(hex: "#E53935"),
-                accentSecondary: Color(hex: "#FF5252"),
-                gradientColors: [Color(hex: "#FF5252"), Color(hex: "#E53935"), Color(hex: "#B71C1C")],
+                accent: Color(hex: "#E50914"),
+                accentSecondary: Color(hex: "#FF3D47"),
+                gradientColors: [Color(hex: "#FF3D47"), Color(hex: "#E50914"), Color(hex: "#B20710")],
                 onAccent: .white,
-                background: Color(hex: "#0D0D0D"),
-                surface: Color(hex: "#1A1A1A"),
-                surfaceElevated: Color(hex: "#241A1A")
+                background: Color(hex: "#0A0A0C"),
+                surface: Color(hex: "#16161A"),
+                surfaceElevated: Color(hex: "#222228")
             )
         case .arcticBlue:
             return NuvioPalette(
@@ -163,9 +163,9 @@ extension Color {
 // Compatibility facade for existing views that reference JTTheme statically.
 enum JTTheme {
     @MainActor static var palette: NuvioPalette { AppSettings.shared.palette }
-    static var background: Color { Color(hex: "#0D0D0D") }
-    static var surface: Color { Color(hex: "#1A1A1A") }
-    static var surfaceElevated: Color { Color(hex: "#241A1A") }
-    static var accent: Color { Color(hex: "#E53935") }
+    static var background: Color { Color(hex: "#0A0A0C") }
+    static var surface: Color { Color(hex: "#16161A") }
+    static var surfaceElevated: Color { Color(hex: "#222228") }
+    static var accent: Color { Color(hex: "#E50914") }
     static var textSecondary: Color { Color(white: 0.68) }
 }

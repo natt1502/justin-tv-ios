@@ -8,7 +8,7 @@ struct LibraryView: View {
     @State private var isLoading = false
 
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: settings.posterSize.width - 8, maximum: settings.posterSize.width + 24), spacing: 12)]
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: settings.posterSize.gridColumns)
     }
 
     private var displayedItems: [LibraryItem] {
@@ -94,7 +94,7 @@ struct LibraryView: View {
                         ForEach(displayedItems) { item in
                             let card = item.toMetaCard()
                             NavigationLink(value: card) {
-                                PosterCardView(card: card, showProgress: true)
+                                PosterCardView(card: card, fillWidth: true, showProgress: true)
                             }
                             .buttonStyle(.plain)
                         }

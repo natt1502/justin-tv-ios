@@ -45,6 +45,14 @@ enum PosterSizePreset: String, CaseIterable, Identifiable {
         case .large: return 207
         }
     }
+
+    var gridColumns: Int {
+        switch self {
+        case .compact: return 4
+        case .medium: return 3
+        case .large: return 2
+        }
+    }
 }
 
 enum HDRToneMappingMode: String, CaseIterable, Identifiable {

@@ -1,144 +1,222 @@
 import SwiftUI
 
+private enum HomeContentFilter: String, CaseIterable, Identifiable {
+    case all = "Tất cả"
+    case movie = "Phim lẻ"
+    case series = "Phim bộ"
+
+    var id: String { rawValue }
+
+    func matches(_ card: MetaCard) -> Bool {
+        switch self {
+        case .all: return true
+        case .movie: return card.type == "movie"
+        case .series: return card.type == "series"
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
     @State private var heroIndex: Int = 0
+    @State private var contentFilter: HomeContentFilter = .all
 
     var body: some View {
         let palette = settings.palette
         let bottomPad: CGFloat = settings.navBarStyle == .floating ? 104 : 28
 
-        ZStack(alignment: .top) {
-            palette.background.ignoresSafeArea()
+        GeometryReader { geo in
+            let screenWidth = geo.size.width
 
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if let home = appState.home {
-                        let heroItems = Array(home.spotlight.prefix(6))
-                        if settings.showHeroCarousel && !heroItems.isEmpty {
-                            heroCarousel(items: heroItems, palette: palette)
-                        } else {
-                            Spacer().frame(height: 58)
-                        }
+            ZStack(alignment: .top) {
+                palette.background.ignoresSafeArea()
 
-                        if !home.continueWatching.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                sectionHeader("Tiếp tục xem", palette: palette)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(spacing: 12) {
-                                        ForEach(home.continueWatching) { card in
-                                            NavigationLink(value: card) {
-                                                if settings.useLandscapeContinueWatching {
-                                                    LandscapeContinueCardView(card: card)
-                                                } else {
-                                                    PosterCardView(card: card, showProgress: true)
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        if let home = appState.home {
+                            let filteredSpotlight = filterCards(home.spotlight)
+                            let heroItems = Array((filteredSpotlight.isEmpty ? home.spotlight : filteredSpotlight).prefix(6))
+
+                            if settings.showHeroCarousel && !heroItems.isEmpty {
+                                heroCarousel(items: heroItems, width: screenWidth, palette: palette)
+                            } else {
+                                Spacer().frame(height: 98)
+                            }
+
+                            let continueItems = filterCards(home.continueWatching)
+                            if !continueItems.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    sectionHeader("Tiếp tục xem", palette: palette)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(spacing: 12) {
+                                            ForEach(continueItems) { card in
+                                                NavigationLink(value: card) {
+                                                    if settings.useLandscapeContinueWatching {
+                                                        LandscapeContinueCardView(card: card)
+                                                    } else {
+                                                        PosterCardView(card: card, showProgress: true)
+                                                    }
                                                 }
-                                            }
-                                            .buttonStyle(.plain)
-                                            .contextMenu {
-                                                Button {
-                                                    Task { await appState.markWatched(card: card) }
-                                                } label: {
-                                                    Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
-                                                }
-                                                Button(role: .destructive) {
-                                                    Task { await appState.dismissContinueWatching(itemId: card.id) }
-                                                } label: {
-                                                    Label("Xóa khỏi Tiếp tục xem", systemImage: "trash")
+                                                .buttonStyle(.plain)
+                                                .contextMenu {
+                                                    Button {
+                                                        Task { await appState.markWatched(card: card) }
+                                                    } label: {
+                                                        Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
+                                                    }
+                                                    Button(role: .destructive) {
+                                                        Task { await appState.dismissContinueWatching(itemId: card.id) }
+                                                    } label: {
+                                                        Label("Xóa khỏi Tiếp tục xem", systemImage: "trash")
+                                                    }
                                                 }
                                             }
                                         }
+                                        .padding(.horizontal, 16)
                                     }
-                                    .padding(.horizontal, 16)
                                 }
                             }
-                        }
 
-                        if let myList = home.myList, !myList.isEmpty {
-                            cardRow(title: "Danh sách của tôi", items: myList, palette: palette)
-                        }
-
-                        if !home.top10Movies.isEmpty {
-                            cardRow(title: "Top 10 Phim lẻ", items: home.top10Movies, palette: palette)
-                        }
-
-                        if !home.top10Series.isEmpty {
-                            cardRow(title: "Top 10 Phim bộ", items: home.top10Series, palette: palette)
-                        }
-
-                        ForEach(home.rows) { row in
-                            if !row.items.isEmpty {
-                                cardRow(title: row.title, items: row.items, palette: palette)
+                            if let myList = home.myList {
+                                let filteredList = filterCards(myList)
+                                if !filteredList.isEmpty {
+                                    cardRow(title: "Danh sách của tôi", items: filteredList, palette: palette)
+                                }
                             }
-                        }
-                    } else if appState.isLoadingHome {
-                        VStack(spacing: 14) {
-                            ProgressView()
+
+                            if contentFilter != .series && !home.top10Movies.isEmpty {
+                                top10Row(title: "Top 10 Phim lẻ", items: home.top10Movies, palette: palette)
+                            }
+
+                            if contentFilter != .movie && !home.top10Series.isEmpty {
+                                top10Row(title: "Top 10 Phim bộ", items: home.top10Series, palette: palette)
+                            }
+
+                            ForEach(home.rows) { row in
+                                let rowItems = filterCards(row.items)
+                                if !rowItems.isEmpty {
+                                    cardRow(title: row.title, items: rowItems, palette: palette)
+                                }
+                            }
+                        } else if appState.isLoadingHome {
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .tint(palette.accent)
+                                    .scaleEffect(1.25)
+                                Text("Đang tải kho phim Justin TV...")
+                                    .font(.subheadline)
+                                    .foregroundColor(palette.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 180)
+                        } else if let err = appState.homeError {
+                            VStack(spacing: 12) {
+                                Image(systemName: "wifi.exclamationmark")
+                                    .font(.largeTitle)
+                                    .foregroundColor(.orange)
+                                Text(err)
+                                    .font(.callout)
+                                    .multilineTextAlignment(.center)
+                                    .foregroundColor(palette.textSecondary)
+                                Button("Thử lại") {
+                                    Task { await appState.refreshHome() }
+                                }
+                                .buttonStyle(.borderedProminent)
                                 .tint(palette.accent)
-                                .scaleEffect(1.25)
-                            Text("Đang tải kho phim Justin TV...")
-                                .font(.subheadline)
-                                .foregroundColor(palette.textSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 180)
-                    } else if let err = appState.homeError {
-                        VStack(spacing: 12) {
-                            Image(systemName: "wifi.exclamationmark")
-                                .font(.largeTitle)
-                                .foregroundColor(.orange)
-                            Text(err)
-                                .font(.callout)
-                                .multilineTextAlignment(.center)
-                                .foregroundColor(palette.textSecondary)
-                            Button("Thử lại") {
-                                Task { await appState.refreshHome() }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.accent)
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 140)
                         }
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 140)
+                    }
+                    .frame(width: screenWidth, alignment: .leading)
+                    .padding(.bottom, bottomPad)
+                }
+                .ignoresSafeArea(edges: settings.showHeroCarousel ? .top : [])
+                .refreshable {
+                    await appState.refreshHome()
+                }
+
+                // Subtle top scrim for floating wordmark + pills legibility
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.72),
+                        Color.black.opacity(0.35),
+                        .clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 118)
+                .allowsHitTesting(false)
+                .ignoresSafeArea(edges: .top)
+
+                // Netflix x Nuvio floating top bar
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 4) {
+                            Text("JUSTIN")
+                                .font(.system(size: 21, weight: .black, design: .rounded))
+                                .foregroundColor(palette.accent)
+                            Text("TV")
+                                .font(.system(size: 21, weight: .black, design: .rounded))
+                                .foregroundColor(.white)
+                        }
+                        .shadow(color: .black.opacity(0.7), radius: 6, x: 0, y: 2)
+
+                        Spacer()
+
+                        Button {
+                            Task { await appState.refreshHome() }
+                        } label: {
+                            Image(systemName: appState.isLoadingHome ? "hourglass" : "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(.ultraThinMaterial)
+                                .background(Color.black.opacity(0.38))
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(HomeContentFilter.allCases) { f in
+                            let selected = contentFilter == f
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    contentFilter = f
+                                    heroIndex = 0
+                                }
+                            } label: {
+                                Text(f.rawValue)
+                                    .font(.system(size: 12, weight: selected ? .bold : .semibold))
+                                    .foregroundColor(selected ? .black : .white.opacity(0.92))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 6)
+                                    .background {
+                                        if selected {
+                                            Capsule().fill(Color.white)
+                                        } else {
+                                            Capsule()
+                                                .fill(.ultraThinMaterial)
+                                                .background(Capsule().fill(Color.black.opacity(0.32)))
+                                        }
+                                    }
+                                    .overlay(
+                                        Capsule().stroke(selected ? Color.clear : Color.white.opacity(0.24), lineWidth: 0.7)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
                     }
                 }
-                .padding(.bottom, bottomPad)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
             }
-            .ignoresSafeArea(edges: settings.showHeroCarousel ? .top : [])
-            .refreshable {
-                await appState.refreshHome()
-            }
-
-            // Minimal floating Nuvio top bar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Text("Justin TV")
-                        .font(.system(size: 20, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
-                    Circle()
-                        .fill(palette.accentGradient)
-                        .frame(width: 7, height: 7)
-                }
-                .shadow(color: .black.opacity(0.65), radius: 6, x: 0, y: 2)
-
-                Spacer()
-
-                Button {
-                    Task { await appState.refreshHome() }
-                } label: {
-                    Image(systemName: appState.isLoadingHome ? "hourglass" : "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial)
-                        .background(Color.black.opacity(0.35))
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.7))
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: MetaCard.self) { card in
@@ -146,29 +224,37 @@ struct HomeView: View {
         }
     }
 
-    private func heroCarousel(items: [MetaCard], palette: NuvioPalette) -> some View {
-        VStack(spacing: 10) {
+    private func filterCards(_ items: [MetaCard]) -> [MetaCard] {
+        guard contentFilter != .all else { return items }
+        return items.filter { contentFilter.matches($0) }
+    }
+
+    private func heroCarousel(items: [MetaCard], width: CGFloat, palette: NuvioPalette) -> some View {
+        let heroHeight: CGFloat = 500
+        return ZStack(alignment: .bottom) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, card in
-                    NuvioHeroSlide(card: card, palette: palette)
+                    NuvioHeroSlide(card: card, width: width, height: heroHeight, palette: palette)
                         .tag(idx)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 430)
+            .frame(width: width, height: heroHeight)
 
             if items.count > 1 {
                 HStack(spacing: 6) {
                     ForEach(0..<items.count, id: \.self) { idx in
                         Capsule()
-                            .fill(idx == heroIndex ? palette.accent : Color.white.opacity(0.28))
-                            .frame(width: idx == heroIndex ? 20 : 6, height: 5)
+                            .fill(idx == heroIndex ? palette.accent : Color.white.opacity(0.32))
+                            .frame(width: idx == heroIndex ? 22 : 6, height: 5)
                             .animation(.spring(response: 0.28, dampingFraction: 0.8), value: heroIndex)
                     }
                 }
-                .padding(.top, -22)
+                .padding(.bottom, 10)
             }
         }
+        .frame(width: width, height: heroHeight)
+        .clipped()
     }
 
     private func sectionHeader(_ title: String, palette: NuvioPalette) -> some View {
@@ -182,6 +268,23 @@ struct HomeView: View {
             Spacer()
         }
         .padding(.horizontal, 16)
+    }
+
+    private func top10Row(title: String, items: [MetaCard], palette: NuvioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            sectionHeader(title, palette: palette)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(Array(items.prefix(10).enumerated()), id: \.element.id) { idx, card in
+                        NavigationLink(value: card) {
+                            Top10PosterCardView(card: card, rank: card.rank ?? (idx + 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
     }
 
     private func cardRow(title: String, items: [MetaCard], palette: NuvioPalette) -> some View {
@@ -204,6 +307,8 @@ struct HomeView: View {
 
 private struct NuvioHeroSlide: View {
     let card: MetaCard
+    let width: CGFloat
+    let height: CGFloat
     let palette: NuvioPalette
 
     var body: some View {
@@ -214,50 +319,35 @@ private struct NuvioHeroSlide: View {
                 isBackdrop: true,
                 showErrorIcon: false
             )
-            .frame(maxWidth: .infinity)
-            .frame(height: 430)
+            .frame(width: width, height: height)
             .clipped()
 
-            // Top & bottom atmospheric cinema gradients
+            // Smooth atmospheric cinema vignette melting into background
             LinearGradient(
-                colors: [
-                    Color.black.opacity(0.55),
-                    .clear,
-                    palette.background.opacity(0.45),
-                    palette.background.opacity(0.92),
-                    palette.background
+                stops: [
+                    .init(color: Color.black.opacity(0.45), location: 0.0),
+                    .init(color: .clear, location: 0.30),
+                    .init(color: palette.background.opacity(0.32), location: 0.58),
+                    .init(color: palette.background.opacity(0.88), location: 0.84),
+                    .init(color: palette.background, location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .frame(width: width, height: height)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if let logoStr = card.logo, !logoStr.isEmpty, let logoURL = URL(string: logoStr) {
-                    CachedAsyncImage(
-                        url: logoURL,
-                        maxPixelSize: 640,
-                        isBackdrop: true,
-                        showErrorIcon: false
-                    )
-                    .scaledToFit()
-                    .frame(maxWidth: 230, maxHeight: 74, alignment: .leading)
-                } else {
-                    Text(card.name)
-                        .font(.system(size: 28, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(2)
-                        .shadow(color: .black.opacity(0.8), radius: 8, x: 0, y: 2)
-                }
+            VStack(spacing: 11) {
+                TitleLogoView(
+                    logoURLString: card.logo,
+                    fallbackTitle: card.name,
+                    maxWidth: min(width - 64, 260),
+                    maxHeight: 78,
+                    alignment: .center,
+                    fontSize: 28
+                )
 
-                HStack(spacing: 8) {
-                    Text("NỔI BẬT")
-                        .font(.system(size: 10, weight: .heavy))
-                        .foregroundColor(palette.onAccent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(palette.accentGradient)
-                        .clipShape(Capsule())
-
+                // Netflix-style dot-separated metadata row
+                HStack(spacing: 7) {
                     if let rating = card.imdbRating, !rating.isEmpty {
                         HStack(spacing: 3) {
                             Image(systemName: "star.fill")
@@ -267,69 +357,77 @@ private struct NuvioHeroSlide: View {
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(.white)
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.52))
-                        .clipShape(Capsule())
                     }
 
                     if let year = card.releaseInfo, !year.isEmpty {
+                        if card.imdbRating != nil { dotSeparator }
                         Text(year)
                             .font(.caption.weight(.medium))
                             .foregroundColor(.white.opacity(0.88))
                     }
 
-                    if let g = card.genres?.first, !g.isEmpty {
-                        Text("· \(g)")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.75))
-                            .lineLimit(1)
+                    if let genres = card.genres?.prefix(2), !genres.isEmpty {
+                        ForEach(Array(genres), id: \.self) { g in
+                            dotSeparator
+                            Text(g)
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.82))
+                                .lineLimit(1)
+                        }
                     }
                 }
+                .lineLimit(1)
 
-                if let desc = card.description, !desc.isEmpty {
-                    Text(desc)
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.78))
-                        .lineLimit(2)
-                }
-
-                HStack(spacing: 10) {
+                // Balanced Dual CTA Row (Netflix white play + Nuvio frosted info)
+                HStack(spacing: 12) {
                     NavigationLink(value: card) {
                         HStack(spacing: 7) {
                             Image(systemName: "play.fill")
-                                .font(.caption.weight(.bold))
-                            Text("Xem chi tiết")
+                                .font(.subheadline.weight(.bold))
+                            Text("Xem ngay")
                                 .font(.subheadline.weight(.bold))
                         }
-                        .foregroundColor(palette.onAccent)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 11)
-                        .background(palette.accentGradient)
-                        .clipShape(Capsule())
-                        .shadow(color: palette.accent.opacity(0.45), radius: 10, x: 0, y: 4)
+                        .foregroundColor(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
                     NavigationLink(value: card) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial)
-                            .background(Color.black.opacity(0.35))
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                        HStack(spacing: 7) {
+                            Image(systemName: "info.circle")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Thông tin")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.4))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 34)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 30)
+            .frame(width: width)
         }
-        .frame(height: 430)
+        .frame(width: width, height: height)
         .clipped()
+    }
+
+    private var dotSeparator: some View {
+        Circle()
+            .fill(palette.accent)
+            .frame(width: 3.5, height: 3.5)
     }
 }

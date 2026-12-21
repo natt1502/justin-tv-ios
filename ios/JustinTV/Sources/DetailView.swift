@@ -31,110 +31,121 @@ struct DetailView: View {
     var body: some View {
         let palette = settings.palette
 
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 20) {
-                headerBanner(palette: palette)
+        GeometryReader { geo in
+            let screenWidth = geo.size.width
 
-                if let d = detail {
-                    VStack(alignment: .leading, spacing: 14) {
-                        metaBadges(d, palette: palette)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    headerBanner(width: screenWidth, palette: palette)
 
-                        actionButtons(d, palette: palette)
+                    if let d = detail {
+                        VStack(alignment: .leading, spacing: 14) {
+                            metaBadges(d, palette: palette)
 
-                        if !d.genres.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            actionBlock(d, palette: palette)
+
+                            if !d.genres.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(d.genres, id: \.self) { g in
+                                            Text(g)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundColor(.white.opacity(0.9))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(palette.surface)
+                                                .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !d.description.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(d.description)
+                                        .font(.callout)
+                                        .foregroundColor(.white.opacity(0.88))
+                                        .lineSpacing(3)
+                                        .lineLimit(expandDescription ? nil : 3)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if d.description.count > 140 {
+                                        Button(expandDescription ? "Thu gọn" : "Xem thêm") {
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                expandDescription.toggle()
+                                            }
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(palette.accent)
+                                    }
+                                }
+                            }
+
+                            if !d.cast.isEmpty {
+                                Text("Diễn viên: \(d.cast.prefix(8).joined(separator: ", "))")
+                                    .font(.caption)
+                                    .foregroundColor(palette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(width: screenWidth, alignment: .leading)
+
+                        if !seasons.isEmpty {
+                            episodesSection(d, palette: palette)
+                                .frame(width: screenWidth, alignment: .leading)
+                        }
+
+                        if !similar.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
                                 HStack(spacing: 8) {
-                                    ForEach(d.genres, id: \.self) { g in
-                                        Text(g)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundColor(.white.opacity(0.9))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(palette.surface)
-                                            .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
-                                            .clipShape(Capsule())
-                                    }
-                                }
-                            }
-                        }
-
-                        if !d.description.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(d.description)
-                                    .font(.callout)
-                                    .foregroundColor(.white.opacity(0.86))
-                                    .lineSpacing(3)
-                                    .lineLimit(expandDescription ? nil : 3)
-                                if d.description.count > 140 {
-                                    Button(expandDescription ? "Thu gọn" : "Xem thêm") {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            expandDescription.toggle()
-                                        }
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(palette.accent)
-                                }
-                            }
-                        }
-
-                        if !d.cast.isEmpty {
-                            Text("Diễn viên: \(d.cast.prefix(8).joined(separator: ", "))")
-                                .font(.caption)
-                                .foregroundColor(palette.textSecondary)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-
-                    if !seasons.isEmpty {
-                        episodesSection(d, palette: palette)
-                    }
-
-                    if !similar.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 8) {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(palette.accentGradient)
-                                    .frame(width: 3.5, height: 16)
-                                Text("Phim tương tự")
-                                    .font(.headline.weight(.bold))
-                                    .foregroundColor(.white)
-                            }
-                            .padding(.horizontal, 16)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: 12) {
-                                    ForEach(similar) { item in
-                                        NavigationLink(value: item) {
-                                            PosterCardView(card: item)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(palette.accentGradient)
+                                        .frame(width: 3.5, height: 16)
+                                    Text("Phim tương tự")
+                                        .font(.headline.weight(.bold))
+                                        .foregroundColor(.white)
                                 }
                                 .padding(.horizontal, 16)
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(spacing: 12) {
+                                        ForEach(similar) { item in
+                                            NavigationLink(value: item) {
+                                                PosterCardView(card: item)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
                             }
+                            .frame(width: screenWidth, alignment: .leading)
                         }
+                    } else if isLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(palette.accent)
+                            Spacer()
+                        }
+                        .padding(.top, 50)
+                    } else if let err = errorMessage {
+                        VStack(spacing: 10) {
+                            Text(err)
+                                .font(.callout)
+                                .foregroundColor(.orange)
+                            Button("Thử lại") { Task { await load() } }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.accent)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding()
                     }
-                } else if isLoading {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(palette.accent)
-                        Spacer()
-                    }
-                    .padding(.top, 50)
-                } else if let err = errorMessage {
-                    VStack(spacing: 10) {
-                        Text(err)
-                            .font(.callout)
-                            .foregroundColor(.orange)
-                        Button("Thử lại") { Task { await load() } }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.accent)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding()
                 }
+                .frame(width: screenWidth, alignment: .leading)
+                .padding(.bottom, 40)
             }
-            .padding(.bottom, 40)
+            .ignoresSafeArea(edges: .top)
         }
         .background(palette.background.ignoresSafeArea())
         .navigationTitle(card.name)
@@ -152,50 +163,43 @@ struct DetailView: View {
         }
     }
 
-    private func headerBanner(palette: NuvioPalette) -> some View {
-        ZStack(alignment: .bottomLeading) {
+    private func headerBanner(width: CGFloat, palette: NuvioPalette) -> some View {
+        let bannerHeight: CGFloat = 360
+        return ZStack(alignment: .bottomLeading) {
             CachedAsyncImage(
                 url: URL(string: detail?.background ?? detail?.poster ?? card.background ?? card.poster ?? ""),
                 maxPixelSize: 1080,
                 isBackdrop: true,
                 showErrorIcon: false
             )
-            .frame(height: 310)
-            .frame(maxWidth: .infinity)
+            .frame(width: width, height: bannerHeight)
             .clipped()
 
             LinearGradient(
-                colors: [
-                    Color.black.opacity(0.45),
-                    .clear,
-                    palette.background.opacity(0.65),
-                    palette.background
+                stops: [
+                    .init(color: Color.black.opacity(0.62), location: 0.0),
+                    .init(color: .clear, location: 0.34),
+                    .init(color: palette.background.opacity(0.55), location: 0.72),
+                    .init(color: palette.background, location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .frame(width: width, height: bannerHeight)
 
-            VStack(alignment: .leading, spacing: 8) {
-                if let logoStr = detail?.logo ?? card.logo, !logoStr.isEmpty, let logoURL = URL(string: logoStr) {
-                    CachedAsyncImage(
-                        url: logoURL,
-                        maxPixelSize: 640,
-                        isBackdrop: true,
-                        showErrorIcon: false
-                    )
-                    .scaledToFit()
-                    .frame(maxWidth: 230, maxHeight: 74, alignment: .leading)
-                } else {
-                    Text(detail?.name ?? card.name)
-                        .font(.system(size: 26, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(2)
-                        .shadow(color: .black.opacity(0.85), radius: 6, x: 0, y: 2)
-                }
-            }
+            TitleLogoView(
+                logoURLString: detail?.logo ?? card.logo,
+                fallbackTitle: detail?.name ?? card.name,
+                maxWidth: min(width - 48, 250),
+                maxHeight: 76,
+                alignment: .leading,
+                fontSize: 26
+            )
             .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.bottom, 14)
         }
+        .frame(width: width, height: bannerHeight)
+        .clipped()
     }
 
     private func metaBadges(_ d: MetaDetail, palette: NuvioPalette) -> some View {
@@ -232,11 +236,14 @@ struct DetailView: View {
                 .background(palette.surfaceElevated)
                 .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
                 .clipShape(Capsule())
+
+            Spacer(minLength: 0)
         }
     }
 
-    private func actionButtons(_ d: MetaDetail, palette: NuvioPalette) -> some View {
-        HStack(spacing: 10) {
+    private func actionBlock(_ d: MetaDetail, palette: NuvioPalette) -> some View {
+        VStack(spacing: 10) {
+            // Netflix-style full-width primary button
             Button {
                 launchPrimaryPlay(d)
             } label: {
@@ -253,50 +260,80 @@ struct DetailView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
                 .background(palette.accentGradient)
-                .clipShape(Capsule())
-                .shadow(color: palette.accent.opacity(0.35), radius: 8, x: 0, y: 4)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: palette.accent.opacity(0.32), radius: 8, x: 0, y: 4)
             }
             .buttonStyle(.plain)
             .disabled(isAutoPlaying)
 
-            if settings.autoPlayBestStream {
+            // Secondary glass pills row
+            HStack(spacing: 10) {
                 Button {
-                    openStreamPicker(d)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await toggleLibrary(d) }
                 } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 46, height: 46)
-                        .background(palette.surfaceElevated)
-                        .overlay(Circle().stroke(palette.borderSubtle, lineWidth: 0.8))
-                        .clipShape(Circle())
-                }
-            }
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task { await toggleLibrary(d) }
-            } label: {
-                Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 18, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Image(systemName: inLibrary ? "checkmark" : "plus")
+                            .font(.caption.weight(.bold))
+                        Text(inLibrary ? "Đã lưu" : "Danh sách")
+                            .font(.caption.weight(.semibold))
+                    }
                     .foregroundColor(inLibrary ? palette.accent : .white)
-                    .frame(width: 46, height: 46)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
                     .background(palette.surfaceElevated)
-                    .overlay(Circle().stroke(inLibrary ? palette.accent.opacity(0.5) : palette.borderSubtle, lineWidth: 0.8))
-                    .clipShape(Circle())
-            }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(inLibrary ? palette.accent.opacity(0.55) : palette.borderSubtle, lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
 
-            if let yt = d.trailerYtId, !yt.isEmpty, let url = URL(string: "https://www.youtube.com/watch?v=\(yt)") {
-                Button {
-                    openURL(url)
-                } label: {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 17, weight: .semibold))
+                if let yt = d.trailerYtId, !yt.isEmpty, let url = URL(string: "https://www.youtube.com/watch?v=\(yt)") {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.rectangle.fill")
+                                .font(.caption.weight(.semibold))
+                            Text("Trailer")
+                                .font(.caption.weight(.semibold))
+                        }
                         .foregroundColor(.white)
-                        .frame(width: 46, height: 46)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                         .background(palette.surfaceElevated)
-                        .overlay(Circle().stroke(palette.borderSubtle, lineWidth: 0.8))
-                        .clipShape(Circle())
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(palette.borderSubtle, lineWidth: 0.8)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if settings.autoPlayBestStream {
+                    Button {
+                        openStreamPicker(d)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "list.bullet")
+                                .font(.caption.weight(.semibold))
+                            Text("Nguồn")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(palette.surfaceElevated)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(palette.borderSubtle, lineWidth: 0.8)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -358,64 +395,67 @@ struct DetailView: View {
                         )
                     } label: {
                         HStack(spacing: 12) {
-                            ZStack(alignment: .bottomLeading) {
+                            ZStack {
                                 CachedAsyncImage(
                                     url: URL(string: ep.thumbnail ?? d.background ?? d.poster ?? ""),
                                     maxPixelSize: 320,
                                     isBackdrop: true,
                                     showErrorIcon: false
                                 )
-                                .frame(width: 118, height: 68)
+                                .frame(width: 124, height: 70)
                                 .clipped()
 
-                                LinearGradient(
-                                    colors: [.clear, .black.opacity(0.75)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
+                                Color.black.opacity(0.26)
 
-                                Text("E\(ep.episode)")
-                                    .font(.system(size: 10, weight: .black))
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
                                     .foregroundColor(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.65))
-                                    .clipShape(Capsule())
-                                    .padding(5)
+                                    .frame(width: 30, height: 30)
+                                    .background(.ultraThinMaterial)
+                                    .background(Color.black.opacity(0.35))
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.7))
 
-                                if let ratio = ep.progressRatio, ratio > 0 {
-                                    VStack(spacing: 0) {
+                                VStack(spacing: 0) {
+                                    HStack {
+                                        Text("E\(ep.episode)")
+                                            .font(.system(size: 9.5, weight: .black))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.68))
+                                            .clipShape(Capsule())
+                                            .padding(5)
                                         Spacer()
-                                        GeometryReader { geo in
+                                    }
+                                    Spacer()
+                                    if let ratio = ep.progressRatio, ratio > 0 {
+                                        GeometryReader { barGeo in
                                             ZStack(alignment: .leading) {
                                                 Rectangle().fill(Color.white.opacity(0.25))
                                                 Rectangle()
                                                     .fill(palette.accentGradient)
-                                                    .frame(width: geo.size.width * min(max(ratio, 0), 1))
+                                                    .frame(width: barGeo.size.width * min(max(ratio, 0), 1))
                                             }
                                         }
                                         .frame(height: 3)
                                     }
                                 }
                             }
-                            .frame(width: 118, height: 68)
+                            .frame(width: 124, height: 70)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 4) {
-                                HStack {
+                                HStack(spacing: 6) {
                                     Text(ep.title.isEmpty ? "Tập \(ep.episode)" : ep.title)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundColor(.white)
                                         .lineLimit(1)
-                                    Spacer()
+                                    Spacer(minLength: 0)
                                     if ep.watched == true {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.caption)
                                             .foregroundColor(.green)
-                                    } else {
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.subheadline)
-                                            .foregroundColor(palette.accent.opacity(0.9))
                                     }
                                 }
                                 if let ov = ep.overview, !ov.isEmpty {
@@ -430,6 +470,7 @@ struct DetailView: View {
                                         .foregroundColor(palette.textSecondary.opacity(0.75))
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(8)
                         .background(palette.surface)
