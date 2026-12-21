@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout sibling justin-remote-core for Cargo manifest resolution
+        run: git clone --depth 1 https://github.com/natt1502/justin-remote.git ../justin-remote-rust
+
       - name: Install Rust for iOS (aarch64-apple-ios)
         uses: dtolnay/rust-toolchain@stable
         with:
