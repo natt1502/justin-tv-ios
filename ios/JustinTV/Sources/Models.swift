@@ -345,6 +345,15 @@ struct SkipSegmentsResponse: Decodable {
 
 struct SubTranslateResponse: Decodable {
     let path: String
+    let engine: String?
+}
+
+struct AISubTestResponse: Decodable {
+    let ok: Bool
+    let provider: String?
+    let model: String?
+    let sample: String?
+    let error: String?
 }
 
 struct TranslateBatchItem: Decodable {

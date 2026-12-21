@@ -18,8 +18,8 @@ use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
 use crate::translator::{
-    init_translation_cache, translate_live_cue, translate_live_cue_batch,
-    translate_subtitle_url_to_file,
+    init_translation_cache, test_ai_translator, translate_live_cue, translate_live_cue_batch,
+    translate_subtitle_url_to_file, AiTranslatorConfig,
 };
 
 pub struct CoreRuntime {
@@ -453,14 +453,51 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             if url.trim().is_empty() || out_path.trim().is_empty() {
                 return err_json("BAD_REQUEST", "Thiếu url hoặc outPath");
             }
+            let ai_cfg = AiTranslatorConfig {
+                provider: p.get("aiProvider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                api_key: p.get("aiApiKey").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                model: p.get("aiModel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                base_url: p.get("aiBaseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                media_title: p.get("mediaTitle").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                media_type: p.get("mediaType").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                style_hint: p.get("styleHint").and_then(|v| v.as_str()).unwrap_or("natural").to_string(),
+            };
             match core.rt.block_on(translate_subtitle_url_to_file(
                 &core.client,
                 url,
                 target_lang,
                 std::path::Path::new(out_path),
+                Some(&ai_cfg),
             )) {
-                Ok(path) => ok_json(json!({ "path": path })),
+                Ok((path, engine)) => ok_json(json!({ "path": path, "engine": engine })),
                 Err(msg) => err_json("SUB_TRANSLATE_ERROR", &msg),
+            }
+        }
+        "ai_sub_test" => {
+            let target_lang = p
+                .get("targetLang")
+                .and_then(|v| v.as_str())
+                .unwrap_or("vi");
+            let ai_cfg = AiTranslatorConfig {
+                provider: p.get("aiProvider").and_then(|v| v.as_str()).unwrap_or("gemini").to_string(),
+                api_key: p.get("aiApiKey").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                model: p.get("aiModel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                base_url: p.get("aiBaseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                media_title: "Test Dialogue".to_string(),
+                media_type: "movie".to_string(),
+                style_hint: p.get("styleHint").and_then(|v| v.as_str()).unwrap_or("natural").to_string(),
+            };
+            match core.rt.block_on(test_ai_translator(&core.client, &ai_cfg, target_lang)) {
+                Ok((provider, model, sample)) => ok_json(json!({
+                    "ok": true,
+                    "provider": provider,
+                    "model": model,
+                    "sample": sample
+                })),
+                Err(err) => ok_json(json!({
+                    "ok": false,
+                    "error": err
+                })),
             }
         }
         "search_query" => {

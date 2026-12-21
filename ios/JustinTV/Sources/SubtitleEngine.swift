@@ -176,10 +176,22 @@ final class SubtitleEngine {
         return decodeText(data: data)
     }
 
-    static func translateSubtitleFile(urlString: String, targetLang: String) async throws -> [SubtitleCue] {
+    static func translateSubtitleFile(
+        urlString: String,
+        targetLang: String,
+        mediaTitle: String = "",
+        mediaType: String = "movie",
+        aiProvider: String = "gtx",
+        aiApiKey: String = "",
+        aiModel: String = "",
+        aiBaseUrl: String = "",
+        styleHint: String = "natural"
+    ) async throws -> (cues: [SubtitleCue], engine: String) {
         let cacheDir = JustinCoreBridge.shared.dataDirectoryURL.appendingPathComponent("subs_cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let key = "\(abs(urlString.hashValue))_\(targetLang).srt"
+        let trimmedKey = aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheTag = (!trimmedKey.isEmpty && aiProvider != "gtx") ? "llm_\(aiProvider)_\(styleHint)" : "gtx"
+        let key = "\(abs(urlString.hashValue))_\(targetLang)_\(cacheTag).srt"
         let outURL = cacheDir.appendingPathComponent(key)
 
         let res = try await JustinCoreBridge.shared.call(
@@ -187,12 +199,40 @@ final class SubtitleEngine {
             payload: [
                 "url": urlString,
                 "targetLang": targetLang,
-                "outPath": outURL.path
+                "outPath": outURL.path,
+                "mediaTitle": mediaTitle,
+                "mediaType": mediaType,
+                "aiProvider": aiProvider,
+                "aiApiKey": trimmedKey,
+                "aiModel": aiModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                "aiBaseUrl": aiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                "styleHint": styleHint
             ],
             as: SubTranslateResponse.self
         )
         let data = try Data(contentsOf: URL(fileURLWithPath: res.path))
-        return parse(content: decodeText(data: data))
+        return (parse(content: decodeText(data: data)), res.engine ?? "gtx")
+    }
+
+    static func testContextTranslator(
+        aiProvider: String,
+        aiApiKey: String,
+        aiModel: String,
+        aiBaseUrl: String,
+        styleHint: String
+    ) async throws -> AISubTestResponse {
+        try await JustinCoreBridge.shared.call(
+            "ai_sub_test",
+            payload: [
+                "targetLang": "vi",
+                "aiProvider": aiProvider,
+                "aiApiKey": aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                "aiModel": aiModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                "aiBaseUrl": aiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                "styleHint": styleHint
+            ],
+            as: AISubTestResponse.self
+        )
     }
 
     static func findCue(in cues: [SubtitleCue], at time: Double) -> SubtitleCue? {

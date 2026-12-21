@@ -341,6 +341,10 @@ struct VideoAudioSettingsPage: View {
 
 struct SubtitleAppearancePage: View {
     @EnvironmentObject private var settings: AppSettings
+    @State private var showApiKey = false
+    @State private var isTestingAI = false
+    @State private var aiTestSample: String?
+    @State private var aiTestError: String?
 
     private let colorChoices: [(String, String)] = [
         ("Trắng", "#FFFFFF"),
@@ -395,6 +399,142 @@ struct SubtitleAppearancePage: View {
                 Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $settings.enableAISubTranslate)
             }
 
+            Section {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(settings.isContextAIReady ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(
+                        settings.isContextAIReady
+                            ? "AI ngữ cảnh sẵn sàng (\(settings.aiSubProvider.label))"
+                            : "Chưa có API Key — đang dùng Google Translate (tôi/bạn)"
+                    )
+                    .font(.caption)
+                    .foregroundColor(settings.isContextAIReady ? .green : .orange)
+                }
+
+                Picker("Bộ dịch AI", selection: $settings.aiSubProvider) {
+                    ForEach(AISubProvider.allCases) { provider in
+                        Text(provider.label).tag(provider)
+                    }
+                }
+
+                if settings.aiSubProvider.requiresKey {
+                    HStack(spacing: 8) {
+                        Group {
+                            if showApiKey {
+                                TextField("Dán API Key...", text: $settings.aiSubApiKey)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                            } else {
+                                SecureField("Dán API Key...", text: $settings.aiSubApiKey)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                            }
+                        }
+                        .font(.subheadline)
+
+                        Button {
+                            showApiKey.toggle()
+                        } label: {
+                            Image(systemName: showApiKey ? "eye.slash" : "eye")
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+
+                        Button("Dán") {
+                            if let clip = UIPasteboard.general.string {
+                                settings.aiSubApiKey = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.accent)
+                        .buttonStyle(.borderless)
+                    }
+
+                    Picker("Phong cách xưng hô", selection: $settings.aiSubStyle) {
+                        ForEach(AISubStylePreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Model (để trống để dùng mặc định)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        TextField(settings.aiSubProvider.defaultModel, text: $settings.aiSubModel)
+                            .font(.subheadline)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+
+                    if settings.aiSubProvider == .custom {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Base URL (OpenAI-compatible)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            TextField("https://api.openai.com/v1", text: $settings.aiSubBaseURL)
+                                .font(.subheadline)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .keyboardType(.URL)
+                        }
+                    }
+
+                    Button {
+                        runAIContextTest()
+                    } label: {
+                        HStack {
+                            if isTestingAI {
+                                ProgressView()
+                                    .scaleEffect(0.85)
+                                Text("Đang kiểm tra AI ngữ cảnh...")
+                            } else {
+                                Image(systemName: "sparkles")
+                                Text("Kiểm tra & Xem thử xưng hô")
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(palette.accent)
+                    }
+                    .disabled(isTestingAI || !settings.isContextAIReady)
+
+                    if let sample = aiTestSample {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Bản dịch thử từ câu gốc tiếng Anh:")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.green)
+                            Text(sample)
+                                .font(.caption)
+                                .foregroundColor(.primary)
+                        }
+                    }
+                    if let err = aiTestError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+
+                    if let keyURL = URL(string: "https://aistudio.google.com/apikey") {
+                        Link(destination: keyURL) {
+                            Label("Lấy Gemini API Key miễn phí (30 giây)", systemImage: "arrow.up.right.square")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(palette.accent)
+                        }
+                    }
+                }
+
+                Button("Xóa cache phụ đề đã dịch", role: .destructive) {
+                    settings.clearSubtitleCache()
+                    aiTestSample = nil
+                    aiTestError = nil
+                }
+            } header: {
+                Text("Dịch AI Ngữ Cảnh (Xưng hô chuẩn phim)")
+            } footer: {
+                Text("AI sẽ đọc cả đoạn hội thoại liên tiếp để chọn đúng xưng hô (anh/em, tao/mày, con/bố, cậu/tớ...) thay vì dịch máy móc tôi/bạn. Key chỉ lưu trên máy của bạn.")
+            }
+
             Section("Kiểu chữ & Vị trí") {
                 VStack(alignment: .leading) {
                     Text("Cỡ chữ: \(Int(settings.subFontSize)) pt").font(.subheadline)
@@ -441,6 +581,32 @@ struct SubtitleAppearancePage: View {
         .scrollContentBackground(.hidden)
         .background(palette.background.ignoresSafeArea())
         .navigationTitle("Phụ đề & Song ngữ")
+    }
+
+    private func runAIContextTest() {
+        isTestingAI = true
+        aiTestSample = nil
+        aiTestError = nil
+        Task {
+            do {
+                let res = try await SubtitleEngine.testContextTranslator(
+                    aiProvider: settings.aiSubProvider.rawValue,
+                    aiApiKey: settings.aiSubApiKey,
+                    aiModel: settings.aiSubModel,
+                    aiBaseUrl: settings.aiSubBaseURL,
+                    styleHint: settings.aiSubStyle.rawValue
+                )
+                if res.ok, let sample = res.sample {
+                    let modelLabel = res.model ?? settings.effectiveAISubModel
+                    aiTestSample = "[\(modelLabel)]\n\(sample)"
+                } else {
+                    aiTestError = res.error ?? "Không thể kiểm tra bộ dịch AI."
+                }
+            } catch {
+                aiTestError = "Lỗi kết nối: \(error.localizedDescription)"
+            }
+            isTestingAI = false
+        }
     }
 }
 

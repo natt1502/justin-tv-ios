@@ -1298,9 +1298,23 @@ struct PlayerView: View {
             if needsTranslate {
                 isTranslatingSub = true
                 defer { isTranslatingSub = false }
-                if let aiCues = try? await SubtitleEngine.translateSubtitleFile(urlString: item.url, targetLang: "vi"), !aiCues.isEmpty {
-                    translatedCues = aiCues
-                    subtitleStatusMessage = "Đã dịch AI \(aiCues.count) dòng"
+                if let result = try? await SubtitleEngine.translateSubtitleFile(
+                    urlString: item.url,
+                    targetLang: "vi",
+                    mediaTitle: currentTitle,
+                    mediaType: request.meta.type,
+                    aiProvider: settings.aiSubProvider.rawValue,
+                    aiApiKey: settings.aiSubApiKey,
+                    aiModel: settings.aiSubModel,
+                    aiBaseUrl: settings.aiSubBaseURL,
+                    styleHint: settings.aiSubStyle.rawValue
+                ), !result.cues.isEmpty {
+                    translatedCues = result.cues
+                    if result.engine == "llm" {
+                        subtitleStatusMessage = "Đã dịch AI ngữ cảnh (\(result.cues.count) dòng)"
+                    } else {
+                        subtitleStatusMessage = "Đã dịch nhanh GTX (\(result.cues.count) dòng)"
+                    }
                 }
             }
             return true

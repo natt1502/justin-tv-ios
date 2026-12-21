@@ -750,9 +750,18 @@ pub fn parse_sub_cues(raw: &str) -> Vec<SrtCue> {
                 i += 1;
             }
             if !body_lines.is_empty() {
+                let is_dialog = body_lines.len() > 1
+                    && body_lines
+                        .iter()
+                        .any(|l| l.starts_with('-') || l.starts_with('–') || l.starts_with('—'));
+                let joined = if is_dialog {
+                    body_lines.join("\n")
+                } else {
+                    body_lines.join(" ")
+                };
                 cues.push(SrtCue {
                     timing,
-                    text: body_lines.join(" / "),
+                    text: joined,
                 });
             }
         } else {
@@ -1051,15 +1060,335 @@ pub async fn translate_live_cue_batch(
     out
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AiTranslatorConfig {
+    pub provider: String,
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+    pub media_title: String,
+    pub media_type: String,
+    pub style_hint: String,
+}
+
+impl AiTranslatorConfig {
+    pub fn is_llm_enabled(&self) -> bool {
+        !self.api_key.trim().is_empty() && !self.provider.trim().eq_ignore_ascii_case("gtx")
+    }
+
+    pub fn resolved_provider(&self) -> String {
+        let p = self.provider.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            "gemini".to_string()
+        } else {
+            p
+        }
+    }
+
+    pub fn resolved_model(&self) -> String {
+        let custom = self.model.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+        match self.resolved_provider().as_str() {
+            "gemini" => "gemini-3.5-flash-lite".to_string(),
+            "groq" => "llama-3.3-70b-versatile".to_string(),
+            "openrouter" => "google/gemini-2.5-flash".to_string(),
+            _ => "gpt-4o-mini".to_string(),
+        }
+    }
+
+    pub fn resolved_openai_base_url(&self) -> String {
+        match self.resolved_provider().as_str() {
+            "groq" => "https://api.groq.com/openai/v1".to_string(),
+            "openrouter" => "https://openrouter.ai/api/v1".to_string(),
+            _ => {
+                let custom = self.base_url.trim().trim_end_matches('/');
+                if custom.is_empty() {
+                    "https://api.openai.com/v1".to_string()
+                } else {
+                    custom.to_string()
+                }
+            }
+        }
+    }
+}
+
+fn strip_markdown_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest);
+        if let Some(stripped) = after_lang.trim_end().strip_suffix("```") {
+            return stripped.trim();
+        }
+        return after_lang.trim();
+    }
+    trimmed
+}
+
+pub fn parse_llm_batch_json(raw: &str) -> Option<HashMap<usize, String>> {
+    let cleaned = strip_markdown_code_fence(raw);
+    let val: Value = serde_json::from_str(cleaned).ok()?;
+    let arr = if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+        items
+    } else if let Some(top) = val.as_array() {
+        top
+    } else {
+        return None;
+    };
+    let mut map = HashMap::with_capacity(arr.len());
+    for entry in arr {
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                entry
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+            })? as usize;
+        if let Some(text) = entry.get("text").and_then(|v| v.as_str()) {
+            let norm = to_nfc(text.trim());
+            if !norm.is_empty() {
+                map.insert(id, norm);
+            }
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(map)
+    }
+}
+
+fn build_llm_subtitle_prompts(
+    cfg: &AiTranslatorConfig,
+    target_lang: &str,
+    prev_context: &[(String, String)],
+    items: &[(usize, String)],
+) -> (String, String) {
+    let tl = norm_app_lang(target_lang);
+    let system_prompt = if tl == "vi" {
+        let style_desc = match cfg.style_hint.trim().to_ascii_lowercase().as_str() {
+            "casual" => "Ưu tiên văn phong đời thường, gần gũi, khẩu ngữ tự nhiên (bạn thân dùng tao/mày hoặc cậu/tớ, người yêu dùng anh/em, gia đình dùng con/bố/mẹ/chú/bác).",
+            "formal" => "Ưu tiên văn phong lịch sự, chỉn chu, tôn trọng (tôi/anh/chị/ông/bà/ngài) khi nhân vật chưa thân hoặc trong bối cảnh công việc/tòa án/quân đội.",
+            _ => "Văn phong điện ảnh Netflix tự nhiên, linh hoạt theo đúng mối quan hệ và cảm xúc từng cảnh thoại.",
+        };
+        format!(
+            "Bạn là chuyên gia biên dịch phụ đề phim chiếu rạp và Netflix sang tiếng Việt.\n\
+            Quy tắc bắt buộc:\n\
+            1. XƯNG HÔ ĐÚNG NGỮ CẢNH: Dựa vào cả đoạn hội thoại, mối quan hệ, tuổi tác, địa vị và cảm xúc để chọn đại từ xưng hô tiếng Việt tự nhiên (anh/em, tao/mày, cậu/tớ, con/bố/mẹ, cháu/bác, tôi/ông/chị, huynh/đệ, ngài/tôi...). TUYỆT ĐỐI KHÔNG dịch máy móc 'I = tôi', 'you = bạn' khi ngữ cảnh là bạn bè, người yêu, gia đình, kẻ thù hay cấp trên/dưới.\n\
+            2. {style_desc}\n\
+            3. LIỀN MẠCH GIỮA CÁC DÒNG: Đọc trọn đoạn hội thoại liên tiếp; nếu một câu tiếng gốc bị tách qua 2–3 dòng phụ đề thì dịch trọn nghĩa tự nhiên rồi chia lại khớp đúng từng id.\n\
+            4. PHỤ ĐỀ SẮC GỌN: Dịch thoáng thành ngữ/tiếng lóng, giữ nguyên tên riêng nhân vật/địa danh, giữ dấu gạch ngang '- ' ở đầu mỗi dòng khi có 2 người nói, không thêm chú thích thừa.\n\
+            5. ĐỊNH DẠNG ĐẦU RA: CHỈ trả về JSON hợp lệ dạng {{\"items\":[{{\"id\":0,\"text\":\"...\"}}]}} với ĐÚNG và ĐỦ mọi id đầu vào. Không dùng markdown, không giải thích."
+        )
+    } else {
+        format!(
+            "You are a professional Netflix film subtitle translator. Translate the following dialogue cues naturally into target language '{tl}'. Preserve character tone, cross-cue sentence continuity, proper nouns, and '- ' multi-speaker dashes. Output ONLY valid JSON matching {{\"items\":[{{\"id\":0,\"text\":\"...\"}}]}} with every input id preserved."
+        )
+    };
+
+    let mut user_prompt = String::new();
+    let title = cfg.media_title.trim();
+    if !title.is_empty() {
+        let kind = if cfg.media_type.trim().eq_ignore_ascii_case("series") {
+            "Phim bộ / Series"
+        } else {
+            "Phim lẻ / Movie"
+        };
+        user_prompt.push_str(&format!("[FILM]: {title} ({kind})\n\n"));
+    }
+    if !prev_context.is_empty() {
+        user_prompt.push_str("[PREVIOUS CONTEXT - giữ nhất quán cách xưng hô]\n");
+        for (src, dst) in prev_context {
+            user_prompt.push_str(&format!(
+                "- {} => {}\n",
+                src.replace('\n', " / "),
+                dst.replace('\n', " / ")
+            ));
+        }
+        user_prompt.push('\n');
+    }
+    let payload_items: Vec<Value> = items
+        .iter()
+        .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
+        .collect();
+    let items_json = serde_json::to_string(&payload_items).unwrap_or_else(|_| "[]".to_string());
+    user_prompt.push_str("[LINES TO TRANSLATE]\n");
+    user_prompt.push_str(&items_json);
+    (system_prompt, user_prompt)
+}
+
+async fn call_gemini_batch(
+    client: &reqwest::Client,
+    cfg: &AiTranslatorConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, (u16, String)> {
+    let model = cfg.resolved_model();
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    );
+    let body = serde_json::json!({
+        "systemInstruction": {
+            "parts": [{ "text": system_prompt }]
+        },
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": user_prompt }]
+        }],
+        "generationConfig": {
+            "temperature": 0.25,
+            "responseMimeType": "application/json"
+        }
+    });
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", cfg.api_key.trim())
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .await
+        .map_err(|e| (0u16, format!("Lỗi kết nối Gemini: {e}")))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| (status, format!("Không đọc được phản hồi Gemini: {e}")))?;
+    if !(200..=299).contains(&status) {
+        return Err((status, format!("Gemini trả về HTTP {status}")));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|_| (status, "Phản hồi JSON từ Gemini không hợp lệ.".to_string()))?;
+    let content = val
+        .get("candidates")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|part| part.get("text"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (status, "Gemini không trả về nội dung phụ đề.".to_string()))?;
+    Ok(content.to_string())
+}
+
+async fn call_openai_compat_batch(
+    client: &reqwest::Client,
+    cfg: &AiTranslatorConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, (u16, String)> {
+    let base = cfg.resolved_openai_base_url();
+    let url = format!("{base}/chat/completions");
+    let body = serde_json::json!({
+        "model": cfg.resolved_model(),
+        "temperature": 0.25,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", cfg.api_key.trim()))
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .await
+        .map_err(|e| (0u16, format!("Lỗi kết nối máy chủ AI: {e}")))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| (status, format!("Không đọc được phản hồi AI: {e}")))?;
+    if !(200..=299).contains(&status) {
+        return Err((status, format!("Máy chủ AI trả về HTTP {status}")));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|_| (status, "Phản hồi JSON từ máy chủ AI không hợp lệ.".to_string()))?;
+    let content = val
+        .get("choices")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (status, "Máy chủ AI không trả về nội dung phụ đề.".to_string()))?;
+    Ok(content.to_string())
+}
+
+async fn call_llm_batch(
+    client: &reqwest::Client,
+    cfg: &AiTranslatorConfig,
+    target_lang: &str,
+    prev_context: &[(String, String)],
+    items: &[(usize, String)],
+) -> Result<HashMap<usize, String>, (u16, String)> {
+    let (system_prompt, user_prompt) =
+        build_llm_subtitle_prompts(cfg, target_lang, prev_context, items);
+    let raw = if cfg.resolved_provider() == "gemini" {
+        call_gemini_batch(client, cfg, &system_prompt, &user_prompt).await?
+    } else {
+        call_openai_compat_batch(client, cfg, &system_prompt, &user_prompt).await?
+    };
+    parse_llm_batch_json(&raw)
+        .ok_or_else(|| (0u16, "Không phân tích được JSON phụ đề từ AI.".to_string()))
+}
+
+fn friendly_ai_error(status: u16, msg: &str) -> String {
+    match status {
+        401 | 403 => "API Key không hợp lệ hoặc không có quyền truy cập (HTTP 401/403).".to_string(),
+        429 => "Hết hạn mức tạm thời (HTTP 429). Vui lòng đợi vài giây rồi thử lại.".to_string(),
+        404 => "Không tìm thấy model AI đã chọn (HTTP 404). Kiểm tra lại tên model.".to_string(),
+        _ => msg.to_string(),
+    }
+}
+
+pub async fn test_ai_translator(
+    client: &reqwest::Client,
+    cfg: &AiTranslatorConfig,
+    target_lang: &str,
+) -> Result<(String, String, String), String> {
+    if !cfg.is_llm_enabled() {
+        return Err("Chưa nhập API Key hoặc đang chọn Google Translate (GTX).".to_string());
+    }
+    let sample_lines = vec![
+        (0usize, "- Hey, are you okay?".to_string()),
+        (1usize, "- I'm fine, stop worrying about me.".to_string()),
+        (2usize, "Don't lie to me, bro.".to_string()),
+    ];
+    let map = call_llm_batch(client, cfg, target_lang, &[], &sample_lines)
+        .await
+        .map_err(|(code, msg)| friendly_ai_error(code, &msg))?;
+    let mut lines = Vec::with_capacity(sample_lines.len());
+    for (id, src) in &sample_lines {
+        let tr = map.get(id).cloned().unwrap_or_else(|| src.clone());
+        lines.push(tr);
+    }
+    Ok((cfg.resolved_provider(), cfg.resolved_model(), lines.join("\n")))
+}
+
 pub async fn translate_subtitle_url_to_file(
     client: &reqwest::Client,
     sub_url: &str,
     target_lang: &str,
     out_path: &Path,
-) -> Result<String, String> {
+    ai_cfg: Option<&AiTranslatorConfig>,
+) -> Result<(String, String), String> {
+    let want_llm = ai_cfg.is_some_and(AiTranslatorConfig::is_llm_enabled);
+    let cached_engine = if want_llm { "llm" } else { "gtx" };
     if let Ok(meta) = fs::metadata(out_path) {
         if meta.len() > 64 {
-            return Ok(out_path.to_string_lossy().to_string());
+            return Ok((out_path.to_string_lossy().to_string(), cached_engine.to_string()));
         }
     }
 
@@ -1082,11 +1411,75 @@ pub async fn translate_subtitle_url_to_file(
     }
 
     let tl = target_gtx_code(target_lang);
+    let mut done = vec![false; cues.len()];
+    let mut translated_count = 0usize;
+    let mut llm_translated_count = 0usize;
+
+    // 1. Ưu tiên dịch AI ngữ cảnh theo từng lô liên tiếp (giữ mạch xưng hô xuyên suốt phim)
+    if let Some(cfg) = ai_cfg.filter(|c| c.is_llm_enabled()) {
+        let mut llm_batches: Vec<Vec<(usize, String)>> = Vec::new();
+        let mut cur: Vec<(usize, String)> = Vec::new();
+        let mut cur_chars = 0usize;
+        for (idx, cue) in cues.iter().enumerate() {
+            let clean = cue.text.trim().to_string();
+            if !cur.is_empty() && (cur.len() >= 30 || cur_chars + clean.len() > 3200) {
+                llm_batches.push(cur);
+                cur = Vec::new();
+                cur_chars = 0;
+            }
+            cur_chars += clean.len() + 1;
+            cur.push((idx, clean));
+        }
+        if !cur.is_empty() {
+            llm_batches.push(cur);
+        }
+
+        let mut prev_context: Vec<(String, String)> = Vec::with_capacity(4);
+        let mut consecutive_failures = 0usize;
+        for batch in llm_batches {
+            match call_llm_batch(client, cfg, target_lang, &prev_context, &batch).await {
+                Ok(map) => {
+                    consecutive_failures = 0;
+                    for (idx, src) in &batch {
+                        if let Some(tr) = map.get(idx) {
+                            let clean = to_nfc(tr.trim());
+                            if !clean.is_empty() {
+                                cues[*idx].text = clean.clone();
+                                if !done[*idx] {
+                                    done[*idx] = true;
+                                    translated_count += 1;
+                                    llm_translated_count += 1;
+                                }
+                                if prev_context.len() >= 4 {
+                                    prev_context.remove(0);
+                                }
+                                prev_context.push((src.clone(), clean));
+                            }
+                        }
+                    }
+                }
+                Err((status, _)) => {
+                    if status == 401 || status == 403 {
+                        break;
+                    }
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback GTX cho toàn bộ câu còn chưa dịch (hoặc khi chưa cấu hình AI key)
     let mut batches: Vec<Vec<(usize, String)>> = Vec::new();
     let mut current: Vec<(usize, String)> = Vec::new();
     let mut char_len = 0usize;
 
     for (idx, cue) in cues.iter().enumerate() {
+        if done[idx] {
+            continue;
+        }
         let clean = cue.text.replace('\n', " / ");
         if !current.is_empty() && (current.len() >= 30 || char_len + clean.len() > 1600) {
             batches.push(current);
@@ -1100,93 +1493,97 @@ pub async fn translate_subtitle_url_to_file(
         batches.push(current);
     }
 
-    if gtx_in_cooldown() {
-        return Err(
-            "Dịch toàn bộ tệp đang tạm giới hạn — tự chuyển sang AI dịch trực tiếp 0ms."
-                .to_string(),
-        );
-    }
-
-    let mut translated_count = 0usize;
-    for chunk in batches.chunks(2) {
-        if gtx_in_cooldown() {
-            break;
-        }
-        let mut handles = Vec::new();
-        for batch in chunk {
-            let c = client.clone();
-            let items = batch.clone();
-            let code = tl.to_string();
-            handles.push(tokio::spawn(async move {
-                let joined = items
-                    .iter()
-                    .map(|(_, t)| t.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let tr = call_gtx_once(&c, &joined, &code).await;
-                (items, tr)
-            }));
-        }
-        for h in handles {
-            if let Ok((items, opt_translated)) = h.await {
-                let mut matched = false;
-                if let Some(translated) = opt_translated {
-                    let parts: Vec<&str> = translated.split('\n').collect();
-                    if parts.len() == items.len() {
-                        for ((idx, _), tr_line) in items.iter().zip(parts.iter()) {
-                            let clean = to_nfc(tr_line.trim());
-                            if !clean.is_empty() {
-                                cues[*idx].text = clean;
-                                translated_count += 1;
-                            }
-                        }
-                        matched = true;
-                    }
-                }
-                if !matched {
-                    // Fallback chia nhỏ cụm 5 câu hoặc từng câu qua call_gtx (kèm MyMemory)
-                    for sub_chunk in items.chunks(5) {
-                        if gtx_in_cooldown() {
-                            for (idx, line_txt) in sub_chunk {
-                                if let Some(tr) = call_mymemory(client, line_txt, tl).await {
-                                    let clean = to_nfc(tr.trim());
-                                    if !clean.is_empty() {
-                                        cues[*idx].text = clean;
-                                        translated_count += 1;
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        let joined_sub = sub_chunk
-                            .iter()
-                            .map(|(_, t)| t.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let sub_tr = if sub_chunk.len() >= 2 {
-                            call_gtx_once(client, &joined_sub, tl).await
-                        } else {
-                            None
-                        };
-                        let sub_parts = sub_tr
-                            .as_deref()
-                            .map(|t| t.split('\n').collect::<Vec<_>>())
-                            .filter(|p| p.len() == sub_chunk.len());
-                        if let Some(parts) = sub_parts {
-                            for ((idx, _), tr_line) in sub_chunk.iter().zip(parts.iter()) {
+    if !batches.is_empty() && !gtx_in_cooldown() {
+        for chunk in batches.chunks(2) {
+            if gtx_in_cooldown() {
+                break;
+            }
+            let mut handles = Vec::new();
+            for batch in chunk {
+                let c = client.clone();
+                let items = batch.clone();
+                let code = tl.to_string();
+                handles.push(tokio::spawn(async move {
+                    let joined = items
+                        .iter()
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let tr = call_gtx_once(&c, &joined, &code).await;
+                    (items, tr)
+                }));
+            }
+            for h in handles {
+                if let Ok((items, opt_translated)) = h.await {
+                    let mut matched = false;
+                    if let Some(translated) = opt_translated {
+                        let parts: Vec<&str> = translated.split('\n').collect();
+                        if parts.len() == items.len() {
+                            for ((idx, _), tr_line) in items.iter().zip(parts.iter()) {
                                 let clean = to_nfc(tr_line.trim());
-                                if !clean.is_empty() {
+                                if !clean.is_empty() && !done[*idx] {
                                     cues[*idx].text = clean;
+                                    done[*idx] = true;
                                     translated_count += 1;
                                 }
                             }
-                        } else {
-                            for (idx, line_txt) in sub_chunk {
-                                if let Some(tr) = call_gtx(client, line_txt, tl).await {
-                                    let clean = to_nfc(tr.trim());
-                                    if !clean.is_empty() {
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        // Fallback chia nhỏ cụm 5 câu hoặc từng câu qua call_gtx (kèm MyMemory)
+                        for sub_chunk in items.chunks(5) {
+                            if gtx_in_cooldown() {
+                                for (idx, line_txt) in sub_chunk {
+                                    if done[*idx] {
+                                        continue;
+                                    }
+                                    if let Some(tr) = call_mymemory(client, line_txt, tl).await {
+                                        let clean = to_nfc(tr.trim());
+                                        if !clean.is_empty() {
+                                            cues[*idx].text = clean;
+                                            done[*idx] = true;
+                                            translated_count += 1;
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            let joined_sub = sub_chunk
+                                .iter()
+                                .map(|(_, t)| t.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let sub_tr = if sub_chunk.len() >= 2 {
+                                call_gtx_once(client, &joined_sub, tl).await
+                            } else {
+                                None
+                            };
+                            let sub_parts = sub_tr
+                                .as_deref()
+                                .map(|t| t.split('\n').collect::<Vec<_>>())
+                                .filter(|p| p.len() == sub_chunk.len());
+                            if let Some(parts) = sub_parts {
+                                for ((idx, _), tr_line) in sub_chunk.iter().zip(parts.iter()) {
+                                    let clean = to_nfc(tr_line.trim());
+                                    if !clean.is_empty() && !done[*idx] {
                                         cues[*idx].text = clean;
+                                        done[*idx] = true;
                                         translated_count += 1;
+                                    }
+                                }
+                            } else {
+                                for (idx, line_txt) in sub_chunk {
+                                    if done[*idx] {
+                                        continue;
+                                    }
+                                    if let Some(tr) = call_gtx(client, line_txt, tl).await {
+                                        let clean = to_nfc(tr.trim());
+                                        if !clean.is_empty() {
+                                            cues[*idx].text = clean;
+                                            done[*idx] = true;
+                                            translated_count += 1;
+                                        }
                                     }
                                 }
                             }
@@ -1215,7 +1612,12 @@ pub async fn translate_subtitle_url_to_file(
         let _ = fs::remove_file(&tmp);
         return Err(format!("rename sub failed: {e}"));
     }
-    Ok(out_path.to_string_lossy().to_string())
+    let engine = if llm_translated_count * 2 >= cues.len() {
+        "llm"
+    } else {
+        "gtx"
+    };
+    Ok((out_path.to_string_lossy().to_string(), engine.to_string()))
 }
 
 #[cfg(test)]
@@ -1279,13 +1681,19 @@ mod tests {
         let cues = parse_sub_cues(vtt);
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].timing, "00:00:12,345 --> 00:00:15,678");
-        assert_eq!(cues[0].text, "Hello world / Second line");
+        assert_eq!(cues[0].text, "Hello world Second line");
         assert_eq!(cues[1].timing, "01:02:03,400 --> 01:02:05,900");
         assert_eq!(cues[1].text, "Bye!");
 
         let out = format_srt_cues(&cues);
-        assert!(out.contains("1\n00:00:12,345 --> 00:00:15,678\nHello world\nSecond line\n"));
+        assert!(out.contains("1\n00:00:12,345 --> 00:00:15,678\nHello world Second line\n"));
         assert!(out.contains("2\n01:02:03,400 --> 01:02:05,900\nBye!\n"));
+
+        // Thoại 2 người bắt đầu bằng '-' giữ nguyên dấu xuống dòng
+        let dialog_vtt = "00:00:01.000 --> 00:00:03.000\n- Are you okay?\n- I'm fine.\n";
+        let dcues = parse_sub_cues(dialog_vtt);
+        assert_eq!(dcues.len(), 1);
+        assert_eq!(dcues[0].text, "- Are you okay?\n- I'm fine.");
 
         // Câu 1 người nói xuống dòng được gộp tự nhiên; thoại 2 người có '-' giữ nguyên 2 dòng
         let (single, is_d1) = prepare_live_cue_segments("<i>I told you not to</i>\ncome back!");
@@ -1373,5 +1781,58 @@ mod tests {
             assert_eq!(res[1], ("".to_string(), false));
             assert_eq!(res[2], ("Đi về nhà thôi.".to_string(), false));
         });
+    }
+
+    #[test]
+    fn test_parse_llm_batch_json_handles_plain_fenced_and_array() {
+        let plain = r#"{"items":[{"id":0,"text":"Anh ổn không?"},{"id":1,"text":"Em ổn mà."}]}"#;
+        let m1 = parse_llm_batch_json(plain).expect("plain json");
+        assert_eq!(m1.get(&0).map(String::as_str), Some("Anh ổn không?"));
+        assert_eq!(m1.get(&1).map(String::as_str), Some("Em ổn mà."));
+
+        let fenced = "```json\n{\"items\":[{\"id\":\"2\",\"text\":\"Đừng nói dối tao!\"}]}\n```";
+        let m2 = parse_llm_batch_json(fenced).expect("fenced json");
+        assert_eq!(m2.get(&2).map(String::as_str), Some("Đừng nói dối tao!"));
+
+        let arr = r#"[{"id":5,"text":"Đi thôi cậu."}]"#;
+        let m3 = parse_llm_batch_json(arr).expect("array json");
+        assert_eq!(m3.get(&5).map(String::as_str), Some("Đi thôi cậu."));
+
+        assert!(parse_llm_batch_json("not valid json").is_none());
+    }
+
+    #[test]
+    fn test_ai_translator_config_defaults_and_enabled() {
+        let empty = AiTranslatorConfig::default();
+        assert!(!empty.is_llm_enabled());
+        assert_eq!(empty.resolved_provider(), "gemini");
+        assert_eq!(empty.resolved_model(), "gemini-3.5-flash-lite");
+
+        let gtx = AiTranslatorConfig {
+            provider: "gtx".to_string(),
+            api_key: "sk-ignored".to_string(),
+            ..Default::default()
+        };
+        assert!(!gtx.is_llm_enabled());
+
+        let groq = AiTranslatorConfig {
+            provider: "groq".to_string(),
+            api_key: "gsk_test".to_string(),
+            ..Default::default()
+        };
+        assert!(groq.is_llm_enabled());
+        assert_eq!(groq.resolved_model(), "llama-3.3-70b-versatile");
+        assert_eq!(groq.resolved_openai_base_url(), "https://api.groq.com/openai/v1");
+
+        let custom = AiTranslatorConfig {
+            provider: "custom".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "my-model".to_string(),
+            base_url: "https://example.com/v1/".to_string(),
+            ..Default::default()
+        };
+        assert!(custom.is_llm_enabled());
+        assert_eq!(custom.resolved_model(), "my-model");
+        assert_eq!(custom.resolved_openai_base_url(), "https://example.com/v1");
     }
 }

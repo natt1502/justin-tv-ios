@@ -77,6 +77,65 @@ enum HDRToneMappingMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum AISubProvider: String, CaseIterable, Identifiable {
+    case gemini
+    case groq
+    case openrouter
+    case custom
+    case gtx
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .gemini: return "Gemini (Miễn phí)"
+        case .groq: return "Groq (Siêu nhanh)"
+        case .openrouter: return "OpenRouter"
+        case .custom: return "OpenAI-compatible"
+        case .gtx: return "Google Translate (GTX)"
+        }
+    }
+
+    var defaultModel: String {
+        switch self {
+        case .gemini: return "gemini-3.5-flash-lite"
+        case .groq: return "llama-3.3-70b-versatile"
+        case .openrouter: return "google/gemini-2.5-flash"
+        case .custom: return "gpt-4o-mini"
+        case .gtx: return ""
+        }
+    }
+
+    var defaultBaseURL: String {
+        switch self {
+        case .groq: return "https://api.groq.com/openai/v1"
+        case .openrouter: return "https://openrouter.ai/api/v1"
+        case .custom: return "https://api.openai.com/v1"
+        default: return ""
+        }
+    }
+
+    var requiresKey: Bool {
+        self != .gtx
+    }
+}
+
+enum AISubStylePreset: String, CaseIterable, Identifiable {
+    case natural
+    case casual
+    case formal
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .natural: return "Tự nhiên (Netflix)"
+        case .casual: return "Thân mật / Đời thường"
+        case .formal: return "Lịch sự / Trang trọng"
+        }
+    }
+}
+
 enum ExternalPlayerApp: String, CaseIterable, Identifiable {
     case none
     case infuse
@@ -260,6 +319,30 @@ final class AppSettings: ObservableObject {
     @Published var subDelaySec: Double {
         didSet { save(subDelaySec, "subDelaySec") }
     }
+    @Published var aiSubProvider: AISubProvider {
+        didSet { save(aiSubProvider.rawValue, "aiSubProvider") }
+    }
+    @Published var aiSubApiKey: String {
+        didSet { save(aiSubApiKey, "aiSubApiKey") }
+    }
+    @Published var aiSubModel: String {
+        didSet { save(aiSubModel, "aiSubModel") }
+    }
+    @Published var aiSubBaseURL: String {
+        didSet { save(aiSubBaseURL, "aiSubBaseURL") }
+    }
+    @Published var aiSubStyle: AISubStylePreset {
+        didSet { save(aiSubStyle.rawValue, "aiSubStyle") }
+    }
+
+    var effectiveAISubModel: String {
+        let trimmed = aiSubModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? aiSubProvider.defaultModel : trimmed
+    }
+
+    var isContextAIReady: Bool {
+        aiSubProvider.requiresKey && !aiSubApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     // MARK: - Nguồn phát & Tìm kiếm
     @Published var preferDirectStreams: Bool {
@@ -345,6 +428,11 @@ final class AppSettings: ObservableObject {
         subBold = bool("subBold", true)
         subShadowEnabled = bool("subShadowEnabled", true)
         subDelaySec = dbl("subDelaySec", 0)
+        aiSubProvider = AISubProvider(rawValue: str("aiSubProvider", "gemini")) ?? .gemini
+        aiSubApiKey = str("aiSubApiKey", "")
+        aiSubModel = str("aiSubModel", "")
+        aiSubBaseURL = str("aiSubBaseURL", "")
+        aiSubStyle = AISubStylePreset(rawValue: str("aiSubStyle", "natural")) ?? .natural
 
         preferDirectStreams = bool("preferDirectStreams", true)
         hideLowSeedTorrents = bool("hideLowSeedTorrents", false)
@@ -431,6 +519,10 @@ final class AppSettings: ObservableObject {
         subBold = true
         subShadowEnabled = true
         subDelaySec = 0
+        aiSubProvider = .gemini
+        aiSubStyle = .natural
+        aiSubModel = ""
+        aiSubBaseURL = ""
 
         preferDirectStreams = true
         hideLowSeedTorrents = false
