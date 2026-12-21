@@ -2,10 +2,13 @@ pub mod auth_cloud;
 pub mod catalog_home;
 pub mod disk_cache;
 pub mod doh_resolver;
+pub mod ffi;
 pub mod hls_adblock;
 pub mod i18n;
+#[cfg(target_os = "android")]
 pub mod jni_bridge;
 pub mod models;
+pub mod runtime;
 pub mod skip_segments;
 pub mod stream_resolver;
 pub mod subtitles;

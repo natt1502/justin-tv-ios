@@ -16,6 +16,13 @@ android-tv/keystore.properties
 *.apk
 *.aab
 *.ap_
+*.ipa
+
+# iOS build artifacts
+ios/Vendor/
+ios/build/
+ios/Payload/
+ios/*.xcodeproj/
 
 # Secrets & temp files
 .env

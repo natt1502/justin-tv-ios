@@ -1,0 +1,22 @@
+{
+  "name": "Justin TV iOS Repo",
+  "identifier": "vn.justindo.tv.ios.source",
+  "subtitle": "Justin TV Native iOS (Rust Core + SwiftUI + AI Dual-Sub)",
+  "iconURL": "https://raw.githubusercontent.com/natt1502/justin-tv-ios/main/ios/JustinTV/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "apps": [
+    {
+      "name": "Justin TV",
+      "bundleIdentifier": "vn.justindo.tv.ios",
+      "developerName": "Justin Do",
+      "subtitle": "Xem phim Stremio / KKPhim / TorrentsDB bằng lõi Rust thuần",
+      "localizedDescription": "Justin TV bản iOS gốc xây dựng từ justin_core (Rust staticlib) + SwiftUI + AVPlayer + dịch phụ đề AI song ngữ.",
+      "iconURL": "https://raw.githubusercontent.com/natt1502/justin-tv-ios/main/ios/JustinTV/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#E50914",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ]
+}
