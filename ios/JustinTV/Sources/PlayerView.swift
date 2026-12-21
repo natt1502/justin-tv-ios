@@ -29,7 +29,9 @@ struct PlayerView: View {
     @State private var skipSegments: [SkipSegment] = []
     @State private var subtitles: [SubtitleItem] = []
     @State private var selectedSubtitle: SubtitleItem?
+    @State private var secondarySubtitle: SubtitleItem?
     @State private var primaryCues: [SubtitleCue] = []
+    @State private var secondaryCues: [SubtitleCue] = []
     @State private var translatedCues: [SubtitleCue] = []
     @State private var isTranslatingSub = false
     @State private var enableAI = true
@@ -46,15 +48,26 @@ struct PlayerView: View {
 
     private var activeSubDisplay: ActiveSubtitleDisplay? {
         let base = SubtitleEngine.findCue(in: primaryCues, at: currentTime)
+        let extra = enableDualSub ? SubtitleEngine.findCue(in: secondaryCues, at: currentTime) : nil
         let vi = SubtitleEngine.findCue(in: translatedCues, at: currentTime)
+
         if let v = vi {
-            if enableDualSub, let b = base, b.text != v.text {
-                return ActiveSubtitleDisplay(primary: v.text, secondary: b.text)
+            if enableDualSub {
+                let sec = extra?.text ?? base?.text
+                if let s = sec, s != v.text {
+                    return ActiveSubtitleDisplay(primary: v.text, secondary: s)
+                }
             }
             return ActiveSubtitleDisplay(primary: v.text, secondary: nil)
         }
         if let b = base {
+            if enableDualSub, let s = extra?.text, s != b.text {
+                return ActiveSubtitleDisplay(primary: b.text, secondary: s)
+            }
             return ActiveSubtitleDisplay(primary: b.text, secondary: nil)
+        }
+        if enableDualSub, let s = extra?.text {
+            return ActiveSubtitleDisplay(primary: s, secondary: nil)
         }
         return nil
     }
@@ -181,6 +194,7 @@ struct PlayerView: View {
             SubtitleSettingsSheet(
                 subtitles: subtitles,
                 selected: $selectedSubtitle,
+                secondary: $secondarySubtitle,
                 enableAI: $enableAI,
                 enableDualSub: $enableDualSub,
                 fontSize: $subFontSize,
@@ -189,6 +203,10 @@ struct PlayerView: View {
                 onSelect: { item in
                     selectedSubtitle = item
                     Task { await applySubtitle(item) }
+                },
+                onSelectSecondary: { item in
+                    secondarySubtitle = item
+                    Task { await applySecondarySubtitle(item) }
                 }
             )
         }
@@ -530,10 +548,35 @@ struct PlayerView: View {
         }
     }
 
-    private func applySubtitle(_ item: SubtitleItem?) async {
+    private func isVietnameseSub(_ item: SubtitleItem) -> Bool {
+        let normLang = item.lang.lowercased()
+        return normLang.hasPrefix("vi") || normLang.contains("viet")
+    }
+
+    private func isEnglishSub(_ item: SubtitleItem) -> Bool {
+        let normLang = item.lang.lowercased()
+        return normLang == "en" || normLang.hasPrefix("en-") || normLang.hasPrefix("en_") || normLang == "eng" || normLang.contains("english")
+    }
+
+    private func applySecondarySubtitle(_ item: SubtitleItem?) async {
+        guard let item = item else {
+            secondaryCues = []
+            return
+        }
+        do {
+            let raw = try await SubtitleEngine.download(urlString: item.url)
+            secondaryCues = SubtitleEngine.parse(content: raw)
+        } catch {
+            secondaryCues = []
+        }
+    }
+
+    private func applySubtitle(_ item: SubtitleItem?, autoPairSecondary: Bool = true) async {
         guard let item = item else {
             primaryCues = []
             translatedCues = []
+            secondarySubtitle = nil
+            secondaryCues = []
             return
         }
         do {
@@ -542,8 +585,21 @@ struct PlayerView: View {
             primaryCues = parsed
             translatedCues = []
 
-            let normLang = item.lang.lowercased()
-            let needsTranslate = enableAI && appState.appLang == "vi" && !normLang.hasPrefix("vi") && !normLang.contains("viet")
+            let isVi = isVietnameseSub(item)
+            if isVi {
+                if enableDualSub && autoPairSecondary {
+                    if let currentSec = secondarySubtitle, currentSec.id != item.id, !isVietnameseSub(currentSec) {
+                        // Keep user's existing secondary subtitle
+                    } else if let pair = subtitles.first(where: { $0.id != item.id && isEnglishSub($0) })
+                        ?? subtitles.first(where: { $0.id != item.id && !isVietnameseSub($0) }) {
+                        secondarySubtitle = pair
+                        await applySecondarySubtitle(pair)
+                    }
+                }
+                return
+            }
+
+            let needsTranslate = enableAI && appState.appLang == "vi"
             if needsTranslate {
                 isTranslatingSub = true
                 defer { isTranslatingSub = false }
@@ -755,20 +811,22 @@ private struct AVPlayerLayerView: UIViewControllerRepresentable {
 private struct SubtitleSettingsSheet: View {
     let subtitles: [SubtitleItem]
     @Binding var selected: SubtitleItem?
+    @Binding var secondary: SubtitleItem?
     @Binding var enableAI: Bool
     @Binding var enableDualSub: Bool
     @Binding var fontSize: Double
     @Binding var bottomOffset: Double
     let isTranslating: Bool
     let onSelect: (SubtitleItem?) -> Void
+    let onSelectSecondary: (SubtitleItem?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
                 Section("Tùy chỉnh phụ đề") {
-                    Toggle("Tự động dịch AI sang Tiếng Việt", isOn: $enableAI)
                     Toggle("Phụ đề song ngữ (Dual Sub)", isOn: $enableDualSub)
+                    Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $enableAI)
                     VStack(alignment: .leading) {
                         Text("Cỡ chữ: \(Int(fontSize)) pt").font(.caption)
                         Slider(value: $fontSize, in: 13...28, step: 1)
@@ -779,7 +837,7 @@ private struct SubtitleSettingsSheet: View {
                     }
                 }
 
-                Section("Nguồn phụ đề (\(subtitles.count))") {
+                Section("Phụ đề chính · Dòng 1 (\(subtitles.count))") {
                     Button {
                         onSelect(nil)
                         dismiss()
@@ -810,6 +868,45 @@ private struct SubtitleSettingsSheet: View {
                                 Spacer()
                                 if selected?.id == sub.id {
                                     Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if enableDualSub {
+                    Section("Phụ đề phụ từ Addon · Dòng 2") {
+                        Button {
+                            onSelectSecondary(nil)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text("Tự động / Không chọn thêm")
+                                Spacer()
+                                if secondary == nil {
+                                    Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
+                                }
+                            }
+                        }
+
+                        ForEach(subtitles.filter { $0.id != selected?.id }) { sub in
+                            Button {
+                                onSelectSecondary(sub)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(sub.label)
+                                            .font(.subheadline)
+                                            .foregroundColor(.white)
+                                        Text("\(sub.lang.uppercased()) · \(sub.source)")
+                                            .font(.caption2)
+                                            .foregroundColor(JTTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    if secondary?.id == sub.id {
+                                        Image(systemName: "checkmark").foregroundColor(JTTheme.accent)
+                                    }
                                 }
                             }
                         }
