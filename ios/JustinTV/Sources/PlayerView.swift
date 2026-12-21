@@ -576,6 +576,8 @@ final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDeleg
 
     private var pendingStartSec: Double = 0
     private var didSeekInitial = false
+    private weak var attachedView: UIView?
+    private var pendingPlay: (url: URL, headers: [String: String], startSeconds: Double)?
 
     override init() {
         super.init()
@@ -583,26 +585,53 @@ final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDeleg
     }
 
     func attach(to view: UIView) {
-        mediaPlayer.drawable = view
+        if attachedView !== view {
+            attachedView = view
+            mediaPlayer.drawable = view
+        } else if (mediaPlayer.drawable as? UIView) !== view {
+            mediaPlayer.drawable = view
+        }
+        startPendingIfReady()
+    }
+
+    func viewLayoutDidUpdate(_ view: UIView) {
+        attach(to: view)
+        startPendingIfReady()
     }
 
     func play(url: URL, headers: [String: String], startSeconds: Double) {
         pendingStartSec = startSeconds
         didSeekInitial = false
         isBuffering = true
+        pendingPlay = (url, headers, startSeconds)
+        startPendingIfReady()
+    }
 
-        let media = VLCMedia(url: url)
+    private func startPendingIfReady() {
+        guard let req = pendingPlay else { return }
+        guard let view = attachedView, view.window != nil, view.bounds.width > 1, view.bounds.height > 1 else {
+            return
+        }
+        pendingPlay = nil
+
+        let media = VLCMedia(url: req.url)
         var options: [String: Any] = [
             "network-caching": 3000,
             "file-caching": 1500
         ]
-        if let ua = headers["User-Agent"] {
+        if let ua = req.headers["User-Agent"] {
             options["http-user-agent"] = ua
         }
-        if let ref = headers["Referer"] {
+        if let ref = req.headers["Referer"] {
             options["http-referrer"] = ref
         }
         media.addOptions(options)
+
+        if (mediaPlayer.drawable as? UIView) !== view {
+            mediaPlayer.drawable = view
+        }
+        mediaPlayer.videoAspectRatio = nil
+        mediaPlayer.scaleFactor = 0
         mediaPlayer.media = media
         mediaPlayer.play()
     }
@@ -623,8 +652,11 @@ final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDeleg
     }
 
     func stop() {
+        pendingPlay = nil
         mediaPlayer.stop()
         mediaPlayer.media = nil
+        mediaPlayer.drawable = nil
+        attachedView = nil
     }
 
     func mediaPlayerStateChanged(_ aNotification: Notification) {
@@ -665,18 +697,40 @@ final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDeleg
     }
 }
 
+private final class VLCDrawableContainerView: UIView {
+    weak var controller: VLCPlayerController?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            controller?.viewLayoutDidUpdate(self)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width > 1 && bounds.height > 1 {
+            controller?.viewLayoutDidUpdate(self)
+        }
+    }
+}
+
 private struct VLCPlayerSurface: UIViewRepresentable {
     let controller: VLCPlayerController
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> VLCDrawableContainerView {
+        let view = VLCDrawableContainerView()
         view.backgroundColor = .black
+        view.clipsToBounds = true
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.controller = controller
         controller.attach(to: view)
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        controller.attach(to: uiView)
+    func updateUIView(_ uiView: VLCDrawableContainerView, context: Context) {
+        uiView.controller = controller
+        controller.viewLayoutDidUpdate(uiView)
     }
 }
 
