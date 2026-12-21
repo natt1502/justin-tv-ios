@@ -398,3 +398,175 @@ struct TorrentStatsResponse: Decodable {
 struct TorrentStopResponse: Decodable {
     let stopped: Bool
 }
+
+enum StreamBestMatch {
+    static func score(
+        _ s: StreamItem,
+        preferredQuality: PreferredQualityPreset,
+        preferDirect: Bool,
+        preferredBingeGroup: String? = nil
+    ) -> Int {
+        var total = s.score
+
+        if let bg = preferredBingeGroup, !bg.isEmpty, s.bingeGroup == bg {
+            total += 400
+        }
+
+        if s.isDirectPlayable {
+            total += preferDirect ? 360 : 120
+        } else {
+            if s.seeds >= 50 {
+                total += 220
+            } else if s.seeds >= 15 {
+                total += 140
+            } else if s.seeds >= 5 {
+                total += 70
+            } else if s.seeds == 0 {
+                total -= 500
+            }
+        }
+
+        let upperQ = s.quality.uppercased()
+        let is4K = s.resolutionPx >= 2160 || upperQ.contains("4K")
+        let is1080 = s.resolutionPx == 1080 || s.quality.contains("1080")
+        let is720 = s.resolutionPx == 720 || s.quality.contains("720")
+
+        switch preferredQuality {
+        case .auto:
+            if is4K {
+                total += (s.isDirectPlayable || s.seeds >= 20) ? 210 : 90
+            } else if is1080 {
+                total += 190
+            } else if is720 {
+                total += 80
+            }
+        case .uhd4k:
+            if is4K {
+                total += 280
+            } else if is1080 {
+                total += 150
+            } else if is720 {
+                total += 60
+            }
+        case .fhd1080:
+            if is1080 {
+                total += 260
+            } else if is720 {
+                total += 120
+            } else if is4K {
+                total -= 80
+            }
+        case .hd720:
+            if is720 {
+                total += 240
+            } else if is1080 {
+                total += 100
+            } else if is4K {
+                total -= 160
+            }
+        }
+
+        if !s.isDirectPlayable {
+            let gb = Double(s.videoSize ?? 0) / 1_073_741_824.0
+            if gb > 25 {
+                total -= 140
+            } else if gb > 15 && preferredQuality != .uhd4k {
+                total -= 60
+            }
+        }
+
+        if !(s.hdrTags ?? "").isEmpty {
+            total += 20
+        }
+        if s.hasEmbeddedSubHint || !s.streamSubs.isEmpty {
+            total += 35
+        }
+
+        return total
+    }
+
+    static func rank(
+        _ streams: [StreamItem],
+        preferredQuality: PreferredQualityPreset,
+        preferDirect: Bool,
+        hideLowSeed: Bool,
+        preferredBingeGroup: String? = nil,
+        excludingIds: Set<String> = []
+    ) -> [StreamItem] {
+        let filtered = streams.filter { s in
+            if excludingIds.contains(s.id) { return false }
+            if hideLowSeed && !s.isDirectPlayable && s.seeds <= 0 { return false }
+            return s.isDirectPlayable || s.magnetURI != nil
+        }
+        return filtered.sorted { a, b in
+            let sa = score(a, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup)
+            let sb = score(b, preferredQuality: preferredQuality, preferDirect: preferDirect, preferredBingeGroup: preferredBingeGroup)
+            if sa != sb { return sa > sb }
+            return a.seeds > b.seeds
+        }
+    }
+
+    static func pickBest(
+        _ streams: [StreamItem],
+        preferredQuality: PreferredQualityPreset,
+        preferDirect: Bool,
+        hideLowSeed: Bool,
+        preferredBingeGroup: String? = nil,
+        excludingIds: Set<String> = []
+    ) -> StreamItem? {
+        rank(
+            streams,
+            preferredQuality: preferredQuality,
+            preferDirect: preferDirect,
+            hideLowSeed: hideLowSeed,
+            preferredBingeGroup: preferredBingeGroup,
+            excludingIds: excludingIds
+        ).first
+    }
+}
+
+enum SubtitleLanguageMatcher {
+    static func normalizedCode(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return "" }
+        let token = lower.split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == " " }).first.map(String.init) ?? lower
+        switch token {
+        case "vi", "vie", "viet", "vietnamese":
+            return "vi"
+        case "en", "eng", "english":
+            return "en"
+        case "ko", "kor", "korean":
+            return "ko"
+        case "ja", "jpn", "japanese":
+            return "ja"
+        case "zh", "zho", "chi", "cmn", "chinese", "cht", "chs":
+            return "zh"
+        default:
+            if lower.contains("viet") { return "vi" }
+            if lower.contains("english") { return "en" }
+            if lower.contains("korean") { return "ko" }
+            if lower.contains("japanese") { return "ja" }
+            if lower.contains("chinese") { return "zh" }
+            return token
+        }
+    }
+
+    static func matches(_ itemLang: String, target: String) -> Bool {
+        let normTarget = normalizedCode(target)
+        guard !normTarget.isEmpty else { return false }
+        return normalizedCode(itemLang) == normTarget
+    }
+
+    static func languageLabel(_ code: String) -> String {
+        switch normalizedCode(code) {
+        case "auto": return "Tự động"
+        case "vi": return "Tiếng Việt"
+        case "en": return "English"
+        case "ko": return "한국어 (Hàn)"
+        case "ja": return "日本語 (Nhật)"
+        case "zh": return "中文 (Trung)"
+        case "off": return "Tắt"
+        default: return code.uppercased()
+        }
+    }
+}

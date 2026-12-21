@@ -42,6 +42,15 @@ struct PlayerView: View {
     @State private var skipSegments: [SkipSegment] = []
     @State private var autoSkippedIds: Set<String> = []
     @State private var dismissedNextEpisode = false
+    @State private var nextEpCountdown: Int? = nil
+    @State private var nextEpTimerTask: Task<Void, Never>?
+
+    // Sleep timer & auto-fallback
+    @State private var sleepTimerMode: SleepTimerOption = .off
+    @State private var sleepRemainingSec: Int = 0
+    @State private var sleepTimerTask: Task<Void, Never>?
+    @State private var failedStreamIds: Set<String> = []
+    @State private var autoFallbackAttempts = 0
 
     // Subtitles
     @State private var subtitles: [SubtitleItem] = []
@@ -75,6 +84,12 @@ struct PlayerView: View {
     private enum VerticalGestureSide {
         case brightness
         case volume
+    }
+
+    private enum SleepTimerOption: Equatable {
+        case off
+        case minutes(Int)
+        case endOfEpisode
     }
 
     private var displayTime: Double {
@@ -116,20 +131,21 @@ struct PlayerView: View {
         let extra = settings.enableDualSub ? SubtitleEngine.findCue(in: secondaryCues, at: adjustedTime) : nil
         let vi = SubtitleEngine.findCue(in: translatedCues, at: adjustedTime)
 
-        if let v = vi {
-            if settings.enableDualSub {
-                let sec = extra?.text ?? base?.text
-                if let s = sec, s != v.text {
-                    return ActiveSubtitleDisplay(primary: v.text, secondary: s)
-                }
+        func pairDisplay(_ top: String, _ bottom: String?) -> ActiveSubtitleDisplay {
+            if settings.enableDualSub, let b = bottom, !b.isEmpty, b != top {
+                return settings.swapDualSubOrder
+                    ? ActiveSubtitleDisplay(primary: b, secondary: top)
+                    : ActiveSubtitleDisplay(primary: top, secondary: b)
             }
-            return ActiveSubtitleDisplay(primary: v.text, secondary: nil)
+            return ActiveSubtitleDisplay(primary: top, secondary: nil)
+        }
+
+        if let v = vi {
+            let sec = extra?.text ?? base?.text
+            return pairDisplay(v.text, sec)
         }
         if let b = base {
-            if settings.enableDualSub, let s = extra?.text, s != b.text {
-                return ActiveSubtitleDisplay(primary: b.text, secondary: s)
-            }
-            return ActiveSubtitleDisplay(primary: b.text, secondary: nil)
+            return pairDisplay(b.text, extra?.text)
         }
         if settings.enableDualSub, let s = extra?.text {
             return ActiveSubtitleDisplay(primary: s, secondary: nil)
@@ -341,6 +357,9 @@ struct PlayerView: View {
                     saveProgress(ended: false)
                 }
                 checkAutoSkip(at: cur)
+                if sleepTimerMode == .endOfEpisode && mpvHost.duration > 30 && cur >= mpvHost.duration - 3 {
+                    triggerSleepTimerShutdown()
+                }
             }
             scheduleControlsAutoHide()
             Task { await startPlaybackFlow() }
@@ -351,6 +370,18 @@ struct PlayerView: View {
         .onChange(of: mpvHost.embeddedSubTracks) { tracks in
             if primaryCues.isEmpty && selectedEmbeddedSubId == nil && !tracks.isEmpty && settings.preferredSubLang != "off" {
                 autoSelectEmbeddedFallback(tracks)
+            }
+        }
+        .onChange(of: shouldShowNextEpisodeCard) { visible in
+            if visible {
+                startNextEpisodeCountdownIfNeeded()
+            } else {
+                cancelNextEpisodeCountdown()
+            }
+        }
+        .onChange(of: mpvHost.playbackError) { err in
+            if err != nil {
+                attemptAutoFallbackStream()
             }
         }
         .sheet(isPresented: $showAudioSheet) {
@@ -423,6 +454,18 @@ struct PlayerView: View {
                     mpvHost.selectEmbeddedSubtitle(nil)
                     secondarySubtitle = item
                     Task { await applySecondarySubtitle(item) }
+                },
+                onAutoPairSecondary: {
+                    guard let current = selectedSubtitle else { return }
+                    Task {
+                        if let pair = pickBestSecondarySubtitle(primary: current) {
+                            secondarySubtitle = pair
+                            await applySecondarySubtitle(pair)
+                        } else {
+                            secondarySubtitle = nil
+                            secondaryCues = []
+                        }
+                    }
                 }
             )
             .environmentObject(settings)
@@ -602,6 +645,45 @@ struct PlayerView: View {
 
                 Spacer()
 
+                // Sleep timer
+                Menu {
+                    Button {
+                        setSleepTimer(.off)
+                    } label: {
+                        HStack {
+                            Text("Tắt hẹn giờ")
+                            if sleepTimerMode == .off { Image(systemName: "checkmark") }
+                        }
+                    }
+                    ForEach([15, 30, 45, 60], id: \.self) { mins in
+                        Button {
+                            setSleepTimer(.minutes(mins))
+                        } label: {
+                            HStack {
+                                Text("\(mins) phút")
+                                if sleepTimerMode == .minutes(mins) { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                    Button {
+                        setSleepTimer(.endOfEpisode)
+                    } label: {
+                        HStack {
+                            Text("Hết tập này")
+                            if sleepTimerMode == .endOfEpisode { Image(systemName: "checkmark") }
+                        }
+                    }
+                } label: {
+                    Image(systemName: sleepTimerMode == .off ? "moon.zzz" : "moon.zzz.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(sleepTimerMode == .off ? .white : palette.accent)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.38))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(sleepTimerMode == .off ? Color.white.opacity(0.18) : palette.accent.opacity(0.65), lineWidth: 0.7))
+                }
+
                 // Stream switcher
                 Button {
                     showStreamSwitchSheet = true
@@ -741,6 +823,14 @@ struct PlayerView: View {
                             bottomPill(label: mpvHost.resizeMode.label, icon: mpvHost.resizeMode.iconName)
                         }
 
+                        if activeSkip == nil {
+                            Button {
+                                performRelativeSeek(85)
+                            } label: {
+                                bottomPill(label: "+85s", icon: "forward.end.fill")
+                            }
+                        }
+
                         Button {
                             showAudioSheet = true
                         } label: {
@@ -873,7 +963,8 @@ struct PlayerView: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
             }
-            Button("Phát") {
+            Button(nextEpCountdown.map { "Tự phát \($0)s" } ?? "Phát") {
+                cancelNextEpisodeCountdown()
                 switchToEpisode(ep)
             }
             .font(.caption.weight(.bold))
@@ -884,6 +975,7 @@ struct PlayerView: View {
             .clipShape(Capsule())
 
             Button {
+                cancelNextEpisodeCountdown()
                 dismissedNextEpisode = true
             } label: {
                 Image(systemName: "xmark")
@@ -978,6 +1070,106 @@ struct PlayerView: View {
         }
     }
 
+    // MARK: - Sleep Timer & Next Episode Countdown
+
+    private func setSleepTimer(_ mode: SleepTimerOption) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerMode = mode
+        switch mode {
+        case .off:
+            sleepRemainingSec = 0
+            showToast("Đã tắt hẹn giờ")
+        case .endOfEpisode:
+            sleepRemainingSec = 0
+            showToast("Sẽ tắt khi hết tập này")
+        case .minutes(let mins):
+            sleepRemainingSec = mins * 60
+            showToast("Hẹn giờ tắt sau \(mins) phút")
+            sleepTimerTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        sleepRemainingSec -= 1
+                        if sleepRemainingSec <= 0 {
+                            triggerSleepTimerShutdown()
+                        }
+                    }
+                    if sleepRemainingSec <= 0 { break }
+                }
+            }
+        }
+    }
+
+    private func triggerSleepTimerShutdown() {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerMode = .off
+        sleepRemainingSec = 0
+        showToast("Đã hết giờ hẹn tắt")
+        saveProgress(ended: false)
+        teardownPlayer()
+        dismiss()
+    }
+
+    private func startNextEpisodeCountdownIfNeeded() {
+        guard sleepTimerMode != .endOfEpisode, nextEpisode != nil, nextEpTimerTask == nil else { return }
+        nextEpCountdown = 10
+        nextEpTimerTask = Task {
+            for sec in stride(from: 9, through: 0, by: -1) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    nextEpCountdown = sec
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if let ep = nextEpisode {
+                    cancelNextEpisodeCountdown()
+                    switchToEpisode(ep)
+                }
+            }
+        }
+    }
+
+    private func cancelNextEpisodeCountdown() {
+        nextEpTimerTask?.cancel()
+        nextEpTimerTask = nil
+        nextEpCountdown = nil
+    }
+
+    private func attemptAutoFallbackStream() {
+        guard settings.autoSwitchStreamOnError, autoFallbackAttempts < 2 else { return }
+        failedStreamIds.insert(currentStream.id)
+        autoFallbackAttempts += 1
+        let targetVideoId = currentVideoId
+        let meta = request.meta
+        Task {
+            var payload: [String: Any] = [
+                "type": meta.type,
+                "id": meta.id,
+                "videoId": targetVideoId,
+                "title": meta.name
+            ]
+            if let tmdb = meta.tmdbId { payload["tmdbId"] = tmdb }
+            if let imdb = meta.imdbId { payload["imdbId"] = imdb }
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
+               let next = StreamBestMatch.pickBest(
+                   res.streams,
+                   preferredQuality: settings.preferredMaxQuality,
+                   preferDirect: settings.preferDirectStreams,
+                   hideLowSeed: settings.hideLowSeedTorrents,
+                   preferredBingeGroup: currentStream.bingeGroup,
+                   excludingIds: failedStreamIds
+               ) {
+                showToast("Nguồn lỗi — tự chuyển nguồn dự phòng...")
+                switchToStream(next)
+            }
+        }
+    }
+
     // MARK: - Live Episode / Stream switching
 
     private func switchToStream(_ newStream: StreamItem) {
@@ -993,6 +1185,9 @@ struct PlayerView: View {
     }
 
     private func switchToEpisode(_ ep: EpisodeInfo) {
+        cancelNextEpisodeCountdown()
+        failedStreamIds = []
+        autoFallbackAttempts = 0
         saveProgress(ended: true)
         if isTorrentSession {
             Task { _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self) }
@@ -1023,7 +1218,13 @@ struct PlayerView: View {
             if let tmdb = request.meta.tmdbId { payload["tmdbId"] = tmdb }
             if let imdb = request.meta.imdbId { payload["imdbId"] = imdb }
             if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
-               let best = res.streams.first(where: { $0.isDirectPlayable }) ?? res.streams.first {
+               let best = StreamBestMatch.pickBest(
+                   res.streams,
+                   preferredQuality: settings.preferredMaxQuality,
+                   preferDirect: settings.preferDirectStreams,
+                   hideLowSeed: settings.hideLowSeedTorrents,
+                   preferredBingeGroup: currentStream.bingeGroup
+               ) {
                 currentStream = best
                 await startPlaybackFlow()
             } else {
@@ -1082,6 +1283,7 @@ struct PlayerView: View {
         } catch {
             isBufferingTorrent = false
             torrentError = error.localizedDescription
+            attemptAutoFallbackStream()
         }
     }
 
@@ -1113,6 +1315,9 @@ struct PlayerView: View {
         hideControlsTask = nil
         toastTask?.cancel()
         toastTask = nil
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        cancelNextEpisodeCountdown()
         OrientationLockCoordinator.shared.setLandscapeLock(false)
         UIApplication.shared.isIdleTimerDisabled = false
         saveProgress(ended: mpvHost.duration > 0 && mpvHost.currentTime >= mpvHost.duration - 10)
@@ -1177,11 +1382,40 @@ struct PlayerView: View {
             subtitles = subRes.subtitles
             let candidates: [SubtitleItem] = {
                 var list: [SubtitleItem] = []
-                if let auto = subRes.subtitles.first(where: { $0.start }) {
-                    list.append(auto)
+                func appendUnique(_ item: SubtitleItem) {
+                    if !list.contains(where: { $0.id == item.id }) {
+                        list.append(item)
+                    }
                 }
-                for s in subRes.subtitles where !list.contains(where: { $0.id == s.id }) {
-                    list.append(s)
+                let sortedByScore = subRes.subtitles.sorted {
+                    if $0.isHashMatch != $1.isHashMatch { return $0.isHashMatch && !$1.isHashMatch }
+                    return $0.score > $1.score
+                }
+                // 1) Exact match with user's preferred primary language
+                for s in sortedByScore where SubtitleLanguageMatcher.matches(s.lang, target: settings.preferredSubLang) {
+                    appendUnique(s)
+                    if list.count >= 2 { break }
+                }
+                // 2) Core auto-selected candidate
+                if let auto = subRes.subtitles.first(where: { $0.start }) {
+                    appendUnique(auto)
+                }
+                // 3) If translating to Vietnamese, prefer clean English or secondary language as source
+                if settings.preferredSubLang == "vi" && settings.enableAISubTranslate {
+                    for s in sortedByScore where SubtitleLanguageMatcher.matches(s.lang, target: "en") {
+                        appendUnique(s)
+                        if list.count >= 4 { break }
+                    }
+                    if settings.preferredSecondarySubLang != "auto" && settings.preferredSecondarySubLang != "off" {
+                        for s in sortedByScore where SubtitleLanguageMatcher.matches(s.lang, target: settings.preferredSecondarySubLang) {
+                            appendUnique(s)
+                            if list.count >= 4 { break }
+                        }
+                    }
+                }
+                // 4) Remaining top-scored subtitles
+                for s in sortedByScore {
+                    appendUnique(s)
                     if list.count >= 4 { break }
                 }
                 return list
@@ -1230,13 +1464,35 @@ struct PlayerView: View {
     }
 
     private func isVietnameseSub(_ item: SubtitleItem) -> Bool {
-        let normLang = item.lang.lowercased()
-        return normLang.hasPrefix("vi") || normLang.contains("viet")
+        SubtitleLanguageMatcher.matches(item.lang, target: "vi")
     }
 
     private func isEnglishSub(_ item: SubtitleItem) -> Bool {
-        let normLang = item.lang.lowercased()
-        return normLang == "en" || normLang.hasPrefix("en-") || normLang.hasPrefix("en_") || normLang == "eng" || normLang.contains("english")
+        SubtitleLanguageMatcher.matches(item.lang, target: "en")
+    }
+
+    private func pickBestSecondarySubtitle(primary: SubtitleItem) -> SubtitleItem? {
+        guard settings.enableDualSub, settings.preferredSecondarySubLang != "off" else { return nil }
+        let primaryCode = SubtitleLanguageMatcher.normalizedCode(primary.lang)
+        let pool = subtitles
+            .filter { $0.id != primary.id && SubtitleLanguageMatcher.normalizedCode($0.lang) != primaryCode }
+            .sorted {
+                if $0.isHashMatch != $1.isHashMatch { return $0.isHashMatch && !$1.isHashMatch }
+                return $0.score > $1.score
+            }
+        guard !pool.isEmpty else { return nil }
+
+        let target = settings.preferredSecondarySubLang
+        if target != "auto" {
+            if let exact = pool.first(where: { SubtitleLanguageMatcher.matches($0.lang, target: target) }) {
+                return exact
+            }
+        }
+        // Smart auto pairing: EN <-> VI, or any other language -> EN, then highest-scored fallback
+        if primaryCode == "en" {
+            return pool.first(where: { isVietnameseSub($0) }) ?? pool.first
+        }
+        return pool.first(where: { isEnglishSub($0) }) ?? pool.first
     }
 
     private func applySecondarySubtitle(_ item: SubtitleItem?) async {
@@ -1281,12 +1537,14 @@ struct PlayerView: View {
             subtitleStatusMessage = "Đã tải \(parsed.count) dòng phụ đề"
 
             let isVi = isVietnameseSub(item)
-            if isVi {
+            let matchesPreferred = SubtitleLanguageMatcher.matches(item.lang, target: settings.preferredSubLang)
+            if isVi || (matchesPreferred && settings.preferredSubLang != "vi") {
                 if settings.enableDualSub && autoPairSecondary {
-                    if let currentSec = secondarySubtitle, currentSec.id != item.id, !isVietnameseSub(currentSec) {
+                    if let currentSec = secondarySubtitle,
+                       currentSec.id != item.id,
+                       SubtitleLanguageMatcher.normalizedCode(currentSec.lang) != SubtitleLanguageMatcher.normalizedCode(item.lang) {
                         // Keep existing secondary subtitle
-                    } else if let pair = subtitles.first(where: { $0.id != item.id && isEnglishSub($0) })
-                        ?? subtitles.first(where: { $0.id != item.id && !isVietnameseSub($0) }) {
+                    } else if let pair = pickBestSecondarySubtitle(primary: item) {
                         secondarySubtitle = pair
                         await applySecondarySubtitle(pair)
                     }
@@ -1314,6 +1572,19 @@ struct PlayerView: View {
                         subtitleStatusMessage = "Đã dịch AI ngữ cảnh (\(result.cues.count) dòng)"
                     } else {
                         subtitleStatusMessage = "Đã dịch nhanh GTX (\(result.cues.count) dòng)"
+                    }
+                    // If user asked for a specific secondary language different from the translated source (e.g. EN while translating KO -> VI), auto-pair it
+                    if settings.enableDualSub && autoPairSecondary {
+                        let targetSec = settings.preferredSecondarySubLang
+                        if targetSec == "off" {
+                            secondarySubtitle = nil
+                            secondaryCues = []
+                        } else if targetSec != "auto" && !SubtitleLanguageMatcher.matches(item.lang, target: targetSec) {
+                            if let pair = pickBestSecondarySubtitle(primary: item) {
+                                secondarySubtitle = pair
+                                await applySecondarySubtitle(pair)
+                            }
+                        }
                     }
                 }
             }
@@ -1654,6 +1925,7 @@ private struct InPlayerStreamSwitcherSheet: View {
                                 stream: s,
                                 palette: palette,
                                 preferredExternal: settings.externalPlayer,
+                                isBestMatch: s.id == streams.first?.id,
                                 onPlay: { onSelect(s) },
                                 onOpenExternal: { app in
                                     if let raw = s.url, let ext = app.buildURL(for: raw) {
@@ -1692,7 +1964,12 @@ private struct InPlayerStreamSwitcherSheet: View {
             if let tmdb = meta.tmdbId { payload["tmdbId"] = tmdb }
             if let imdb = meta.imdbId { payload["imdbId"] = imdb }
             if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self) {
-                streams = res.streams
+                streams = StreamBestMatch.rank(
+                    res.streams,
+                    preferredQuality: settings.preferredMaxQuality,
+                    preferDirect: settings.preferDirectStreams,
+                    hideLowSeed: settings.hideLowSeedTorrents
+                )
             }
             isLoading = false
         }
@@ -1712,6 +1989,7 @@ private struct SubtitleSettingsSheet: View {
     let onSelectEmbedded: (Int?) -> Void
     let onSelect: (SubtitleItem?) -> Void
     let onSelectSecondary: (SubtitleItem?) -> Void
+    let onAutoPairSecondary: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1720,7 +1998,30 @@ private struct SubtitleSettingsSheet: View {
         NavigationStack {
             List {
                 Section("Tùy chỉnh phụ đề") {
+                    Picker("Ngôn ngữ chính (Dòng 1)", selection: $settings.preferredSubLang) {
+                        Text("Tiếng Việt").tag("vi")
+                        Text("English").tag("en")
+                        Text("한국어 (Hàn)").tag("ko")
+                        Text("日本語 (Nhật)").tag("ja")
+                        Text("中文 (Trung)").tag("zh")
+                        Text("Tắt mặc định").tag("off")
+                    }
                     Toggle("Phụ đề song ngữ (Dual Sub)", isOn: $settings.enableDualSub)
+                    if settings.enableDualSub {
+                        Picker("Ngôn ngữ phụ Dual Sub (Dòng 2)", selection: $settings.preferredSecondarySubLang) {
+                            Text("Tự động (Ưu tiên EN)").tag("auto")
+                            Text("English").tag("en")
+                            Text("Tiếng Việt").tag("vi")
+                            Text("한국어 (Hàn)").tag("ko")
+                            Text("日本語 (Nhật)").tag("ja")
+                            Text("中文 (Trung)").tag("zh")
+                            Text("Không tự chọn").tag("off")
+                        }
+                        .onChange(of: settings.preferredSecondarySubLang) { _ in
+                            onAutoPairSecondary()
+                        }
+                        Toggle("Đảo vị trí dòng trên / dưới", isOn: $settings.swapDualSubOrder)
+                    }
                     Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $settings.enableAISubTranslate)
 
                     VStack(alignment: .leading) {

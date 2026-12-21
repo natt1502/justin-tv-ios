@@ -1,6 +1,12 @@
-# PROGRESS — Justin TV (`v3.9.3` Android TV · `v2.3.0` iOS Native)
+# PROGRESS — Justin TV (`v3.9.3` Android TV · `v2.4.0` iOS Native)
 
 ## Trạng thái hiện tại — iOS Native (`2026-12-21`)
+- **Bản `Justin TV iOS v2.4.0` (build `240`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Best Match Auto Stream, Auto Dual Sub, Sleep Timer & Thương hiệu Justin:**
+  - **Đổi toàn bộ chữ giao diện `Nuvio` → `Justin` (`AppSettings.swift`, `SettingsView.swift`, `SettingsSubpages.swift`):** Thanh nổi Justin, Bảng màu chủ đề Justin, Cử chỉ cảm ứng Justin.
+  - **Auto chọn nguồn ngon nhất Best Match & tự chuyển dự phòng (`Models.swift`, `DetailView.swift`, `PlayerView.swift`, `AppSettings.swift`):** Thêm `StreamBestMatch` chấm điểm thông minh (Direct/HLS, độ phân giải ưu tiên `Tự động / 4K HDR / 1080p / 720p`, số seed, `bingeGroup` nối mạch tập phim bộ, phạt file torrent quá nặng), huy hiệu `BEST MATCH`, mặc định bật `autoPlayBestStream`, và tự động đổi sang nguồn dự phòng (tối đa 2 lần) khi lỗi phát.
+  - **Auto chọn ngôn ngữ Dual Sub & đảo dòng (`Models.swift`, `SettingsSubpages.swift`, `PlayerView.swift`):** Thêm `SubtitleLanguageMatcher`, mở rộng ngôn ngữ chính (`vi/en/ko/ja/zh/off`) & phụ Dual Sub (`auto/en/vi/ko/ja/zh/off`), tự ghép cặp thông minh (`EN ↔ VI`, `khác → EN`), và nút đảo vị trí dòng trên/dưới kèm xem trước trực tiếp.
+  - **Tính năng rạp phim thiết yếu (`DetailView.swift`, `PlayerView.swift`):** Hẹn giờ tắt (`Sleep Timer`: 15/30/45/60 phút / Hết tập này), đếm ngược tự chuyển tập tiếp theo 10s, nút tua nhanh `+85s` bỏ qua mở đầu thủ công, `ShareLink` chia sẻ phim, và menu nhấn giữ từng tập phim (`Best Match` / `Chọn nguồn thủ công`).
+- **Lịch sử iOS trước đó (`v2.3.0`, build `230`):**
 - **Bản `Justin TV iOS v2.3.0` (build `230`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Dịch AI Vietsub Ngữ Cảnh (Xưng hô chuẩn phim):**
   - **Lõi dịch AI ngữ cảnh chung (`rust-core/src/translator.rs`, `rust-core/src/runtime.rs`):** Thêm `AiTranslatorConfig` hỗ trợ **Gemini** (`gemini-3.5-flash-lite` Free Tier qua header `x-goog-api-key`), **Groq**, **OpenRouter**, **OpenAI-compatible** với prompt biên dịch phụ đề phim theo từng lô 30 câu + ngữ cảnh 4 câu trước (`[PREVIOUS CONTEXT]`) để giữ nhất quán đại từ xưng hô (`anh/em`, `tao/mày`, `con/bố`, `cậu/tớ`...). Tự động fallback sang Google Translate GTX nếu thiếu key, key lỗi `401/403`, hoặc hết quota; thêm lệnh `ai_sub_test`.
   - **Sửa lỗi nối dòng `parse_sub_cues`:** Bỏ kiểu nối `" / "` làm vỡ câu ở cả GTX và LLM; gộp câu 1 người nói bằng dấu cách và giữ xuống dòng chỉ khi thoại 2 người (`-`, `–`, `—`).

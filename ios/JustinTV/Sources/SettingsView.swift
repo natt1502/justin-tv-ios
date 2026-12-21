@@ -26,11 +26,11 @@ enum SettingsRoute: String, Hashable, Identifiable, CaseIterable {
     var subtitle: String {
         switch self {
         case .account: return "Stremio Auth, đồng bộ thư viện & tiến độ"
-        case .appearance: return "8 chủ đề Nuvio, OLED, thanh nổi, cỡ poster"
+        case .appearance: return "8 chủ đề Justin, OLED, thanh nổi, cỡ poster"
         case .player: return "Bước tua, giữ 2x, vuốt sáng/âm lượng, tự bỏ qua"
         case .videoAudio: return "VideoToolbox, HDR Tone Map, EQ, tăng âm lượng"
-        case .subtitles: return "Dual Sub, dịch AI, màu sắc, cỡ chữ, độ trễ sync"
-        case .streamsAddons: return "Ưu tiên Direct, ẩn 0 seed, app ngoài, Add-ons"
+        case .subtitles: return "Auto Dual Sub, dịch AI ngữ cảnh, cỡ chữ, độ trễ sync"
+        case .streamsAddons: return "Auto Best Match, chất lượng ưu tiên, Add-ons"
         case .system: return "Ngôn ngữ app, xóa cache, phiên bản, AltStore"
         }
     }

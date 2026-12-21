@@ -92,7 +92,7 @@ struct AppearanceSettingsPage: View {
         let palette = settings.palette
 
         Form {
-            Section("Bảng màu chủ đề Nuvio") {
+            Section("Bảng màu chủ đề Justin") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 12)], spacing: 14) {
                     ForEach(NuvioThemePreset.allCases) { preset in
                         let selected = settings.themePreset == preset
@@ -223,7 +223,7 @@ struct PlayerSettingsPage: View {
                 }
             }
 
-            Section("Cử chỉ cảm ứng (kiểu Nuvio)") {
+            Section("Cử chỉ cảm ứng Justin") {
                 Toggle("Vuốt dọc chỉnh sáng / âm lượng", isOn: $settings.touchGesturesEnabled)
                 Toggle("Nhấn giữ màn hình để tua nhanh", isOn: $settings.holdToSpeedEnabled)
                 if settings.holdToSpeedEnabled {
@@ -368,13 +368,19 @@ struct SubtitleAppearancePage: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
                     VStack(spacing: 3) {
-                        Text("Xin chào, đây là phụ đề tiếng Việt!")
+                        let primaryLine = settings.swapDualSubOrder && settings.enableDualSub
+                            ? "Hello, this is the secondary subtitle line."
+                            : "Xin chào, đây là phụ đề tiếng Việt!"
+                        let secondaryLine = settings.swapDualSubOrder
+                            ? "Xin chào, đây là phụ đề tiếng Việt!"
+                            : "Hello, this is the secondary subtitle line."
+                        Text(primaryLine)
                             .font(.system(size: min(settings.subFontSize, 24), weight: settings.subBold ? .semibold : .regular))
                             .foregroundColor(Color(hex: settings.subTextColorHex))
                             .multilineTextAlignment(.center)
                             .shadow(color: settings.subShadowEnabled ? .black : .clear, radius: 3, x: 0, y: 1)
                         if settings.enableDualSub {
-                            Text("Hello, this is the secondary subtitle line.")
+                            Text(secondaryLine)
                                 .font(.system(size: max(11, min(settings.subFontSize, 24) - 4), weight: .regular))
                                 .foregroundColor(Color(hex: settings.subSecondaryColorHex))
                                 .multilineTextAlignment(.center)
@@ -389,13 +395,28 @@ struct SubtitleAppearancePage: View {
                 }
             }
 
-            Section("Ngôn ngữ & Dịch AI") {
-                Picker("Ngôn ngữ phụ đề ưu tiên", selection: $settings.preferredSubLang) {
+            Section("Ngôn ngữ & Dual Sub tự động") {
+                Picker("Ngôn ngữ phụ đề chính (Dòng 1)", selection: $settings.preferredSubLang) {
                     Text("Tiếng Việt").tag("vi")
                     Text("English").tag("en")
+                    Text("한국어 (Hàn)").tag("ko")
+                    Text("日本語 (Nhật)").tag("ja")
+                    Text("中文 (Trung)").tag("zh")
                     Text("Tắt mặc định").tag("off")
                 }
                 Toggle("Phụ đề song ngữ (Dual Sub)", isOn: $settings.enableDualSub)
+                if settings.enableDualSub {
+                    Picker("Ngôn ngữ phụ Dual Sub (Dòng 2)", selection: $settings.preferredSecondarySubLang) {
+                        Text("Tự động (Ưu tiên English)").tag("auto")
+                        Text("English").tag("en")
+                        Text("Tiếng Việt").tag("vi")
+                        Text("한국어 (Hàn)").tag("ko")
+                        Text("日本語 (Nhật)").tag("ja")
+                        Text("中文 (Trung)").tag("zh")
+                        Text("Không tự chọn").tag("off")
+                    }
+                    Toggle("Đảo vị trí dòng trên / dưới (Dual Sub)", isOn: $settings.swapDualSubOrder)
+                }
                 Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $settings.enableAISubTranslate)
             }
 
@@ -623,10 +644,16 @@ struct StreamsAddonsSettingsPage: View {
         let palette = settings.palette
 
         Form {
-            Section("Tùy chọn nguồn phát") {
+            Section("Tùy chọn nguồn phát (Best Match)") {
+                Toggle("Tự chọn & phát nguồn ngon nhất (Best Match)", isOn: $settings.autoPlayBestStream)
+                Picker("Chất lượng ưu tiên Best Match", selection: $settings.preferredMaxQuality) {
+                    ForEach(PreferredQualityPreset.allCases) { preset in
+                        Text(preset.label).tag(preset)
+                    }
+                }
+                Toggle("Tự chuyển nguồn dự phòng khi lỗi", isOn: $settings.autoSwitchStreamOnError)
                 Toggle("Ưu tiên nguồn Direct / HLS lên đầu", isOn: $settings.preferDirectStreams)
                 Toggle("Ẩn Torrent 0 seed (không người chia sẻ)", isOn: $settings.hideLowSeedTorrents)
-                Toggle("Tự phát nguồn tốt nhất (bỏ qua chọn)", isOn: $settings.autoPlayBestStream)
                 Picker("Trình phát ngoài (nguồn Direct)", selection: $settings.externalPlayer) {
                     ForEach(ExternalPlayerApp.allCases) { app in
                         Text(app.label).tag(app)

@@ -9,7 +9,7 @@ enum NavBarStyle: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .floating: return "Thanh nổi Nuvio"
+        case .floating: return "Thanh nổi Justin"
         case .classic: return "TabBar chuẩn iOS"
         }
     }
@@ -132,6 +132,24 @@ enum AISubStylePreset: String, CaseIterable, Identifiable {
         case .natural: return "Tự nhiên (Netflix)"
         case .casual: return "Thân mật / Đời thường"
         case .formal: return "Lịch sự / Trang trọng"
+        }
+    }
+}
+
+enum PreferredQualityPreset: String, CaseIterable, Identifiable {
+    case auto
+    case uhd4k
+    case fhd1080
+    case hd720
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Tự động (Cân bằng tốt nhất)"
+        case .uhd4k: return "Ưu tiên 4K HDR"
+        case .fhd1080: return "Ưu tiên 1080p mượt"
+        case .hd720: return "Tiết kiệm mạng (720p)"
         }
     }
 }
@@ -289,6 +307,12 @@ final class AppSettings: ObservableObject {
     @Published var preferredSubLang: String {
         didSet { save(preferredSubLang, "preferredSubLang") }
     }
+    @Published var preferredSecondarySubLang: String {
+        didSet { save(preferredSecondarySubLang, "preferredSecondarySubLang") }
+    }
+    @Published var swapDualSubOrder: Bool {
+        didSet { save(swapDualSubOrder, "swapDualSubOrder") }
+    }
     @Published var enableDualSub: Bool {
         didSet { save(enableDualSub, "enableDualSub") }
     }
@@ -354,6 +378,12 @@ final class AppSettings: ObservableObject {
     @Published var autoPlayBestStream: Bool {
         didSet { save(autoPlayBestStream, "autoPlayBestStream") }
     }
+    @Published var preferredMaxQuality: PreferredQualityPreset {
+        didSet { save(preferredMaxQuality.rawValue, "preferredMaxQuality") }
+    }
+    @Published var autoSwitchStreamOnError: Bool {
+        didSet { save(autoSwitchStreamOnError, "autoSwitchStreamOnError") }
+    }
     @Published var externalPlayer: ExternalPlayerApp {
         didSet { save(externalPlayer.rawValue, "externalPlayer") }
     }
@@ -418,6 +448,8 @@ final class AppSettings: ObservableObject {
         audioDelaySec = dbl("audioDelaySec", 0)
 
         preferredSubLang = str("preferredSubLang", "vi")
+        preferredSecondarySubLang = str("preferredSecondarySubLang", "auto")
+        swapDualSubOrder = bool("swapDualSubOrder", false)
         enableDualSub = bool("enableDualSub", true)
         enableAISubTranslate = bool("enableAISubTranslate", true)
         subFontSize = dbl("subFontSize", 18)
@@ -436,7 +468,9 @@ final class AppSettings: ObservableObject {
 
         preferDirectStreams = bool("preferDirectStreams", true)
         hideLowSeedTorrents = bool("hideLowSeedTorrents", false)
-        autoPlayBestStream = bool("autoPlayBestStream", false)
+        autoPlayBestStream = bool("autoPlayBestStream", true)
+        preferredMaxQuality = PreferredQualityPreset(rawValue: str("preferredMaxQuality", "auto")) ?? .auto
+        autoSwitchStreamOnError = bool("autoSwitchStreamOnError", true)
         externalPlayer = ExternalPlayerApp(rawValue: str("externalPlayer", "none")) ?? .none
         recentSearches = d.stringArray(forKey: "jt_set_recentSearches") ?? []
     }
@@ -509,6 +543,8 @@ final class AppSettings: ObservableObject {
         audioDelaySec = 0
 
         preferredSubLang = "vi"
+        preferredSecondarySubLang = "auto"
+        swapDualSubOrder = false
         enableDualSub = true
         enableAISubTranslate = true
         subFontSize = 18
@@ -526,7 +562,9 @@ final class AppSettings: ObservableObject {
 
         preferDirectStreams = true
         hideLowSeedTorrents = false
-        autoPlayBestStream = false
+        autoPlayBestStream = true
+        preferredMaxQuality = .auto
+        autoSwitchStreamOnError = true
         externalPlayer = .none
     }
 

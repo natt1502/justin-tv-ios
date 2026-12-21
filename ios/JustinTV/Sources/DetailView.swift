@@ -313,28 +313,45 @@ struct DetailView: View {
                     .buttonStyle(.plain)
                 }
 
-                if settings.autoPlayBestStream {
-                    Button {
-                        openStreamPicker(d)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "list.bullet")
-                                .font(.caption.weight(.semibold))
-                            Text("Nguồn")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(palette.surfaceElevated)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(palette.borderSubtle, lineWidth: 0.8)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Button {
+                    openStreamPicker(d)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "list.bullet")
+                            .font(.caption.weight(.semibold))
+                        Text("Nguồn")
+                            .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.plain)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(palette.surfaceElevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.borderSubtle, lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+
+                ShareLink(item: shareText(for: d)) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                        Text("Chia sẻ")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(palette.surfaceElevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.borderSubtle, lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -388,11 +405,7 @@ struct DetailView: View {
             LazyVStack(spacing: 10) {
                 ForEach(filteredEpisodes) { ep in
                     Button {
-                        pickerTarget = StreamPickerTarget(
-                            detail: d,
-                            videoId: ep.id,
-                            title: "\(d.name) • S\(ep.season)E\(ep.episode)"
-                        )
+                        launchEpisodePlay(d, ep: ep)
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
@@ -481,6 +494,22 @@ struct DetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            launchEpisodePlay(d, ep: ep, forceBestMatch: true)
+                        } label: {
+                            Label("Phát nguồn tốt nhất (Best Match)", systemImage: "sparkles")
+                        }
+                        Button {
+                            pickerTarget = StreamPickerTarget(
+                                detail: d,
+                                videoId: ep.id,
+                                title: "\(d.name) • S\(ep.season)E\(ep.episode)"
+                            )
+                        } label: {
+                            Label("Chọn nguồn phát thủ công", systemImage: "list.bullet")
+                        }
+                    }
                     .padding(.horizontal, 16)
                 }
             }
@@ -537,17 +566,50 @@ struct DetailView: View {
         }
     }
 
-    private func pickBestStream(_ streams: [StreamItem]) -> StreamItem? {
-        let filtered = streams.filter { stream in
-            if settings.hideLowSeedTorrents && !stream.isDirectPlayable && stream.seeds <= 0 {
-                return false
+    private func shareText(for d: MetaDetail) -> String {
+        if let imdb = d.imdbId, !imdb.isEmpty {
+            return "\(d.name) — https://www.imdb.com/title/\(imdb)/"
+        }
+        return d.name
+    }
+
+    private func launchEpisodePlay(_ d: MetaDetail, ep: EpisodeInfo, forceBestMatch: Bool = false) {
+        let target = StreamPickerTarget(
+            detail: d,
+            videoId: ep.id,
+            title: "\(d.name) • S\(ep.season)E\(ep.episode)"
+        )
+        guard forceBestMatch || settings.autoPlayBestStream else {
+            pickerTarget = target
+            return
+        }
+        Task {
+            isAutoPlaying = true
+            defer { isAutoPlaying = false }
+            var payload: [String: Any] = [
+                "type": d.type,
+                "id": d.id,
+                "videoId": ep.id,
+                "title": d.name
+            ]
+            if let tmdb = d.tmdbId { payload["tmdbId"] = tmdb }
+            if let imdb = d.imdbId { payload["imdbId"] = imdb }
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
+               let best = pickBestStream(res.streams) {
+                launchPlayer(target: target, stream: best)
+            } else {
+                pickerTarget = target
             }
-            return stream.isDirectPlayable || stream.magnetURI != nil
         }
-        if settings.preferDirectStreams, let direct = filtered.first(where: { $0.isDirectPlayable }) {
-            return direct
-        }
-        return filtered.first
+    }
+
+    private func pickBestStream(_ streams: [StreamItem]) -> StreamItem? {
+        StreamBestMatch.pickBest(
+            streams,
+            preferredQuality: settings.preferredMaxQuality,
+            preferDirect: settings.preferDirectStreams,
+            hideLowSeed: settings.hideLowSeedTorrents
+        )
     }
 
     private func launchPlayer(target: StreamPickerTarget, stream: StreamItem) {
@@ -642,7 +704,7 @@ private struct StreamPickerSheet: View {
     @State private var copiedHint = false
 
     private var displayedStreams: [StreamItem] {
-        var list = streams.filter { s in
+        let list = streams.filter { s in
             if settings.hideLowSeedTorrents && !s.isDirectPlayable && s.seeds <= 0 {
                 return false
             }
@@ -654,12 +716,12 @@ private struct StreamPickerSheet: View {
             case .fhd: return s.quality.contains("1080") || s.resolutionPx == 1080
             }
         }
-        if settings.preferDirectStreams {
-            let direct = list.filter { $0.isDirectPlayable }
-            let rest = list.filter { !$0.isDirectPlayable }
-            list = direct + rest
-        }
-        return list
+        return StreamBestMatch.rank(
+            list,
+            preferredQuality: settings.preferredMaxQuality,
+            preferDirect: settings.preferDirectStreams,
+            hideLowSeed: settings.hideLowSeedTorrents
+        )
     }
 
     var body: some View {
@@ -732,6 +794,7 @@ private struct StreamPickerSheet: View {
                                     stream: stream,
                                     palette: palette,
                                     preferredExternal: settings.externalPlayer,
+                                    isBestMatch: stream.id == displayedStreams.first?.id,
                                     onPlay: {
                                         if stream.isDirectPlayable || stream.magnetURI != nil {
                                             onPlayDirect(stream)
@@ -809,6 +872,7 @@ struct StreamRowView: View {
     let stream: StreamItem
     let palette: NuvioPalette
     let preferredExternal: ExternalPlayerApp
+    var isBestMatch: Bool = false
     let onPlay: () -> Void
     let onOpenExternal: (ExternalPlayerApp) -> Void
     let onCopyMagnet: () -> Void
@@ -835,6 +899,20 @@ struct StreamRowView: View {
                         .background(qualityColor)
                         .foregroundColor(stream.quality.uppercased().contains("4K") ? .black : .white)
                         .clipShape(Capsule())
+
+                    if isBestMatch {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("BEST MATCH")
+                                .font(.system(size: 8.5, weight: .black))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(palette.accentGradient)
+                        .foregroundColor(palette.onAccent)
+                        .clipShape(Capsule())
+                    }
 
                     if let hdr = stream.hdrTags, !hdr.isEmpty {
                         Text(hdr)
