@@ -1,13 +1,24 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import VLCKit
 
 struct PlayerView: View {
     let request: PlayerLaunchRequest
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    @State private var player: AVPlayer?
+    @State private var avPlayer: AVPlayer?
+    @StateObject private var vlcController = VLCPlayerController()
+
+    @State private var resolvedURL: URL?
+    @State private var usingVLC = false
+    @State private var isTorrentSession = false
+    @State private var torrentStatusText = ""
+    @State private var torrentError: String?
+    @State private var isBufferingTorrent = false
+    @State private var statsTask: Task<Void, Never>?
+
     @State private var isPlaying = true
     @State private var showControls = true
     @State private var currentTime: Double = 0
@@ -27,6 +38,7 @@ struct PlayerView: View {
     @State private var subBottomOffset: Double = 46
     @State private var showSubSheet = false
     @State private var lastProgressSaveAt: Double = 0
+    @State private var resolvedFilename: String?
 
     private var activeSkip: SkipSegment? {
         skipSegments.first { currentTime >= $0.start && currentTime < ($0.end - 1) }
@@ -51,7 +63,15 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if let player = player {
+            if usingVLC, resolvedURL != nil {
+                VLCPlayerSurface(controller: vlcController)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showControls.toggle()
+                        }
+                    }
+            } else if let player = avPlayer {
                 AVPlayerLayerView(player: player)
                     .ignoresSafeArea()
                     .onTapGesture {
@@ -59,10 +79,41 @@ struct PlayerView: View {
                             showControls.toggle()
                         }
                     }
-            } else {
-                ProgressView("Đang mở luồng phát...")
+            }
+
+            if let err = torrentError {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.largeTitle)
+                        .foregroundColor(.orange)
+                    Text(err)
+                        .font(.callout)
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button("Đóng") {
+                        teardownPlayer()
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
                     .tint(JTTheme.accent)
-                    .foregroundColor(.white)
+                }
+            } else if isBufferingTorrent || (resolvedURL == nil) || (usingVLC && vlcController.isBuffering) {
+                VStack(spacing: 12) {
+                    if !torrentStatusText.isEmpty {
+                        Text(torrentStatusText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.65))
+                            .clipShape(Capsule())
+                    }
+                    ProgressView()
+                        .tint(JTTheme.accent)
+                        .scaleEffect(1.25)
+                }
+                .allowsHitTesting(false)
             }
 
             if let sub = activeSubDisplay {
@@ -120,9 +171,12 @@ struct PlayerView: View {
             }
         }
         .statusBarHidden(true)
-        .onAppear { setupPlayer() }
+        .onAppear {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            Task { await startPlaybackFlow() }
+        }
         .onDisappear { teardownPlayer() }
-        .task { await loadMetadataAndSubtitles() }
         .sheet(isPresented: $showSubSheet) {
             SubtitleSettingsSheet(
                 subtitles: subtitles,
@@ -157,9 +211,15 @@ struct PlayerView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text("\(request.stream.quality) · \(request.stream.provider)")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.75))
+                    HStack(spacing: 6) {
+                        Text("\(request.stream.quality) · \(request.stream.provider)")
+                        if isTorrentSession && !torrentStatusText.isEmpty {
+                            Text("· \(torrentStatusText)")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
                 }
                 Spacer()
 
@@ -245,19 +305,92 @@ struct PlayerView: View {
         )
     }
 
-    private func setupPlayer() {
-        guard let rawUrl = request.stream.url, let url = URL(string: rawUrl) else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+    private func startPlaybackFlow() async {
+        resolvedFilename = request.stream.filename
+        if request.stream.isDirectPlayable, let raw = request.stream.url, let url = URL(string: raw) {
+            let lower = raw.lowercased()
+            let needsVLC = lower.contains(".mkv") || lower.contains(".avi") || lower.contains(".wmv")
+            resolvedURL = url
+            usingVLC = needsVLC
+            if needsVLC {
+                startVLC(url: url, headers: request.stream.headers)
+            } else {
+                startAVPlayer(url: url, headers: request.stream.headers)
+            }
+            await loadMetadataAndSubtitles()
+            return
+        }
 
+        guard request.stream.magnetURI != nil || !(request.stream.infoHash ?? "").isEmpty else {
+            torrentError = "Nguồn phát không có URL hoặc InfoHash hợp lệ."
+            return
+        }
+
+        isTorrentSession = true
+        isBufferingTorrent = true
+        torrentStatusText = "Đang kết nối P2P & lấy metadata..."
+        startStatsPolling()
+
+        var payload: [String: Any] = [
+            "infoHash": request.stream.infoHash ?? "",
+            "trackers": request.stream.trackers
+        ]
+        if let mag = request.stream.magnetURI { payload["magnet"] = mag }
+        if let fi = request.stream.fileIdx, fi >= 0 { payload["fileIdx"] = fi }
+
+        do {
+            let started = try await JustinCoreBridge.shared.call(
+                "torrent_start",
+                payload: payload,
+                as: TorrentStartResponse.self
+            )
+            guard let url = URL(string: started.url) else {
+                torrentError = "Không tạo được URL phát nội bộ."
+                isBufferingTorrent = false
+                return
+            }
+            resolvedFilename = started.filename
+            resolvedURL = url
+            usingVLC = true
+            isBufferingTorrent = false
+            startVLC(url: url, headers: [:])
+            await loadMetadataAndSubtitles()
+        } catch {
+            isBufferingTorrent = false
+            torrentError = error.localizedDescription
+        }
+    }
+
+    private func startStatsPolling() {
+        statsTask?.cancel()
+        statsTask = Task {
+            while !Task.isCancelled {
+                if let st = try? await JustinCoreBridge.shared.call("torrent_stats", as: TorrentStatsResponse.self), st.active {
+                    let mbps = Double(st.downBytesPerSec) / 1_048_576.0
+                    let count = max(st.peers, st.seeds)
+                    await MainActor.run {
+                        if st.state == "initializing" {
+                            torrentStatusText = "Đang lấy metadata P2P..."
+                        } else {
+                            let speedStr = String(format: "%.1f MB/s", mbps).replacingOccurrences(of: ".", with: ",")
+                            torrentStatusText = "\(count) nguồn chia sẻ · \(speedStr)"
+                        }
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func startAVPlayer(url: URL, headers: [String: String]) {
         var options: [String: Any] = [:]
-        if !request.stream.headers.isEmpty {
-            options["AVURLAssetHTTPHeaderFieldsKey"] = request.stream.headers
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
         }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         let p = AVPlayer(playerItem: item)
-        self.player = p
+        avPlayer = p
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
@@ -269,10 +402,7 @@ struct PlayerView: View {
                 let dSec = CMTimeGetSeconds(dur)
                 if dSec.isFinite && dSec > 0 { duration = dSec }
             }
-            if currentTime - lastProgressSaveAt >= 15 {
-                lastProgressSaveAt = currentTime
-                saveProgress(ended: false)
-            }
+            maybeSavePeriodicProgress()
         }
 
         if request.startPositionSec > 3 {
@@ -282,29 +412,68 @@ struct PlayerView: View {
         isPlaying = true
     }
 
+    private func startVLC(url: URL, headers: [String: String]) {
+        vlcController.onTimeUpdate = { cur, dur in
+            if !isScrubbing {
+                currentTime = cur
+            }
+            if dur > 0 {
+                duration = dur
+            }
+            maybeSavePeriodicProgress()
+        }
+        vlcController.onPlayingChange = { playing in
+            isPlaying = playing
+        }
+        vlcController.play(url: url, headers: headers, startSeconds: request.startPositionSec)
+        isPlaying = true
+    }
+
+    private func maybeSavePeriodicProgress() {
+        if currentTime - lastProgressSaveAt >= 15 {
+            lastProgressSaveAt = currentTime
+            saveProgress(ended: false)
+        }
+    }
+
     private func teardownPlayer() {
+        statsTask?.cancel()
+        statsTask = nil
         saveProgress(ended: duration > 0 && currentTime >= duration - 10)
-        if let obs = timeObserver, let p = player {
+        if let obs = timeObserver, let p = avPlayer {
             p.removeTimeObserver(obs)
         }
         timeObserver = nil
-        player?.pause()
-        player = nil
+        avPlayer?.pause()
+        avPlayer = nil
+        vlcController.stop()
+        if isTorrentSession {
+            Task {
+                _ = try? await JustinCoreBridge.shared.call("torrent_stop", as: TorrentStopResponse.self)
+            }
+        }
     }
 
     private func togglePlayPause() {
-        guard let p = player else { return }
-        if isPlaying {
-            p.pause()
-            isPlaying = false
-        } else {
-            p.play()
-            isPlaying = true
+        if usingVLC {
+            vlcController.togglePlayPause()
+        } else if let p = avPlayer {
+            if isPlaying {
+                p.pause()
+                isPlaying = false
+            } else {
+                p.play()
+                isPlaying = true
+            }
         }
     }
 
     private func seek(to seconds: Double) {
-        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        if usingVLC {
+            vlcController.seek(to: seconds)
+        } else {
+            avPlayer?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        }
         currentTime = seconds
     }
 
@@ -350,7 +519,7 @@ struct PlayerView: View {
             "streamSubs": streamSubsPayload
         ]
         if let imdb = request.meta.imdbId { subPayload["imdbId"] = imdb }
-        if let fn = request.stream.filename { subPayload["filename"] = fn }
+        if let fn = resolvedFilename ?? request.stream.filename { subPayload["filename"] = fn }
 
         if let subRes = try? await JustinCoreBridge.shared.call("subtitles_load", payload: subPayload, as: SubtitlesResponse.self) {
             subtitles = subRes.subtitles
@@ -396,6 +565,118 @@ struct PlayerView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+final class VLCPlayerController: NSObject, ObservableObject, VLCMediaPlayerDelegate {
+    let mediaPlayer = VLCMediaPlayer()
+    @Published var isBuffering = true
+    var onTimeUpdate: ((Double, Double) -> Void)?
+    var onPlayingChange: ((Bool) -> Void)?
+
+    private var pendingStartSec: Double = 0
+    private var didSeekInitial = false
+
+    override init() {
+        super.init()
+        mediaPlayer.delegate = self
+    }
+
+    func attach(to view: UIView) {
+        mediaPlayer.drawable = view
+    }
+
+    func play(url: URL, headers: [String: String], startSeconds: Double) {
+        pendingStartSec = startSeconds
+        didSeekInitial = false
+        isBuffering = true
+
+        let media = VLCMedia(url: url)
+        var options: [String: Any] = [
+            "network-caching": 3000,
+            "file-caching": 1500
+        ]
+        if let ua = headers["User-Agent"] {
+            options["http-user-agent"] = ua
+        }
+        if let ref = headers["Referer"] {
+            options["http-referrer"] = ref
+        }
+        media.addOptions(options)
+        mediaPlayer.media = media
+        mediaPlayer.play()
+    }
+
+    func togglePlayPause() {
+        if mediaPlayer.isPlaying {
+            mediaPlayer.pause()
+            onPlayingChange?(false)
+        } else {
+            mediaPlayer.play()
+            onPlayingChange?(true)
+        }
+    }
+
+    func seek(to seconds: Double) {
+        let targetMs = Int32(min(max(0, seconds * 1000.0), Double(Int32.max - 1)))
+        mediaPlayer.time = VLCTime(int: targetMs)
+    }
+
+    func stop() {
+        mediaPlayer.stop()
+        mediaPlayer.media = nil
+    }
+
+    func mediaPlayerStateChanged(_ aNotification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            switch self.mediaPlayer.state {
+            case .playing:
+                self.isBuffering = false
+                self.onPlayingChange?(true)
+                if !self.didSeekInitial && self.pendingStartSec > 3 {
+                    self.didSeekInitial = true
+                    self.seek(to: self.pendingStartSec)
+                }
+            case .paused:
+                self.isBuffering = false
+                self.onPlayingChange?(false)
+            case .buffering, .opening:
+                self.isBuffering = true
+            case .ended, .stopped, .error:
+                self.isBuffering = false
+                self.onPlayingChange?(false)
+            default:
+                break
+            }
+        }
+    }
+
+    func mediaPlayerTimeChanged(_ aNotification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let cur = Double(self.mediaPlayer.time.intValue) / 1000.0
+            let dur = Double(self.mediaPlayer.media?.length.intValue ?? 0) / 1000.0
+            if cur >= 0 {
+                self.isBuffering = false
+                self.onTimeUpdate?(cur, max(0, dur))
+            }
+        }
+    }
+}
+
+private struct VLCPlayerSurface: UIViewRepresentable {
+    let controller: VLCPlayerController
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .black
+        controller.attach(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        controller.attach(to: uiView)
     }
 }
 

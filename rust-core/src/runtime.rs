@@ -570,6 +570,45 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 ok_json(json!({ "running": false, "port": 8787, "url": "", "qrMatrix": [] }))
             }
         }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_start" => {
+            let magnet = p.get("magnet").and_then(|v| v.as_str());
+            let info_hash = p.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
+            let file_idx = p
+                .get("fileIdx")
+                .and_then(|v| v.as_i64())
+                .and_then(|i| if i >= 0 { Some(i as usize) } else { None });
+            let trackers: Vec<String> = p
+                .get("trackers")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match core.rt.block_on(crate::torrent_engine::start_torrent(
+                &core.data_dir,
+                magnet,
+                info_hash,
+                file_idx,
+                &trackers,
+            )) {
+                Ok(res) => ok_json(res),
+                Err(msg) => err_json("TORRENT_ERROR", &msg),
+            }
+        }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_stats" => ok_json(core.rt.block_on(crate::torrent_engine::get_stats())),
+        #[cfg(feature = "ios-torrent")]
+        "torrent_stop" => {
+            core.rt.block_on(crate::torrent_engine::stop_torrent());
+            ok_json(json!({ "stopped": true }))
+        }
+        #[cfg(not(feature = "ios-torrent"))]
+        "torrent_start" | "torrent_stats" | "torrent_stop" => {
+            err_json("UNSUPPORTED", "Torrent engine tích hợp chỉ bật cho iOS")
+        }
         other => err_json("UNKNOWN_CMD", &format!("Lệnh không hỗ trợ: {other}")),
     }
 }

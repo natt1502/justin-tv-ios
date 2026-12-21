@@ -375,7 +375,7 @@ private struct StreamPickerSheet: View {
                 } else {
                     List {
                         Section {
-                            Text("Nguồn Direct/HLS/Debrid phát trực tiếp trong Justin TV iOS. Nguồn Torrent P2P có thể sao chép Magnet hoặc mở bằng app ngoài (VLC/Infuse/Debrid).")
+                            Text("Phát trực tiếp cả Direct/HLS/Debrid lẫn Torrent P2P (MKV/HEVC) ngay trong Justin TV iOS bằng lõi Rust + VLCKit.")
                                 .font(.caption2)
                                 .foregroundColor(JTTheme.textSecondary)
                         }
@@ -384,10 +384,8 @@ private struct StreamPickerSheet: View {
                             StreamRowView(
                                 stream: stream,
                                 onPlay: {
-                                    if stream.isDirectPlayable {
+                                    if stream.isDirectPlayable || stream.magnetURI != nil {
                                         onPlayDirect(stream)
-                                    } else if let mag = stream.magnetURI, let url = URL(string: mag) {
-                                        openURL(url)
                                     }
                                 },
                                 onCopyMagnet: {
@@ -499,7 +497,7 @@ private struct StreamRowView: View {
 
                 if !stream.isDirectPlayable, stream.magnetURI != nil {
                     HStack {
-                        Text("Torrent P2P · Chạm để mở Magnet")
+                        Text("Torrent P2P · Phát trực tiếp trong app (Rust + VLC)")
                             .font(.caption2)
                             .foregroundColor(JTTheme.textSecondary)
                         Spacer()

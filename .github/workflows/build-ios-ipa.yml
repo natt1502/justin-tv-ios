@@ -24,12 +24,12 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
-      - name: Run rust-core unit tests (no default features)
-        run: cargo test --manifest-path rust-core/Cargo.toml --no-default-features
+      - name: Run rust-core unit tests (ios-torrent)
+        run: cargo test --manifest-path rust-core/Cargo.toml --no-default-features --features ios-torrent
 
-      - name: Build Rust static library (justin_core)
+      - name: Build Rust static library (justin_core + librqbit)
         run: |
-          cargo build --release --manifest-path rust-core/Cargo.toml --no-default-features --target aarch64-apple-ios
+          cargo build --release --manifest-path rust-core/Cargo.toml --no-default-features --features ios-torrent --target aarch64-apple-ios
           mkdir -p ios/Vendor
           cp rust-core/target/aarch64-apple-ios/release/libjustin_core.a ios/Vendor/
 

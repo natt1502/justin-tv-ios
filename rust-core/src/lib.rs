@@ -13,4 +13,6 @@ pub mod skip_segments;
 pub mod stream_resolver;
 pub mod subtitles;
 pub mod text_vi;
+#[cfg(feature = "ios-torrent")]
+pub mod torrent_engine;
 pub mod translator;

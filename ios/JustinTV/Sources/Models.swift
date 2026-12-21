@@ -364,3 +364,28 @@ struct PlayerLaunchRequest: Identifiable {
     let stream: StreamItem
     let startPositionSec: Double
 }
+
+struct TorrentStartResponse: Decodable {
+    let torrentId: Int
+    let url: String
+    let filename: String
+    let videoSize: UInt64
+    let fileIdx: Int
+    let infoHash: String
+}
+
+struct TorrentStatsResponse: Decodable {
+    let active: Bool
+    let state: String
+    let progressBytes: UInt64
+    let totalBytes: UInt64
+    let downBytesPerSec: UInt64
+    let peers: Int
+    let seeds: Int
+    let seen: Int
+    let error: String?
+}
+
+struct TorrentStopResponse: Decodable {
+    let stopped: Bool
+}
