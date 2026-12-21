@@ -14,7 +14,9 @@ struct DetailView: View {
     @State private var errorMessage: String?
     @State private var inLibrary = false
     @State private var selectedSeason: Int = 1
+    @State private var newestEpisodesFirst = false
     @State private var expandDescription = false
+    @State private var libraryErrorMessage: String?
 
     @State private var pickerTarget: StreamPickerTarget?
 
@@ -25,7 +27,9 @@ struct DetailView: View {
 
     private var filteredEpisodes: [EpisodeInfo] {
         guard let eps = detail?.episodes else { return [] }
-        return eps.filter { $0.season == selectedSeason }.sorted { $0.episode < $1.episode }
+        return eps
+            .filter { $0.season == selectedSeason }
+            .sorted { newestEpisodesFirst ? $0.episode > $1.episode : $0.episode < $1.episode }
     }
 
     var body: some View {
@@ -148,11 +152,21 @@ struct DetailView: View {
             .ignoresSafeArea(edges: .top)
         }
         .background(palette.background.ignoresSafeArea())
-        .navigationTitle(card.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: card.id) {
             await load()
+        }
+        .onChange(of: appState.playbackRevision) { _ in
+            Task { await load() }
+        }
+        .alert("Không thể cập nhật thư viện", isPresented: Binding(
+            get: { libraryErrorMessage != nil },
+            set: { if !$0 { libraryErrorMessage = nil } }
+        )) {
+            Button("Đóng", role: .cancel) { libraryErrorMessage = nil }
+        } message: {
+            Text(libraryErrorMessage ?? "")
         }
         .sheet(item: $pickerTarget) { target in
             StreamPickerSheet(target: target) { stream in
@@ -203,7 +217,8 @@ struct DetailView: View {
     }
 
     private func metaBadges(_ d: MetaDetail, palette: NuvioPalette) -> some View {
-        HStack(spacing: 10) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
             if let rating = d.imdbRating, !rating.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "star.fill")
@@ -236,8 +251,7 @@ struct DetailView: View {
                 .background(palette.surfaceElevated)
                 .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
                 .clipShape(Capsule())
-
-            Spacer(minLength: 0)
+            }
         }
     }
 
@@ -267,20 +281,23 @@ struct DetailView: View {
             .disabled(isAutoPlaying)
 
             // Secondary glass pills row
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task { await toggleLibrary(d) }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Image(systemName: inLibrary ? "checkmark" : "plus")
                             .font(.caption.weight(.bold))
-                        Text(inLibrary ? "Đã lưu" : "Danh sách")
+                        Text(inLibrary ? "Đã lưu" : "Lưu")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundColor(inLibrary ? palette.accent : .white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
+                    .padding(.horizontal, 4)
                     .background(palette.surfaceElevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -294,15 +311,18 @@ struct DetailView: View {
                     Button {
                         openURL(url)
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 4) {
                             Image(systemName: "play.rectangle.fill")
                                 .font(.caption.weight(.semibold))
                             Text("Trailer")
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
+                        .padding(.horizontal, 4)
                         .background(palette.surfaceElevated)
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -316,15 +336,18 @@ struct DetailView: View {
                 Button {
                     openStreamPicker(d)
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Image(systemName: "list.bullet")
                             .font(.caption.weight(.semibold))
                         Text("Nguồn")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
+                    .padding(.horizontal, 4)
                     .background(palette.surfaceElevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -335,15 +358,18 @@ struct DetailView: View {
                 .buttonStyle(.plain)
 
                 ShareLink(item: shareText(for: d)) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.caption.weight(.semibold))
                         Text("Chia sẻ")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
+                    .padding(.horizontal, 4)
                     .background(palette.surfaceElevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -366,6 +392,25 @@ struct DetailView: View {
                     .font(.headline.weight(.bold))
                     .foregroundColor(.white)
                 Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        newestEpisodesFirst.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.caption2.weight(.bold))
+                        Text(newestEpisodesFirst ? "Mới nhất" : "Cũ nhất")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundColor(palette.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.surface)
+                    .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.7))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
 
@@ -509,6 +554,19 @@ struct DetailView: View {
                         } label: {
                             Label("Chọn nguồn phát thủ công", systemImage: "list.bullet")
                         }
+                        Button {
+                            Task {
+                                _ = try? await JustinCoreBridge.shared.call(
+                                    "library_mark_watched",
+                                    payload: ["itemId": d.id, "type": d.type, "name": d.name, "videoId": ep.id],
+                                    as: LibraryMarkResponse.self
+                                )
+                                appState.notifyPlaybackOrLibraryChanged()
+                                await load()
+                            }
+                        } label: {
+                            Label("Đánh dấu tập đã xem", systemImage: "checkmark.circle")
+                        }
                     }
                     .padding(.horizontal, 16)
                 }
@@ -643,7 +701,10 @@ struct DetailView: View {
                 as: LibraryToggleResponse.self
             )
             inLibrary = res.inLibrary
-        } catch {}
+            appState.notifyPlaybackOrLibraryChanged()
+        } catch {
+            libraryErrorMessage = error.localizedDescription
+        }
     }
 
     private func load() async {
@@ -658,7 +719,10 @@ struct DetailView: View {
             )
             detail = d
             inLibrary = d.inLibrary
-            if let firstSeason = d.episodes.map({ $0.season }).min() {
+            if let rVid = d.resume?.videoId,
+               let resumeEp = d.episodes.first(where: { $0.id == rVid }) {
+                selectedSeason = resumeEp.season
+            } else if let firstSeason = d.episodes.map({ $0.season }).min() {
                 selectedSeason = firstSeason
             }
             if let sim = try? await JustinCoreBridge.shared.call(
@@ -778,6 +842,12 @@ private struct StreamPickerSheet: View {
                             Text(errorMessage ?? "Không tìm thấy nguồn phát phù hợp với bộ lọc.")
                                 .font(.callout)
                                 .foregroundColor(palette.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button("Thử lại") {
+                                Task { await loadStreams() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(palette.accent)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding()
@@ -810,6 +880,10 @@ private struct StreamPickerSheet: View {
                                         if let mag = stream.magnetURI {
                                             UIPasteboard.general.string = mag
                                             copiedHint = true
+                                            Task {
+                                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                                copiedHint = false
+                                            }
                                         }
                                     }
                                 )
@@ -826,6 +900,14 @@ private struct StreamPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await loadStreams() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isLoading)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -847,6 +929,7 @@ private struct StreamPickerSheet: View {
 
     private func loadStreams() async {
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         var payload: [String: Any] = [
             "type": target.detail.type,
@@ -890,7 +973,7 @@ struct StreamRowView: View {
     }
 
     var body: some View {
-        Button(action: onPlay) {
+        VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
                     Text(stream.quality.isEmpty ? "HD" : stream.quality)
@@ -952,35 +1035,38 @@ struct StreamRowView: View {
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.88))
                     .lineLimit(2)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onPlay()
+            }
 
-                HStack(spacing: 12) {
-                    if !stream.isDirectPlayable, stream.magnetURI != nil {
-                        Text("Torrent P2P · Rust + MPVKit")
-                            .font(.caption2)
-                            .foregroundColor(palette.textSecondary)
-                        Spacer()
-                        Button("Sao chép Magnet") { onCopyMagnet() }
-                            .font(.caption2.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            .tint(.orange)
-                    } else if stream.isDirectPlayable {
-                        Text("Direct / HLS")
-                            .font(.caption2)
-                            .foregroundColor(palette.textSecondary)
-                        Spacer()
-                        if preferredExternal != .none {
-                            Button("Mở bằng \(preferredExternal.label)") {
-                                onOpenExternal(preferredExternal)
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            .tint(palette.accent)
+            HStack(spacing: 12) {
+                if !stream.isDirectPlayable, stream.magnetURI != nil {
+                    Text("Torrent P2P · Rust + MPVKit")
+                        .font(.caption2)
+                        .foregroundColor(palette.textSecondary)
+                    Spacer()
+                    Button("Sao chép Magnet") { onCopyMagnet() }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .tint(.orange)
+                } else if stream.isDirectPlayable {
+                    Text("Direct / HLS")
+                        .font(.caption2)
+                        .foregroundColor(palette.textSecondary)
+                    Spacer()
+                    if preferredExternal != .none {
+                        Button("Mở bằng \(preferredExternal.label)") {
+                            onOpenExternal(preferredExternal)
                         }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .tint(palette.accent)
                     }
                 }
             }
-            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 4)
     }
 }

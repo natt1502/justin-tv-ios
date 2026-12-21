@@ -181,9 +181,9 @@ enum ExternalPlayerApp: String, CaseIterable, Identifiable {
         case .infuse:
             return URL(string: "infuse://x-callback-url/play?url=\(encoded)")
         case .vlc:
-            return URL(string: "vlc://\(streamURL)")
+            return URL(string: "vlc-x-callback://x-callback-url/stream?url=\(encoded)") ?? URL(string: "vlc://\(encoded)")
         case .outplayer:
-            return URL(string: "outplayer://\(streamURL)")
+            return URL(string: "outplayer://\(encoded)")
         }
     }
 }
@@ -584,6 +584,21 @@ final class AppSettings: ObservableObject {
     func clearSubtitleCache() {
         let dir = JustinCoreBridge.shared.dataDirectoryURL.appendingPathComponent("subs_cache", isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
+    }
+
+    func formattedSubtitleCacheSize() -> String {
+        let dir = JustinCoreBridge.shared.dataDirectoryURL.appendingPathComponent("subs_cache", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return "0 KB"
+        }
+        let total = files.reduce(Int64(0)) { acc, url in
+            let sz = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return acc + Int64(sz)
+        }
+        if total >= 1_048_576 {
+            return String(format: "%.1f MB", Double(total) / 1_048_576.0)
+        }
+        return String(format: "%.0f KB", Double(total) / 1024.0)
     }
 
     func buildMPVInitialConfig() -> MPVInitialConfig {

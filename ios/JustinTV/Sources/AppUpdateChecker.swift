@@ -9,6 +9,12 @@ struct AppUpdateInfo: Identifiable, Equatable {
     let sizeBytes: Int64
 }
 
+enum UpdateCheckResult {
+    case available(AppUpdateInfo)
+    case upToDate
+    case failed(String)
+}
+
 enum AppUpdateChecker {
     static let repo = "natt1502/justin-tv-ios"
     static let altSourceURL = "https://raw.githubusercontent.com/natt1502/justin-tv-ios/main/source.json"
@@ -57,43 +63,58 @@ enum AppUpdateChecker {
     }
 
     static func checkLatest(force: Bool = false) async -> AppUpdateInfo? {
+        switch await checkLatestResult(force: force) {
+        case .available(let info): return info
+        case .upToDate, .failed: return nil
+        }
+    }
+
+    static func checkLatestResult(force: Bool = false) async -> UpdateCheckResult {
         let defaults = UserDefaults.standard
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         if !force {
             let last = Int64(defaults.double(forKey: lastCheckKey))
             if last > 0 && (nowMs - last) < throttleMs {
-                return nil
+                return .upToDate
             }
         }
-        defaults.set(Double(nowMs), forKey: lastCheckKey)
 
         guard let apiURL = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
-            return nil
+            return .failed("URL cập nhật không hợp lệ")
         }
         var req = URLRequest(url: apiURL)
         req.timeoutInterval = 8
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("JustinTV-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse,
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        guard let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = obj["tag_name"] as? String else {
-            return nil
+            return .failed("Không kết nối được GitHub Releases")
         }
+        defaults.set(Double(nowMs), forKey: lastCheckKey)
 
         let ver = tag.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
         guard !ver.isEmpty, isNewer(ver, than: currentVersion) else {
-            return nil
+            return .upToDate
         }
         if !force && defaults.string(forKey: skippedVersionKey) == ver {
-            return nil
+            return .upToDate
         }
 
         let htmlStr = (obj["html_url"] as? String) ?? "https://github.com/\(repo)/releases/latest"
-        guard let releasePageURL = URL(string: htmlStr) else { return nil }
+        guard let releasePageURL = URL(string: htmlStr) else {
+            return .failed("Liên kết bản phát hành không hợp lệ")
+        }
 
         var downloadURL = releasePageURL
         var sizeBytes: Int64 = 0
@@ -109,13 +130,13 @@ enum AppUpdateChecker {
         }
 
         let rawNotes = ((obj["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return AppUpdateInfo(
+        return .available(AppUpdateInfo(
             id: ver,
             version: ver,
             notes: rawNotes,
             downloadURL: downloadURL,
             releasePageURL: releasePageURL,
             sizeBytes: sizeBytes
-        )
+        ))
     }
 }

@@ -132,8 +132,18 @@ final class SubtitleEngine {
     }
 
     private static func stripTags(_ s: String) -> String {
-        s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        if s.contains("{\\p1}") || s.contains("{\\p2}") || s.contains("{\\p3}") || s.contains("{\\p4}") {
+            return ""
+        }
+        return s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -190,8 +200,13 @@ final class SubtitleEngine {
         let cacheDir = JustinCoreBridge.shared.dataDirectoryURL.appendingPathComponent("subs_cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let trimmedKey = aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cacheTag = (!trimmedKey.isEmpty && aiProvider != "gtx") ? "llm_\(aiProvider)_\(styleHint)" : "gtx"
-        let key = "\(abs(urlString.hashValue))_\(targetLang)_\(cacheTag).srt"
+        let trimmedModel = aiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBase = aiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheTag = (!trimmedKey.isEmpty && aiProvider != "gtx")
+            ? "llm_\(aiProvider)_\(styleHint)_\(trimmedModel)_\(trimmedBase)"
+            : "gtx"
+        let keyHash = fnv1a64Hex("\(urlString)|\(targetLang)|\(cacheTag)")
+        let key = "\(keyHash)_\(targetLang)_\((!trimmedKey.isEmpty && aiProvider != "gtx") ? "llm" : "gtx").srt"
         let outURL = cacheDir.appendingPathComponent(key)
 
         let res = try await JustinCoreBridge.shared.call(
@@ -235,10 +250,20 @@ final class SubtitleEngine {
         )
     }
 
+    private static func fnv1a64Hex(_ s: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in s.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(format: "%016llx", hash)
+    }
+
     static func findCue(in cues: [SubtitleCue], at time: Double) -> SubtitleCue? {
         guard !cues.isEmpty else { return nil }
         var low = 0
         var high = cues.count - 1
+        var hitIndex: Int?
         while low <= high {
             let mid = (low + high) / 2
             let cue = cues[mid]
@@ -247,9 +272,43 @@ final class SubtitleEngine {
             } else if time > cue.end {
                 low = mid + 1
             } else {
-                return cue
+                hitIndex = mid
+                break
             }
         }
-        return nil
+        guard let idx = hitIndex else { return nil }
+        var active: [SubtitleCue] = [cues[idx]]
+        var left = idx - 1
+        while left >= 0 && idx - left <= 4 {
+            let c = cues[left]
+            if c.start <= time && time <= c.end {
+                active.insert(c, at: 0)
+            } else if c.end < time - 10 {
+                break
+            }
+            left -= 1
+        }
+        var right = idx + 1
+        while right < cues.count && right - idx <= 4 {
+            let c = cues[right]
+            if c.start <= time && time <= c.end {
+                active.append(c)
+            } else if c.start > time {
+                break
+            }
+            right += 1
+        }
+        if active.count == 1 {
+            return active[0]
+        }
+        var seen = Set<String>()
+        var lines: [String] = []
+        for c in active {
+            let t = c.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty && seen.insert(t).inserted {
+                lines.append(t)
+            }
+        }
+        return SubtitleCue(id: active[0].id, start: active[0].start, end: active[0].end, text: lines.joined(separator: "\n"))
     }
 }

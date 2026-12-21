@@ -17,12 +17,14 @@ final class OrientationLockCoordinator {
     private init() {}
 
     func setLandscapeLock(_ enabled: Bool) {
-        let nextMask: UIInterfaceOrientationMask = enabled ? .landscape : .allButUpsideDown
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let nextMask: UIInterfaceOrientationMask = enabled ? .landscape : (isPad ? .all : .allButUpsideDown)
+        let targetOrientation: UIInterfaceOrientationMask = enabled ? .landscape : (isPad ? .all : .portrait)
         supportedOrientations = nextMask
 
         DispatchQueue.main.async {
             if #available(iOS 16.0, *) {
-                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: nextMask)
+                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetOrientation)
                 UIApplication.shared.connectedScenes
                     .compactMap { $0 as? UIWindowScene }
                     .forEach { scene in

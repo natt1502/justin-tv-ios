@@ -30,6 +30,19 @@ struct AccountSettingsPage: View {
                                 .foregroundColor(palette.textSecondary)
                         }
                     }
+                    Button {
+                        Task {
+                            isWorking = true
+                            appState.notifyPlaybackOrLibraryChanged()
+                            await appState.loadAddons()
+                            statusMessage = "Đã đồng bộ tài khoản, add-ons và thư viện."
+                            isWorking = false
+                        }
+                    } label: {
+                        Label("Đồng bộ tài khoản & Thư viện ngay", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(isWorking)
+
                     Button(role: .destructive) {
                         Task {
                             await appState.logout()
@@ -691,7 +704,12 @@ struct StreamsAddonsSettingsPage: View {
                         Spacer()
                         Button(role: .destructive) {
                             Task {
-                                try? await appState.removeAddon(transportUrl: addon.transportUrl)
+                                do {
+                                    try await appState.removeAddon(transportUrl: addon.transportUrl)
+                                    statusMessage = "Đã gỡ add-on \(addon.name)."
+                                } catch {
+                                    statusMessage = "Lỗi gỡ add-on: \(error.localizedDescription)"
+                                }
                             }
                         } label: {
                             Image(systemName: "trash")
@@ -742,6 +760,7 @@ struct SystemStorageSettingsPage: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var cacheSizeText = ""
+    @State private var subCacheSizeText = ""
     @State private var statusMessage: String?
     @State private var showResetConfirm = false
 
@@ -771,8 +790,15 @@ struct SystemStorageSettingsPage: View {
                     cacheSizeText = settings.formattedImageCacheSize()
                     statusMessage = "Đã xóa cache ảnh."
                 }
+                HStack {
+                    Text("Dung lượng cache phụ đề AI")
+                    Spacer()
+                    Text(subCacheSizeText.isEmpty ? "0 KB" : subCacheSizeText)
+                        .foregroundColor(palette.textSecondary)
+                }
                 Button("Xóa cache phụ đề AI đã dịch") {
                     settings.clearSubtitleCache()
+                    subCacheSizeText = settings.formattedSubtitleCacheSize()
                     statusMessage = "Đã xóa cache phụ đề AI."
                 }
                 Button("Xóa lịch sử tìm kiếm") {
@@ -817,6 +843,7 @@ struct SystemStorageSettingsPage: View {
         .navigationTitle("Hệ thống & Cập nhật")
         .onAppear {
             cacheSizeText = settings.formattedImageCacheSize()
+            subCacheSizeText = settings.formattedSubtitleCacheSize()
         }
         .alert("Đặt lại cài đặt?", isPresented: $showResetConfirm) {
             Button("Hủy", role: .cancel) {}
@@ -830,10 +857,15 @@ struct SystemStorageSettingsPage: View {
     }
 
     private func checkUpdates() async {
-        if let upd = await AppUpdateChecker.checkLatest(force: true) {
+        statusMessage = "Đang kiểm tra cập nhật..."
+        switch await AppUpdateChecker.checkLatestResult(force: true) {
+        case .available(let upd):
+            statusMessage = nil
             appState.availableUpdate = upd
-        } else {
+        case .upToDate:
             statusMessage = "Bạn đang dùng bản mới nhất (v\(AppUpdateChecker.currentVersion))."
+        case .failed(let err):
+            statusMessage = "Không thể kiểm tra cập nhật: \(err)"
         }
     }
 }

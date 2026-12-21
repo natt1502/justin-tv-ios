@@ -100,6 +100,7 @@ final class MPVPlayerHost: ObservableObject {
         volume = config.volumePercent
         audioDelay = config.audioDelaySec
         subDelay = config.subDelaySec
+        vc?.applyRuntimeConfig(config)
     }
 
     func load(url: URL, headers: [String: String], startSeconds: Double) {
@@ -405,8 +406,8 @@ final class MPVPlayerViewController: UIViewController {
     private func handleFileLoaded() {
         enumerateTracks()
         if let cfg = host?.initialConfig {
-            setResizeMode(cfg.resizeMode)
-            setSpeed(cfg.speed)
+            setResizeMode(host?.resizeMode ?? cfg.resizeMode)
+            setSpeed(host?.speed ?? cfg.speed)
             let pref = cfg.preferredAudioLang.lowercased()
             if pref != "original" && !pref.isEmpty, let tracks = host?.audioTracks, tracks.count > 1 {
                 if let match = tracks.first(where: { track in
@@ -557,6 +558,23 @@ final class MPVPlayerViewController: UIViewController {
         guard let ctx else { return }
         mpv_set_property_string(ctx, "tone-mapping", mode.rawValue)
         mpv_set_property_string(ctx, "hdr-compute-peak", computePeak ? "yes" : "no")
+    }
+
+    func applyRuntimeConfig(_ cfg: MPVInitialConfig) {
+        setHardwareDecoding(cfg.hardwareDecoding)
+        setToneMapping(cfg.hdrToneMapping, computePeak: cfg.hdrComputePeak)
+        setDeband(cfg.debandEnabled)
+        setResizeMode(cfg.resizeMode)
+        setSpeed(cfg.speed)
+        setVolume(cfg.volumePercent)
+        setAudioDelay(cfg.audioDelaySec)
+        setSubDelay(cfg.subDelaySec)
+        setVideoEQ(
+            brightness: cfg.videoBrightness,
+            contrast: cfg.videoContrast,
+            saturation: cfg.videoSaturation,
+            gamma: cfg.videoGamma
+        )
     }
 
     func setHardwareDecoding(_ enabled: Bool) {

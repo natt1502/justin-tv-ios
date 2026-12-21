@@ -4,18 +4,34 @@ struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
     @State private var filterType = ""
-    @State private var sortByName = false
+    @State private var searchQuery = ""
+    @State private var sortMode: LibrarySortMode = .recent
     @State private var isLoading = false
+
+    private enum LibrarySortMode: String, CaseIterable {
+        case recent = "Gần đây nhất"
+        case name = "Tên A–Z"
+        case watching = "Đang xem"
+    }
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 10), count: settings.posterSize.gridColumns)
     }
 
     private var displayedItems: [LibraryItem] {
-        if sortByName {
-            return appState.libraryItems.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        var list = appState.libraryItems
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            list = list.filter { $0.name.lowercased().contains(q) }
         }
-        return appState.libraryItems
+        switch sortMode {
+        case .recent:
+            return list
+        case .name:
+            return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .watching:
+            return list.filter { $0.toMetaCard().progressRatio ?? 0 > 0 }
+        }
     }
 
     var body: some View {
@@ -24,6 +40,31 @@ struct LibraryView: View {
 
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.textSecondary)
+                    TextField("Lọc phim trong thư viện...", text: $searchQuery)
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                        .autocorrectionDisabled()
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(palette.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.surface)
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(palette.borderSubtle, lineWidth: 0.7))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .padding(.horizontal, 16)
+
                 HStack(spacing: 10) {
                     Picker("Loại", selection: $filterType) {
                         Text("Tất cả").tag("")
@@ -36,20 +77,14 @@ struct LibraryView: View {
                     }
 
                     Menu {
-                        Button {
-                            sortByName = false
-                        } label: {
-                            HStack {
-                                Text("Gần đây nhất")
-                                if !sortByName { Image(systemName: "checkmark") }
-                            }
-                        }
-                        Button {
-                            sortByName = true
-                        } label: {
-                            HStack {
-                                Text("Tên A–Z")
-                                if sortByName { Image(systemName: "checkmark") }
+                        ForEach(LibrarySortMode.allCases, id: \.self) { mode in
+                            Button {
+                                sortMode = mode
+                            } label: {
+                                HStack {
+                                    Text(mode.rawValue)
+                                    if sortMode == mode { Image(systemName: "checkmark") }
+                                }
                             }
                         }
                     } label: {
@@ -97,6 +132,18 @@ struct LibraryView: View {
                                 PosterCardView(card: card, fillWidth: true, showProgress: true)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    Task { await appState.markWatched(card: card) }
+                                } label: {
+                                    Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
+                                }
+                                Button(role: .destructive) {
+                                    Task { _ = try? await appState.toggleLibrary(card: card) }
+                                } label: {
+                                    Label("Xóa khỏi thư viện", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -115,6 +162,9 @@ struct LibraryView: View {
         }
         .task {
             await reload(filterType)
+        }
+        .onChange(of: appState.playbackRevision) { _ in
+            Task { await reload(filterType) }
         }
     }
 

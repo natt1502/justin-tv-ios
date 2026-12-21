@@ -94,20 +94,60 @@ struct SettingsView: View {
 
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
-                // Top account card (Nuvio profile header)
-                NavigationLink(value: SettingsRoute.account) {
-                    accountHeaderCard(palette: palette)
+                // Custom always-visible filter bar (reliable inside floatingRoot ZStack)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(palette.textSecondary)
+                    TextField("Tìm cài đặt (màu sắc, HDR, phụ đề...)", text: $searchText)
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(palette.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.surface)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.borderSubtle, lineWidth: 0.7))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                // Group 1: Personalize
-                settingsGroup(title: "CÁ NHÂN HÓA", routes: [.appearance], palette: palette)
+                let hasMatches = SettingsRoute.allCases.contains { matches($0) }
+                if !hasMatches {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.largeTitle)
+                            .foregroundColor(palette.textSecondary.opacity(0.6))
+                        Text("Không tìm thấy mục cài đặt cho \"\(searchText)\"")
+                            .font(.callout)
+                            .foregroundColor(palette.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                } else {
+                    // Top account card (Justin profile header)
+                    NavigationLink(value: SettingsRoute.account) {
+                        accountHeaderCard(palette: palette)
+                    }
+                    .buttonStyle(.plain)
 
-                // Group 2: Playback
-                settingsGroup(title: "PHÁT PHIM & HÌNH ẢNH", routes: [.player, .videoAudio, .subtitles], palette: palette)
+                    // Group 1: Personalize
+                    settingsGroup(title: "CÁ NHÂN HÓA", routes: [.appearance], palette: palette)
 
-                // Group 3: Content & Add-ons
-                settingsGroup(title: "NGUỒN PHÁT & HỆ THỐNG", routes: [.streamsAddons, .system], palette: palette)
+                    // Group 2: Playback
+                    settingsGroup(title: "PHÁT PHIM & HÌNH ẢNH", routes: [.player, .videoAudio, .subtitles], palette: palette)
+
+                    // Group 3: Content & Add-ons
+                    settingsGroup(title: "NGUỒN PHÁT & HỆ THỐNG", routes: [.streamsAddons, .system], palette: palette)
+                }
 
                 // Footer version stamp
                 HStack {
@@ -125,7 +165,6 @@ struct SettingsView: View {
         }
         .background(palette.background.ignoresSafeArea())
         .navigationTitle("Cài đặt")
-        .searchable(text: $searchText, prompt: "Tìm cài đặt (màu sắc, HDR, phụ đề...)")
         .navigationDestination(for: SettingsRoute.self) { route in
             switch route {
             case .account: AccountSettingsPage()

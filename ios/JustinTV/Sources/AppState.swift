@@ -12,6 +12,7 @@ final class AppState: ObservableObject {
     @Published var appLang: String = UserDefaults.standard.string(forKey: "jt_ios_lang") ?? "vi"
     @Published var availableUpdate: AppUpdateInfo?
     @Published var activePlayer: PlayerLaunchRequest?
+    @Published var playbackRevision: Int = 0
 
     private var didBootstrap = false
 
@@ -142,23 +143,48 @@ final class AppState: ObservableObject {
         }
     }
 
-    func dismissContinueWatching(itemId: String) async {
-        if (try? await JustinCoreBridge.shared.call(
-            "library_dismiss_continue",
-            payload: ["itemId": itemId],
-            as: LibraryDismissResponse.self
-        )) != nil {
-            await refreshHome()
-        }
-    }
-
     func markWatched(card: MetaCard) async {
         if (try? await JustinCoreBridge.shared.call(
             "library_mark_watched",
             payload: ["itemId": card.id, "type": card.type, "name": card.name],
             as: LibraryMarkResponse.self
         )) != nil {
+            notifyPlaybackOrLibraryChanged()
+        }
+    }
+
+    func notifyPlaybackOrLibraryChanged() {
+        playbackRevision += 1
+        Task {
             await refreshHome()
+            await loadLibrary(typeFilter: "")
+        }
+    }
+
+    @discardableResult
+    func toggleLibrary(card: MetaCard) async throws -> Bool {
+        let res = try await JustinCoreBridge.shared.call(
+            "library_toggle",
+            payload: [
+                "itemId": card.id,
+                "type": card.type,
+                "name": card.name,
+                "poster": card.poster ?? "",
+                "year": card.releaseInfo ?? ""
+            ],
+            as: LibraryToggleResponse.self
+        )
+        notifyPlaybackOrLibraryChanged()
+        return res.inLibrary
+    }
+
+    func dismissContinueWatching(itemId: String) async {
+        if (try? await JustinCoreBridge.shared.call(
+            "library_dismiss_continue",
+            payload: ["itemId": itemId],
+            as: LibraryDismissResponse.self
+        )) != nil {
+            notifyPlaybackOrLibraryChanged()
         }
     }
 }

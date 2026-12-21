@@ -21,6 +21,8 @@ struct HomeView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var heroIndex: Int = 0
     @State private var contentFilter: HomeContentFilter = .all
+    @State private var isQuickPlayingHero = false
+    @State private var dismissedHomeError = false
 
     var body: some View {
         let palette = settings.palette
@@ -44,12 +46,38 @@ struct HomeView: View {
                                 Spacer().frame(height: 98)
                             }
 
+                            if let err = appState.homeError, !dismissedHomeError {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "wifi.exclamationmark")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(.orange)
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.9))
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Button {
+                                        dismissedHomeError = true
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundColor(palette.textSecondary)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(palette.surface)
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.45), lineWidth: 0.8))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .padding(.horizontal, 16)
+                            }
+
                             let continueItems = filterCards(home.continueWatching)
                             if !continueItems.isEmpty {
                                 VStack(alignment: .leading, spacing: 12) {
                                     sectionHeader("Tiếp tục xem", palette: palette)
                                     ScrollView(.horizontal, showsIndicators: false) {
-                                        LazyHStack(spacing: 12) {
+                                        LazyHStack(alignment: .top, spacing: 12) {
                                             ForEach(continueItems) { card in
                                                 NavigationLink(value: card) {
                                                     if settings.useLandscapeContinueWatching {
@@ -230,16 +258,30 @@ struct HomeView: View {
     }
 
     private func heroCarousel(items: [MetaCard], width: CGFloat, palette: NuvioPalette) -> some View {
-        let heroHeight: CGFloat = 500
+        let heroHeight: CGFloat = min(500, max(380, UIScreen.main.bounds.height * 0.56))
         return ZStack(alignment: .bottom) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, card in
-                    NuvioHeroSlide(card: card, width: width, height: heroHeight, palette: palette)
-                        .tag(idx)
+                    NuvioHeroSlide(
+                        card: card,
+                        width: width,
+                        height: heroHeight,
+                        palette: palette,
+                        isQuickPlaying: isQuickPlayingHero,
+                        isInLibrary: appState.libraryItems.contains(where: { $0.id == card.id }),
+                        onPlay: { quickPlayHero(card) },
+                        onToggleLibrary: { Task { _ = try? await appState.toggleLibrary(card: card) } }
+                    )
+                    .tag(idx)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(width: width, height: heroHeight)
+            .onChange(of: items.count) { count in
+                if heroIndex >= count {
+                    heroIndex = max(0, count - 1)
+                }
+            }
 
             if items.count > 1 {
                 HStack(spacing: 6) {
@@ -270,16 +312,82 @@ struct HomeView: View {
         .padding(.horizontal, 16)
     }
 
+    private func quickPlayHero(_ card: MetaCard) {
+        guard !isQuickPlayingHero else { return }
+        isQuickPlayingHero = true
+        Task {
+            defer { isQuickPlayingHero = false }
+            guard let detail = try? await JustinCoreBridge.shared.call(
+                "detail_load",
+                payload: ["type": card.type, "id": card.id, "force": false],
+                as: MetaDetail.self
+            ) else { return }
+            let vid: String
+            let title: String
+            if let r = detail.resume, !r.videoId.isEmpty {
+                vid = r.videoId
+                title = detail.name
+            } else if let first = detail.episodes.first {
+                vid = first.id
+                title = "\(detail.name) • S\(first.season)E\(first.episode)"
+            } else {
+                vid = detail.id
+                title = detail.name
+            }
+            var payload: [String: Any] = [
+                "type": detail.type,
+                "id": detail.id,
+                "videoId": vid,
+                "title": detail.name
+            ]
+            if let tmdb = detail.tmdbId { payload["tmdbId"] = tmdb }
+            if let imdb = detail.imdbId { payload["imdbId"] = imdb }
+            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self),
+               let best = StreamBestMatch.pickBest(
+                   res.streams,
+                   preferredQuality: settings.preferredMaxQuality,
+                   preferDirect: settings.preferDirectStreams,
+                   hideLowSeed: settings.hideLowSeedTorrents
+               ) {
+                let resumeSec: Double = {
+                    if let r = detail.resume, r.videoId == vid, r.timeOffset > 5_000 {
+                        return Double(r.timeOffset) / 1000.0
+                    }
+                    return 0
+                }()
+                appState.activePlayer = PlayerLaunchRequest(
+                    meta: detail,
+                    videoId: vid,
+                    title: title,
+                    stream: best,
+                    startPositionSec: resumeSec
+                )
+            }
+        }
+    }
+
     private func top10Row(title: String, items: [MetaCard], palette: NuvioPalette) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             sectionHeader(title, palette: palette)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(Array(items.prefix(10).enumerated()), id: \.element.id) { idx, card in
                         NavigationLink(value: card) {
                             Top10PosterCardView(card: card, rank: card.rank ?? (idx + 1))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                Task { _ = try? await appState.toggleLibrary(card: card) }
+                            } label: {
+                                Label("Lưu / Bỏ lưu thư viện", systemImage: "bookmark")
+                            }
+                            Button {
+                                Task { await appState.markWatched(card: card) }
+                            } label: {
+                                Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -291,12 +399,24 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 11) {
             sectionHeader(title, palette: palette)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(items) { card in
                         NavigationLink(value: card) {
                             PosterCardView(card: card)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                Task { _ = try? await appState.toggleLibrary(card: card) }
+                            } label: {
+                                Label("Lưu / Bỏ lưu thư viện", systemImage: "bookmark")
+                            }
+                            Button {
+                                Task { await appState.markWatched(card: card) }
+                            } label: {
+                                Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -310,6 +430,10 @@ private struct NuvioHeroSlide: View {
     let width: CGFloat
     let height: CGFloat
     let palette: NuvioPalette
+    let isQuickPlaying: Bool
+    let isInLibrary: Bool
+    let onPlay: () -> Void
+    let onToggleLibrary: () -> Void
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -378,12 +502,16 @@ private struct NuvioHeroSlide: View {
                 }
                 .lineLimit(1)
 
-                // Balanced Dual CTA Row (Netflix white play + Nuvio frosted info)
-                HStack(spacing: 12) {
-                    NavigationLink(value: card) {
+                // Balanced Dual CTA Row (Netflix white play + bookmark + info)
+                HStack(spacing: 10) {
+                    Button(action: onPlay) {
                         HStack(spacing: 7) {
-                            Image(systemName: "play.fill")
-                                .font(.subheadline.weight(.bold))
+                            if isQuickPlaying {
+                                ProgressView().tint(.black).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.subheadline.weight(.bold))
+                            }
                             Text("Xem ngay")
                                 .font(.subheadline.weight(.bold))
                         }
@@ -394,24 +522,40 @@ private struct NuvioHeroSlide: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isQuickPlaying)
 
-                    NavigationLink(value: card) {
-                        HStack(spacing: 7) {
-                            Image(systemName: "info.circle")
-                                .font(.subheadline.weight(.semibold))
-                            Text("Thông tin")
+                    Button(action: onToggleLibrary) {
+                        HStack(spacing: 5) {
+                            Image(systemName: isInLibrary ? "checkmark" : "plus")
+                                .font(.subheadline.weight(.bold))
+                            Text(isInLibrary ? "Đã lưu" : "Lưu")
                                 .font(.subheadline.weight(.semibold))
                         }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
+                        .foregroundColor(isInLibrary ? palette.accent : .white)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .background(.ultraThinMaterial)
                         .background(Color.black.opacity(0.4))
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                                .stroke(isInLibrary ? palette.accent.opacity(0.6) : Color.white.opacity(0.22), lineWidth: 0.8)
                         )
+                    }
+                    .buttonStyle(.plain)
+
+                    NavigationLink(value: card) {
+                        Image(systemName: "info.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.ultraThinMaterial)
+                            .background(Color.black.opacity(0.4))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                            )
                     }
                     .buttonStyle(.plain)
                 }

@@ -7,6 +7,7 @@ struct PlayerView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var mpvHost = MPVPlayerHost()
 
@@ -55,6 +56,8 @@ struct PlayerView: View {
     @State private var playbackGeneration: Int = 0
     @State private var playbackTask: Task<Void, Never>?
     @State private var fallbackTask: Task<Void, Never>?
+    @State private var hasTornDown = false
+    @State private var wasPlayingBeforeBackground = false
 
     // Subtitles
     @State private var subtitles: [SubtitleItem] = []
@@ -357,7 +360,7 @@ struct PlayerView: View {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
             mpvHost.onPeriodicTick = { cur, _ in
-                if cur - lastProgressSaveAt >= 15 {
+                if abs(cur - lastProgressSaveAt) >= 15 {
                     lastProgressSaveAt = cur
                     saveProgress(ended: false)
                 }
@@ -368,6 +371,33 @@ struct PlayerView: View {
             }
             scheduleControlsAutoHide()
             launchCurrentPlayback(stopPreviousTorrent: false)
+        }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .background:
+                wasPlayingBeforeBackground = mpvHost.isPlaying
+                mpvHost.setPaused(true)
+                saveProgress(ended: false)
+            case .active:
+                if wasPlayingBeforeBackground && !hasTornDown {
+                    wasPlayingBeforeBackground = false
+                    mpvHost.setPaused(false)
+                }
+            default:
+                break
+            }
+        }
+        .onChange(of: isLocked) { locked in
+            if locked && isHoldingSpeed {
+                isHoldingSpeed = false
+                mpvHost.setSpeed(speedBeforeHold)
+            }
+        }
+        .onChange(of: anySheetPresented) { presented in
+            if presented && isHoldingSpeed {
+                isHoldingSpeed = false
+                mpvHost.setSpeed(speedBeforeHold)
+            }
         }
         .onDisappear {
             teardownPlayer()
@@ -471,6 +501,24 @@ struct PlayerView: View {
                             secondaryCues = []
                         }
                     }
+                },
+                onReapplySubtitles: {
+                    Task {
+                        if settings.preferredSubLang == "off" {
+                            selectedEmbeddedSubId = nil
+                            mpvHost.selectEmbeddedSubtitle(nil)
+                            selectedSubtitle = nil
+                            secondarySubtitle = nil
+                            primaryCues = []
+                            secondaryCues = []
+                            translatedCues = []
+                            subtitleStatusMessage = "Đã tắt phụ đề"
+                        } else if let current = selectedSubtitle {
+                            _ = await applySubtitle(current, autoPairSecondary: true)
+                        } else {
+                            await loadMetadataAndSubtitles()
+                        }
+                    }
                 }
             )
             .environmentObject(settings)
@@ -504,6 +552,10 @@ struct PlayerView: View {
                                 if activeVerticalGesture == nil {
                                     activeVerticalGesture = .brightness
                                     gestureStartValue = Double(UIScreen.main.brightness)
+                                    if isHoldingSpeed {
+                                        isHoldingSpeed = false
+                                        mpvHost.setSpeed(speedBeforeHold)
+                                    }
                                 }
                                 if activeVerticalGesture == .brightness {
                                     let delta = -Double(value.translation.height) / Double(max(h * 0.55, 180))
@@ -535,12 +587,15 @@ struct PlayerView: View {
                                 if activeVerticalGesture == nil {
                                     activeVerticalGesture = .volume
                                     gestureStartValue = mpvHost.volume
+                                    if isHoldingSpeed {
+                                        isHoldingSpeed = false
+                                        mpvHost.setSpeed(speedBeforeHold)
+                                    }
                                 }
                                 if activeVerticalGesture == .volume {
                                     let delta = -Double(value.translation.height) / Double(max(h * 0.55, 180)) * 150.0
                                     let next = min(max(gestureStartValue + delta, 0), 150)
                                     mpvHost.setVolume(next)
-                                    settings.audioVolumeBoost = max(100, next)
                                     gestureHudValue = next / 150.0
                                 }
                             }
@@ -553,7 +608,11 @@ struct PlayerView: View {
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.35)
                     .onEnded { _ in
-                        guard settings.holdToSpeedEnabled, !isLocked, mpvHost.isPlaying else { return }
+                        guard settings.holdToSpeedEnabled,
+                              !isLocked,
+                              !anySheetPresented,
+                              activeVerticalGesture == nil,
+                              mpvHost.isPlaying else { return }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         speedBeforeHold = mpvHost.speed
                         isHoldingSpeed = true
@@ -801,8 +860,9 @@ struct PlayerView: View {
 
                     Spacer()
 
-                    // Action pills row (Nuvio bottom bar)
-                    HStack(spacing: 8) {
+                    // Action pills row (scrollable so portrait never overflows)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
                         Menu {
                             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5], id: \.self) { spd in
                                 Button {
@@ -863,6 +923,8 @@ struct PlayerView: View {
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.6))
                         }
+                        }
+                        .padding(.horizontal, 4)
                     }
 
                     Spacer()
@@ -1206,7 +1268,7 @@ struct PlayerView: View {
     }
 
     private func switchToStream(_ newStream: StreamItem, isManual: Bool = false) {
-        let keepPos = mpvHost.currentTime
+        let keepPos = mpvHost.currentTime > 3 ? mpvHost.currentTime : currentStartPos
         let shouldStopTorrent = isTorrentSession
         playbackGeneration += 1
         playbackTask?.cancel()
@@ -1229,7 +1291,8 @@ struct PlayerView: View {
         cancelNextEpisodeCountdown()
         failedStreamIds = []
         autoFallbackAttempts = 0
-        saveProgress(ended: true)
+        let finishedCurrent = mpvHost.duration > 30 && mpvHost.currentTime >= mpvHost.duration * 0.85
+        saveProgress(ended: finishedCurrent)
         let prevIsDirect = currentStream.isDirectPlayable
         let prevBinge = currentStream.bingeGroup
         let prevAddon = currentStream.provider
@@ -1366,7 +1429,12 @@ struct PlayerView: View {
                     let mbps = Double(st.downBytesPerSec) / 1_048_576.0
                     let count = max(st.peers, st.seeds)
                     await MainActor.run {
-                        if st.state == "initializing" {
+                        if st.state == "error" || (st.error?.isEmpty == false) {
+                            isBufferingTorrent = false
+                            torrentError = st.error ?? "Lỗi kết nối P2P."
+                            statsTask?.cancel()
+                            statsTask = nil
+                        } else if st.state == "initializing" {
                             torrentStatusText = "Đang lấy metadata P2P..."
                         } else {
                             let speedStr = String(format: "%.1f MB/s", mbps).replacingOccurrences(of: ".", with: ",")
@@ -1380,6 +1448,8 @@ struct PlayerView: View {
     }
 
     private func teardownPlayer() {
+        guard !hasTornDown else { return }
+        hasTornDown = true
         playbackGeneration += 1
         playbackTask?.cancel()
         playbackTask = nil
@@ -1453,6 +1523,7 @@ struct PlayerView: View {
         ]
         if let imdb = request.meta.imdbId { subPayload["imdbId"] = imdb }
         if let fn = resolvedFilename ?? currentStream.filename { subPayload["filename"] = fn }
+        if let sz = currentStream.videoSize, sz > 0 { subPayload["videoSize"] = Int(sz) }
 
         if let subRes = try? await JustinCoreBridge.shared.call("subtitles_load", payload: subPayload, as: SubtitlesResponse.self) {
             subtitles = subRes.subtitles
@@ -1610,6 +1681,10 @@ struct PlayerView: View {
                 return false
             }
 
+            // Always turn off embedded sub so downloaded/AI/Dual Sub is never hidden
+            selectedEmbeddedSubId = nil
+            mpvHost.selectEmbeddedSubtitle(nil)
+
             subtitleStatusMessage = "Đã tải \(parsed.count) dòng phụ đề"
 
             let isVi = isVietnameseSub(item)
@@ -1632,36 +1707,48 @@ struct PlayerView: View {
             if needsTranslate {
                 isTranslatingSub = true
                 defer { isTranslatingSub = false }
-                if let result = try? await SubtitleEngine.translateSubtitleFile(
-                    urlString: item.url,
-                    targetLang: "vi",
-                    mediaTitle: currentTitle,
-                    mediaType: request.meta.type,
-                    aiProvider: settings.aiSubProvider.rawValue,
-                    aiApiKey: settings.aiSubApiKey,
-                    aiModel: settings.aiSubModel,
-                    aiBaseUrl: settings.aiSubBaseURL,
-                    styleHint: settings.aiSubStyle.rawValue
-                ), !result.cues.isEmpty {
-                    translatedCues = result.cues
-                    if result.engine == "llm" {
-                        subtitleStatusMessage = "Đã dịch AI ngữ cảnh (\(result.cues.count) dòng)"
-                    } else {
-                        subtitleStatusMessage = "Đã dịch nhanh GTX (\(result.cues.count) dòng)"
-                    }
-                    // If user asked for a specific secondary language different from the translated source (e.g. EN while translating KO -> VI), auto-pair it
-                    if settings.enableDualSub && autoPairSecondary {
-                        let targetSec = settings.preferredSecondarySubLang
-                        if targetSec == "off" {
-                            secondarySubtitle = nil
-                            secondaryCues = []
-                        } else if targetSec != "auto" && !SubtitleLanguageMatcher.matches(item.lang, target: targetSec) {
-                            if let pair = pickBestSecondarySubtitle(primary: item) {
-                                secondarySubtitle = pair
-                                await applySecondarySubtitle(pair)
+                do {
+                    let result = try await SubtitleEngine.translateSubtitleFile(
+                        urlString: item.url,
+                        targetLang: "vi",
+                        mediaTitle: currentTitle,
+                        mediaType: request.meta.type,
+                        aiProvider: settings.aiSubProvider.rawValue,
+                        aiApiKey: settings.aiSubApiKey,
+                        aiModel: settings.aiSubModel,
+                        aiBaseUrl: settings.aiSubBaseURL,
+                        styleHint: settings.aiSubStyle.rawValue
+                    )
+                    if !result.cues.isEmpty {
+                        translatedCues = result.cues
+                        if result.engine == "llm" {
+                            subtitleStatusMessage = "Đã dịch AI ngữ cảnh (\(result.cues.count) dòng)"
+                        } else {
+                            subtitleStatusMessage = "Đã dịch nhanh GTX (\(result.cues.count) dòng)"
+                        }
+                        if settings.enableDualSub && autoPairSecondary {
+                            let targetSec = settings.preferredSecondarySubLang
+                            if targetSec == "off" || targetSec == "auto" {
+                                // In auto mode after AI translate, show original source text (base?.text) as line 2
+                                secondarySubtitle = nil
+                                secondaryCues = []
+                            } else if !SubtitleLanguageMatcher.matches(item.lang, target: targetSec) {
+                                if let pair = pickBestSecondarySubtitle(primary: item) {
+                                    secondarySubtitle = pair
+                                    await applySecondarySubtitle(pair)
+                                }
                             }
                         }
+                    } else {
+                        subtitleStatusMessage = "Dịch AI trả về rỗng — đang dùng phụ đề gốc"
                     }
+                } catch {
+                    subtitleStatusMessage = "Dịch AI lỗi: \(error.localizedDescription)"
+                }
+            } else if settings.enableDualSub && autoPairSecondary {
+                if let pair = pickBestSecondarySubtitle(primary: item) {
+                    secondarySubtitle = pair
+                    await applySecondarySubtitle(pair)
                 }
             }
             return true
@@ -1795,10 +1882,9 @@ private struct AudioTrackSheet: View {
                                 get: { host.volume },
                                 set: { v in
                                     host.setVolume(v)
-                                    settings.audioVolumeBoost = max(100, v)
                                 }
                             ),
-                            in: 50...150,
+                            in: 0...150,
                             step: 5
                         )
                         .tint(palette.accent)
@@ -2066,6 +2152,7 @@ private struct SubtitleSettingsSheet: View {
     let onSelect: (SubtitleItem?) -> Void
     let onSelectSecondary: (SubtitleItem?) -> Void
     let onAutoPairSecondary: () -> Void
+    let onReapplySubtitles: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -2082,7 +2169,13 @@ private struct SubtitleSettingsSheet: View {
                         Text("中文 (Trung)").tag("zh")
                         Text("Tắt mặc định").tag("off")
                     }
+                    .onChange(of: settings.preferredSubLang) { _ in
+                        onReapplySubtitles()
+                    }
                     Toggle("Phụ đề song ngữ (Dual Sub)", isOn: $settings.enableDualSub)
+                        .onChange(of: settings.enableDualSub) { _ in
+                            onReapplySubtitles()
+                        }
                     if settings.enableDualSub {
                         Picker("Ngôn ngữ phụ Dual Sub (Dòng 2)", selection: $settings.preferredSecondarySubLang) {
                             Text("Tự động (Ưu tiên EN)").tag("auto")
@@ -2099,6 +2192,11 @@ private struct SubtitleSettingsSheet: View {
                         Toggle("Đảo vị trí dòng trên / dưới", isOn: $settings.swapDualSubOrder)
                     }
                     Toggle("Tự dịch AI khi thiếu sub Việt", isOn: $settings.enableAISubTranslate)
+                        .onChange(of: settings.enableAISubTranslate) { _ in
+                            onReapplySubtitles()
+                        }
+                    Toggle("Chữ đậm", isOn: $settings.subBold)
+                    Toggle("Đổ bóng chữ", isOn: $settings.subShadowEnabled)
 
                     VStack(alignment: .leading) {
                         Text("Cỡ chữ: \(Int(settings.subFontSize)) pt").font(.caption)

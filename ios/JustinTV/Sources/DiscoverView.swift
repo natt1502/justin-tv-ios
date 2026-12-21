@@ -1,12 +1,15 @@
 import SwiftUI
 
 struct DiscoverView: View {
+    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
     @State private var catalogs: [DiscoverCatalogMeta] = []
     @State private var selectedCatalogIdx = 0
     @State private var selectedGenre = ""
     @State private var items: [MetaCard] = []
     @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var hasMore = true
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 10), count: settings.posterSize.gridColumns)
@@ -33,6 +36,7 @@ struct DiscoverView: View {
                                     Task { await load(skip: 0, append: false) }
                                 }
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
                                 .foregroundColor(active ? palette.onAccent : .white.opacity(0.88))
@@ -72,6 +76,35 @@ struct DiscoverView: View {
                         Spacer()
                     }
                     .padding(.top, 80)
+                } else if let err = errorMessage, items.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.largeTitle)
+                            .foregroundColor(.orange)
+                        Text(err)
+                            .font(.callout)
+                            .foregroundColor(palette.textSecondary)
+                            .multilineTextAlignment(.center)
+                        Button("Thử lại") {
+                            Task { await load(skip: 0, append: false) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 80)
+                    .padding(.horizontal, 24)
+                } else if items.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "sparkles.tv")
+                            .font(.largeTitle)
+                            .foregroundColor(palette.textSecondary.opacity(0.6))
+                        Text("Không có phim trong danh mục này.")
+                            .font(.callout)
+                            .foregroundColor(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 80)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(items) { card in
@@ -79,17 +112,29 @@ struct DiscoverView: View {
                                 PosterCardView(card: card, fillWidth: true)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    Task { _ = try? await appState.toggleLibrary(card: card) }
+                                } label: {
+                                    Label("Lưu / Bỏ lưu thư viện", systemImage: "bookmark")
+                                }
+                                Button {
+                                    Task { await appState.markWatched(card: card) }
+                                } label: {
+                                    Label("Đánh dấu đã xem", systemImage: "checkmark.circle")
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
 
-                    if !items.isEmpty {
+                    if hasMore {
                         Button {
                             Task { await load(skip: items.count, append: true) }
                         } label: {
                             HStack(spacing: 8) {
                                 if isLoading { ProgressView().tint(.white) }
-                                Text("Tải thêm phim")
+                                Text(isLoading ? "Đang tải..." : "Tải thêm phim")
                                     .font(.subheadline.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -98,6 +143,7 @@ struct DiscoverView: View {
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.borderSubtle, lineWidth: 0.8))
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
+                        .disabled(isLoading)
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
@@ -111,6 +157,9 @@ struct DiscoverView: View {
         .navigationTitle("Khám phá")
         .navigationDestination(for: MetaCard.self) { card in
             DetailView(card: card)
+        }
+        .refreshable {
+            await load(skip: 0, append: false)
         }
         .task {
             if items.isEmpty {
@@ -126,6 +175,7 @@ struct DiscoverView: View {
             Task { await load(skip: 0, append: false) }
         }
         .font(.caption2.weight(.semibold))
+        .lineLimit(1)
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
         .background(active ? palette.accent.opacity(0.24) : palette.surface)
@@ -136,20 +186,27 @@ struct DiscoverView: View {
 
     private func load(skip: Int, append: Bool) async {
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         var payload: [String: Any] = [
             "catalogIdx": selectedCatalogIdx,
             "skip": skip
         ]
         if !selectedGenre.isEmpty { payload["genre"] = selectedGenre }
-        if let res = try? await JustinCoreBridge.shared.call("discover_load", payload: payload, as: DiscoverResponse.self) {
+        do {
+            let res = try await JustinCoreBridge.shared.call("discover_load", payload: payload, as: DiscoverResponse.self)
             catalogs = res.catalogs
             if append {
                 let existing = Set(items.map { $0.id })
-                items.append(contentsOf: res.items.filter { !existing.contains($0.id) })
+                let newOnes = res.items.filter { !existing.contains($0.id) }
+                items.append(contentsOf: newOnes)
+                hasMore = !newOnes.isEmpty
             } else {
                 items = res.items
+                hasMore = !res.items.isEmpty
             }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -73,7 +73,12 @@ struct ContentView: View {
             }
         }
         .tint(palette.accent)
-        .fullScreenCover(item: $appState.activePlayer) { req in
+        .fullScreenCover(
+            item: $appState.activePlayer,
+            onDismiss: {
+                appState.notifyPlaybackOrLibraryChanged()
+            }
+        ) { req in
             PlayerView(request: req)
                 .environmentObject(appState)
                 .environmentObject(settings)
@@ -123,14 +128,17 @@ struct ContentView: View {
             }
 
             if activePathIsEmpty {
-                NuvioFloatingTabBar(selectedTab: $selectedTab, palette: palette)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                VStack {
+                    Spacer()
+                    NuvioFloatingTabBar(selectedTab: $selectedTab, palette: palette)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activePathIsEmpty)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func classicRoot(palette: NuvioPalette) -> some View {
@@ -410,7 +418,8 @@ struct Top10PosterCardView: View {
                 .shadow(color: .black.opacity(0.9), radius: 8, x: 2, y: 2)
                 .offset(x: -2, y: 10)
         }
-        .padding(.bottom, 6)
+        .padding(.leading, 4)
+        .padding(.bottom, 14)
     }
 }
 
