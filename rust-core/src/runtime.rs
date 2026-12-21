@@ -68,7 +68,15 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
         lang: RwLock::new("vi".to_string()),
     };
     let _ = RUNTIME.set(core);
-    Ok(RUNTIME.get().expect("runtime initialized"))
+    let core_ref = RUNTIME.get().expect("runtime initialized");
+    #[cfg(all(feature = "ios-torrent", not(test)))]
+    {
+        let warm_dir = core_ref.data_dir.clone();
+        core_ref.rt.spawn(async move {
+            let _ = crate::torrent_engine::get_or_init_manager(&warm_dir).await;
+        });
+    }
+    Ok(core_ref)
 }
 
 fn refresh_detail_user_state(detail: &mut MetaDetail, auth: &AuthCloud) {

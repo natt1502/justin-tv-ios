@@ -240,6 +240,13 @@ final class MPVPlayerViewController: UIViewController {
         mpv_set_option_string(ctx, "cache", "yes")
         mpv_set_option_string(ctx, "demuxer-max-bytes", "100MiB")
         mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
+        mpv_set_option_string(ctx, "cache-pause-initial", "no")
+        mpv_set_option_string(ctx, "cache-pause-wait", "1")
+        mpv_set_option_string(ctx, "demuxer-lavf-probesize", "1048576")
+        mpv_set_option_string(ctx, "demuxer-lavf-analyzeduration", "1.5")
+        mpv_set_option_string(ctx, "demuxer-readahead-secs", "20")
+        mpv_set_option_string(ctx, "hls-bitrate", "max")
+        mpv_set_option_string(ctx, "network-timeout", "15")
         // Keep embedded subs off initially so SwiftUI Dual Sub doesn't double-render.
         mpv_set_option_string(ctx, "sid", "no")
 
@@ -283,6 +290,10 @@ final class MPVPlayerViewController: UIViewController {
                 case MPV_EVENT_FILE_LOADED:
                     DispatchQueue.main.async { [weak self] in
                         self?.handleFileLoaded()
+                    }
+                case MPV_EVENT_PLAYBACK_RESTART:
+                    DispatchQueue.main.async { [weak self] in
+                        self?.host?.isBuffering = false
                     }
                 case MPV_EVENT_END_FILE:
                     if let dataPtr = event.pointee.data {

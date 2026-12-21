@@ -1,10 +1,13 @@
+use std::collections::HashSet;
 use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, ManagedTorrent, Session, SessionOptions, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, ManagedTorrent, PeerConnectionOptions, Session, SessionOptions,
+    TorrentStatsState,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
@@ -90,6 +93,7 @@ pub async fn get_or_init_manager(data_dir: &Path) -> Result<Arc<TorrentManager>,
     let mut opts = SessionOptions::default();
     opts.fastresume = false;
     opts.persistence = None;
+    opts.listen = None;
 
     let session = Session::new_with_opts(dl_dir, opts)
         .await
@@ -189,6 +193,13 @@ pub async fn start_torrent(
     let magnet_uri = build_magnet(info_hash, magnet, trackers)?;
     let add_opts = AddTorrentOptions {
         overwrite: true,
+        only_files: requested_file_idx.map(|fi| vec![fi]),
+        peer_opts: Some(PeerConnectionOptions {
+            connect_timeout: Some(Duration::from_secs(4)),
+            read_write_timeout: Some(Duration::from_secs(8)),
+            ..Default::default()
+        }),
+        peer_limit: Some(64),
         ..Default::default()
     };
 
@@ -242,6 +253,10 @@ pub async fn start_torrent(
         .ok_or_else(|| "Torrent không chứa file video".to_string())?;
 
     let (file_idx, filename, video_size) = picked;
+    if requested_file_idx.is_none() {
+        let only = HashSet::from([file_idx]);
+        let _ = mgr.session.update_only_files(&handle, &only).await;
+    }
     let mime = mime_for_name(&filename);
     let ih = handle.info_hash().as_string();
 
@@ -479,7 +494,7 @@ async fn handle_http_conn(
     }
 
     let mut remaining = content_len;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     while remaining > 0 {
         let to_read = (remaining as usize).min(buf.len());
         let n = stream.read(&mut buf[..to_read]).await?;
