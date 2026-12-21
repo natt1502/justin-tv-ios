@@ -14,6 +14,14 @@
       "tintColor": "#E50914",
       "versions": [
         {
+          "version": "2.3.0",
+          "date": "2026-12-21T08:13:09Z",
+          "localizedDescription": "Justin TV iOS v2.3.0 (commit 5b89ee4).",
+          "downloadURL": "https://github.com/natt1502/justin-tv-ios/releases/download/v2.3.0/JustinTV-v2.3.0.ipa",
+          "size": 20434278,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.2.0",
           "date": "2026-12-21T07:56:31Z",
           "localizedDescription": "Justin TV iOS v2.2.0 (commit b37209d).",
