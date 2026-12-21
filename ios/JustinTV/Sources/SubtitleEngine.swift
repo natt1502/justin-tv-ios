@@ -13,33 +13,99 @@ struct ActiveSubtitleDisplay: Equatable {
 }
 
 final class SubtitleEngine {
-    static func parse(content: String) -> [SubtitleCue] {
-        let normalized = content
+    static func parse(content rawContent: String) -> [SubtitleCue] {
+        var normalized = rawContent
+        if normalized.hasPrefix("\u{FEFF}") {
+            normalized.removeFirst()
+        }
+        normalized = normalized
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let blocks = normalized.components(separatedBy: "\n\n")
+
+        if normalized.contains("[Events]") && normalized.contains("Dialogue:") {
+            let assCues = parseASS(normalized)
+            if !assCues.isEmpty {
+                return assCues
+            }
+        }
+        return parseLineByLine(normalized)
+    }
+
+    private static func parseASS(_ content: String) -> [SubtitleCue] {
+        let lines = content.components(separatedBy: "\n")
         var cues: [SubtitleCue] = []
         var idx = 0
 
-        for rawBlock in blocks {
-            let lines = rawBlock
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .map { String($0).trimmingCharacters(in: .whitespaces) }
-            guard let timeLineIdx = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
-            let timeLine = lines[timeLineIdx]
-            let parts = timeLine.components(separatedBy: "-->")
-            guard parts.count >= 2,
-                  let start = parseTimestamp(parts[0]),
-                  let end = parseTimestamp(parts[1]),
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("Dialogue:") else { continue }
+            let payload = String(line.dropFirst("Dialogue:".count))
+            let parts = payload.split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false)
+            guard parts.count >= 10,
+                  let start = parseTimestamp(String(parts[1])),
+                  let end = parseTimestamp(String(parts[2])),
                   end > start else { continue }
 
-            let textLines = lines[(timeLineIdx + 1)...].filter { !$0.isEmpty }
-            guard !textLines.isEmpty else { continue }
-            let cleanText = stripTags(textLines.joined(separator: "\n"))
+            let rawText = String(parts[9])
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\h", with: " ")
+            let cleanText = stripTags(rawText)
             guard !cleanText.isEmpty else { continue }
 
             cues.append(SubtitleCue(id: idx, start: start, end: end, text: cleanText))
             idx += 1
+        }
+        return cues.sorted { $0.start < $1.start }
+    }
+
+    private static func parseLineByLine(_ content: String) -> [SubtitleCue] {
+        let lines = content.components(separatedBy: "\n")
+        var cues: [SubtitleCue] = []
+        var idx = 0
+        var i = 0
+
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            guard trimmed.contains("-->") else {
+                i += 1
+                continue
+            }
+
+            let parts = trimmed.components(separatedBy: "-->")
+            guard parts.count >= 2,
+                  let start = parseTimestamp(parts[0]),
+                  let end = parseTimestamp(parts[1]),
+                  end > start else {
+                i += 1
+                continue
+            }
+
+            i += 1
+            var textLines: [String] = []
+            while i < lines.count {
+                let cur = lines[i].trimmingCharacters(in: .whitespaces)
+                if cur.isEmpty {
+                    i += 1
+                    break
+                }
+                if cur.contains("-->") {
+                    // Missing blank line between cues — back up if previous collected line was numeric index.
+                    if let last = textLines.last, Int(last) != nil {
+                        textLines.removeLast()
+                    }
+                    break
+                }
+                textLines.append(cur)
+                i += 1
+            }
+
+            let cleanText = stripTags(textLines.joined(separator: "\n"))
+            if !cleanText.isEmpty {
+                cues.append(SubtitleCue(id: idx, start: start, end: end, text: cleanText))
+                idx += 1
+            }
         }
         return cues.sorted { $0.start < $1.start }
     }
@@ -67,22 +133,47 @@ final class SubtitleEngine {
 
     private static func stripTags(_ s: String) -> String {
         s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\{\\[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static func decodeText(data: Data) -> String {
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        if let utf16 = String(data: data, encoding: .utf16) {
+            return utf16
+        }
+        if let win1252 = String(data: data, encoding: .windowsCP1252) {
+            return win1252
+        }
+        if let latin1 = String(data: data, encoding: .isoLatin1) {
+            return latin1
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func download(urlString: String) async throws -> String {
-        guard let url = URL(string: urlString) else {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("file://"), let fileURL = URL(string: trimmed) {
+            let data = try Data(contentsOf: fileURL)
+            return decodeText(data: data)
+        }
+        guard let url = URL(string: trimmed) else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 12
+        req.timeoutInterval = 15
+        req.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            forHTTPHeaderField: "User-Agent"
+        )
+        req.setValue("text/plain,text/vtt,application/x-subrip,*/*", forHTTPHeaderField: "Accept")
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }
-        return String(data: data, encoding: .utf8)
-            ?? String(decoding: data, as: UTF8.self)
+        return decodeText(data: data)
     }
 
     static func translateSubtitleFile(urlString: String, targetLang: String) async throws -> [SubtitleCue] {
@@ -100,8 +191,8 @@ final class SubtitleEngine {
             ],
             as: SubTranslateResponse.self
         )
-        let text = try String(contentsOfFile: res.path, encoding: .utf8)
-        return parse(content: text)
+        let data = try Data(contentsOf: URL(fileURLWithPath: res.path))
+        return parse(content: decodeText(data: data))
     }
 
     static func findCue(in cues: [SubtitleCue], at time: Double) -> SubtitleCue? {

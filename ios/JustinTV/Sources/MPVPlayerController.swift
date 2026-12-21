@@ -67,6 +67,7 @@ final class MPVPlayerHost: ObservableObject {
     @Published var resizeMode: MPVResizeMode = .fit
     @Published var audioTracks: [MPVTrack] = []
     @Published var embeddedSubTracks: [MPVTrack] = []
+    @Published var embeddedSubText: String = ""
     @Published var playbackError: String?
 
     var onPeriodicTick: ((Double, Double) -> Void)?
@@ -247,8 +248,9 @@ final class MPVPlayerViewController: UIViewController {
         mpv_set_option_string(ctx, "demuxer-readahead-secs", "20")
         mpv_set_option_string(ctx, "hls-bitrate", "max")
         mpv_set_option_string(ctx, "network-timeout", "15")
-        // Keep embedded subs off initially so SwiftUI Dual Sub doesn't double-render.
+        // Keep embedded subs decoded into sub-text while hiding libass drawing (no bundled fontconfig fonts on iOS).
         mpv_set_option_string(ctx, "sid", "no")
+        mpv_set_option_string(ctx, "sub-visibility", "no")
 
         let initStatus = mpv_initialize(ctx)
         if initStatus < 0 {
@@ -429,6 +431,9 @@ final class MPVPlayerViewController: UIViewController {
             mpv_set_property_string(ctx, "sid", "\(id)")
         } else {
             mpv_set_property_string(ctx, "sid", "no")
+            DispatchQueue.main.async { [weak self] in
+                self?.host?.embeddedSubText = ""
+            }
         }
         enumerateTracks()
     }
@@ -488,6 +493,10 @@ final class MPVPlayerViewController: UIViewController {
         if pos.isFinite && pos >= 0 {
             host.currentTime = pos
             host.onPeriodicTick?(pos, dur > 0 ? dur : host.duration)
+        }
+        let subTxt = readString(ctx, "sub-text")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if host.embeddedSubText != subTxt {
+            host.embeddedSubText = subTxt
         }
     }
 

@@ -32,6 +32,7 @@ struct PlayerView: View {
     @State private var secondaryCues: [SubtitleCue] = []
     @State private var translatedCues: [SubtitleCue] = []
     @State private var isTranslatingSub = false
+    @State private var subtitleStatusMessage = ""
     @State private var enableAI = true
     @State private var enableDualSub = true
     @State private var subFontSize: Double = 18
@@ -50,7 +51,10 @@ struct PlayerView: View {
     }
 
     private var activeSubDisplay: ActiveSubtitleDisplay? {
-        guard selectedEmbeddedSubId == nil else { return nil }
+        if selectedEmbeddedSubId != nil {
+            let txt = mpvHost.embeddedSubText
+            return txt.isEmpty ? nil : ActiveSubtitleDisplay(primary: txt, secondary: nil)
+        }
         let base = SubtitleEngine.findCue(in: primaryCues, at: displayTime)
         let extra = enableDualSub ? SubtitleEngine.findCue(in: secondaryCues, at: displayTime) : nil
         let vi = SubtitleEngine.findCue(in: translatedCues, at: displayTime)
@@ -281,6 +285,11 @@ struct PlayerView: View {
         .onDisappear {
             teardownPlayer()
         }
+        .onChange(of: mpvHost.embeddedSubTracks) { tracks in
+            if primaryCues.isEmpty && selectedEmbeddedSubId == nil && !tracks.isEmpty {
+                autoSelectEmbeddedFallback(tracks)
+            }
+        }
         .sheet(isPresented: $showAudioSheet) {
             AudioTrackSheet(
                 tracks: mpvHost.audioTracks,
@@ -301,6 +310,7 @@ struct PlayerView: View {
                 fontSize: $subFontSize,
                 bottomOffset: $subBottomOffset,
                 isTranslating: isTranslatingSub,
+                statusMessage: subtitleStatusMessage,
                 onSelectEmbedded: { trackId in
                     selectedEmbeddedSubId = trackId
                     if trackId != nil {
@@ -309,6 +319,7 @@ struct PlayerView: View {
                         primaryCues = []
                         secondaryCues = []
                         translatedCues = []
+                        subtitleStatusMessage = "Đang dùng phụ đề nhúng trong video (MKV)"
                     }
                     mpvHost.selectEmbeddedSubtitle(trackId)
                 },
@@ -316,7 +327,7 @@ struct PlayerView: View {
                     selectedEmbeddedSubId = nil
                     mpvHost.selectEmbeddedSubtitle(nil)
                     selectedSubtitle = item
-                    Task { await applySubtitle(item) }
+                    Task { _ = await applySubtitle(item) }
                 },
                 onSelectSecondary: { item in
                     selectedEmbeddedSubId = nil
@@ -732,10 +743,57 @@ struct PlayerView: View {
 
         if let subRes = try? await JustinCoreBridge.shared.call("subtitles_load", payload: subPayload, as: SubtitlesResponse.self) {
             subtitles = subRes.subtitles
-            if let auto = subRes.subtitles.first(where: { $0.start }) ?? subRes.subtitles.first {
-                selectedSubtitle = auto
-                await applySubtitle(auto)
+            let candidates: [SubtitleItem] = {
+                var list: [SubtitleItem] = []
+                if let auto = subRes.subtitles.first(where: { $0.start }) {
+                    list.append(auto)
+                }
+                for s in subRes.subtitles where !list.contains(where: { $0.id == s.id }) {
+                    list.append(s)
+                    if list.count >= 4 { break }
+                }
+                return list
+            }()
+
+            var loadedAny = false
+            for candidate in candidates {
+                selectedSubtitle = candidate
+                if await applySubtitle(candidate) {
+                    loadedAny = true
+                    break
+                }
             }
+            if !loadedAny {
+                selectedSubtitle = nil
+                if !mpvHost.embeddedSubTracks.isEmpty {
+                    autoSelectEmbeddedFallback(mpvHost.embeddedSubTracks)
+                } else if candidates.isEmpty {
+                    subtitleStatusMessage = "Không tìm thấy phụ đề addon cho phim này"
+                } else {
+                    subtitleStatusMessage = "Không tải được phụ đề addon — thử chọn nguồn khác"
+                }
+            }
+        } else {
+            subtitleStatusMessage = "Không tải được danh sách phụ đề"
+            if !mpvHost.embeddedSubTracks.isEmpty {
+                autoSelectEmbeddedFallback(mpvHost.embeddedSubTracks)
+            }
+        }
+    }
+
+    private func autoSelectEmbeddedFallback(_ tracks: [MPVTrack]) {
+        guard !tracks.isEmpty else { return }
+        let pick = tracks.first(where: {
+            let l = $0.lang.lowercased()
+            return l.hasPrefix("vi") || l.contains("viet")
+        }) ?? tracks.first(where: {
+            let l = $0.lang.lowercased()
+            return l == "en" || l.hasPrefix("en-") || l == "eng" || l.contains("english")
+        }) ?? tracks.first
+        if let pick {
+            selectedEmbeddedSubId = pick.id
+            mpvHost.selectEmbeddedSubtitle(pick.id)
+            subtitleStatusMessage = "Tự chọn phụ đề nhúng: \(pick.displayLabel)"
         }
     }
 
@@ -756,25 +814,39 @@ struct PlayerView: View {
         }
         do {
             let raw = try await SubtitleEngine.download(urlString: item.url)
-            secondaryCues = SubtitleEngine.parse(content: raw)
+            let parsed = SubtitleEngine.parse(content: raw)
+            secondaryCues = parsed
+            if parsed.isEmpty {
+                subtitleStatusMessage = "Phụ đề phụ trống hoặc sai định dạng"
+            }
         } catch {
             secondaryCues = []
+            subtitleStatusMessage = "Không tải được phụ đề phụ"
         }
     }
 
-    private func applySubtitle(_ item: SubtitleItem?, autoPairSecondary: Bool = true) async {
+    @discardableResult
+    private func applySubtitle(_ item: SubtitleItem?, autoPairSecondary: Bool = true) async -> Bool {
         guard let item = item else {
             primaryCues = []
             translatedCues = []
             secondarySubtitle = nil
             secondaryCues = []
-            return
+            subtitleStatusMessage = "Đã tắt phụ đề"
+            return false
         }
         do {
             let raw = try await SubtitleEngine.download(urlString: item.url)
             let parsed = SubtitleEngine.parse(content: raw)
             primaryCues = parsed
             translatedCues = []
+
+            if parsed.isEmpty {
+                subtitleStatusMessage = "File phụ đề rỗng hoặc sai định dạng — thử nguồn khác"
+                return false
+            }
+
+            subtitleStatusMessage = "Đã tải \(parsed.count) dòng phụ đề"
 
             let isVi = isVietnameseSub(item)
             if isVi {
@@ -787,7 +859,7 @@ struct PlayerView: View {
                         await applySecondarySubtitle(pair)
                     }
                 }
-                return
+                return true
             }
 
             let needsTranslate = enableAI && appState.appLang == "vi"
@@ -796,11 +868,15 @@ struct PlayerView: View {
                 defer { isTranslatingSub = false }
                 if let aiCues = try? await SubtitleEngine.translateSubtitleFile(urlString: item.url, targetLang: "vi"), !aiCues.isEmpty {
                     translatedCues = aiCues
+                    subtitleStatusMessage = "Đã dịch AI \(aiCues.count) dòng"
                 }
             }
+            return true
         } catch {
             primaryCues = []
             translatedCues = []
+            subtitleStatusMessage = "Không tải được phụ đề này — thử nguồn khác"
+            return false
         }
     }
 
@@ -863,6 +939,7 @@ private struct SubtitleSettingsSheet: View {
     @Binding var fontSize: Double
     @Binding var bottomOffset: Double
     let isTranslating: Bool
+    let statusMessage: String
     let onSelectEmbedded: (Int?) -> Void
     let onSelect: (SubtitleItem?) -> Void
     let onSelectSecondary: (SubtitleItem?) -> Void
@@ -881,6 +958,11 @@ private struct SubtitleSettingsSheet: View {
                     VStack(alignment: .leading) {
                         Text("Vị trí cách đáy: \(Int(bottomOffset)) pt").font(.caption)
                         Slider(value: $bottomOffset, in: 20...140, step: 4)
+                    }
+                    if !statusMessage.isEmpty {
+                        Text(statusMessage)
+                            .font(.caption)
+                            .foregroundColor(JTTheme.textSecondary)
                     }
                 }
 
