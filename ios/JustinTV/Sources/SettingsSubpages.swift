@@ -758,11 +758,14 @@ struct StreamsAddonsSettingsPage: View {
 struct SystemStorageSettingsPage: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var downloads: OfflineDownloadManager
 
     @State private var cacheSizeText = ""
     @State private var subCacheSizeText = ""
+    @State private var offlineSizeText = ""
     @State private var statusMessage: String?
     @State private var showResetConfirm = false
+    @State private var showClearDownloadsConfirm = false
 
     var body: some View {
         let palette = settings.palette
@@ -800,6 +803,15 @@ struct SystemStorageSettingsPage: View {
                     settings.clearSubtitleCache()
                     subCacheSizeText = settings.formattedSubtitleCacheSize()
                     statusMessage = "Đã xóa cache phụ đề AI."
+                }
+                HStack {
+                    Text("Phim đã tải offline")
+                    Spacer()
+                    Text(offlineSizeText.isEmpty ? "0 KB" : offlineSizeText)
+                        .foregroundColor(palette.textSecondary)
+                }
+                Button("Xóa tất cả phim đã tải offline", role: .destructive) {
+                    showClearDownloadsConfirm = true
                 }
                 Button("Xóa lịch sử tìm kiếm") {
                     settings.clearRecentSearches()
@@ -844,6 +856,17 @@ struct SystemStorageSettingsPage: View {
         .onAppear {
             cacheSizeText = settings.formattedImageCacheSize()
             subCacheSizeText = settings.formattedSubtitleCacheSize()
+            offlineSizeText = downloads.formattedTotalStorageSize()
+        }
+        .alert("Xóa tất cả phim đã tải?", isPresented: $showClearDownloadsConfirm) {
+            Button("Hủy", role: .cancel) {}
+            Button("Xóa hết", role: .destructive) {
+                downloads.deleteAll()
+                offlineSizeText = downloads.formattedTotalStorageSize()
+                statusMessage = "Đã xóa toàn bộ phim đã tải offline."
+            }
+        } message: {
+            Text("Toàn bộ video và phụ đề offline đã lưu trên iPhone sẽ bị xóa.")
         }
         .alert("Đặt lại cài đặt?", isPresented: $showResetConfirm) {
             Button("Hủy", role: .cancel) {}

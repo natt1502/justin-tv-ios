@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var downloads: OfflineDownloadManager
     @State private var filterType = ""
     @State private var searchQuery = ""
     @State private var sortMode: LibrarySortMode = .recent
@@ -40,6 +41,113 @@ struct LibraryView: View {
 
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
+                if !downloads.items.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundColor(.green)
+                            Text("Đã tải xuống (\(downloads.items.count))")
+                                .font(.headline.weight(.bold))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Text(downloads.formattedTotalStorageSize())
+                                .font(.caption2)
+                                .foregroundColor(palette.textSecondary)
+                        }
+                        if downloads.hasActiveForegroundDownload {
+                            Text("Đang tải HLS/Torrent — giữ màn hình sáng để tránh iOS tạm dừng.")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                        }
+                        ForEach(downloads.items) { dl in
+                            HStack(spacing: 12) {
+                                CachedAsyncImage(
+                                    url: URL(string: dl.backdropURL ?? dl.posterURL ?? ""),
+                                    maxPixelSize: 240,
+                                    isBackdrop: true,
+                                    showErrorIcon: true
+                                )
+                                .frame(width: 84, height: 50)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(dl.episodeLabel.map { "\(dl.title) • \($0)" } ?? dl.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text("\(dl.quality) · \(dl.sourceKind.label)")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(palette.textSecondary)
+                                        if dl.status == .completed {
+                                            Text(dl.formattedProgressText)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundColor(.green)
+                                        } else if dl.status == .downloading {
+                                            Text(dl.formattedProgressText)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundColor(palette.accent)
+                                        } else {
+                                            Text(dl.errorMessage ?? "Lỗi tải")
+                                                .font(.system(size: 10))
+                                                .foregroundColor(.orange)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    if dl.status == .downloading {
+                                        ProgressView(value: min(max(dl.progress, 0), 1))
+                                            .tint(palette.accent)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if dl.status == .completed {
+                                    Button {
+                                        if let req = downloads.makePlayerRequest(for: dl) {
+                                            appState.activePlayer = req
+                                        }
+                                    } label: {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.system(size: 26))
+                                            .foregroundColor(palette.accent)
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Button {
+                                        downloads.cancelOrDelete(id: dl.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 22))
+                                            .foregroundColor(.orange)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(8)
+                            .background(palette.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 11).stroke(palette.borderSubtle, lineWidth: 0.7))
+                            .clipShape(RoundedRectangle(cornerRadius: 11))
+                            .contextMenu {
+                                if dl.status == .completed {
+                                    Button {
+                                        if let req = downloads.makePlayerRequest(for: dl) {
+                                            appState.activePlayer = req
+                                        }
+                                    } label: {
+                                        Label("Xem offline", systemImage: "play.fill")
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    downloads.cancelOrDelete(id: dl.id)
+                                } label: {
+                                    Label("Xóa bản tải về", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.caption.weight(.semibold))

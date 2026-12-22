@@ -5,6 +5,7 @@ struct DetailView: View {
     let card: MetaCard
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var downloads: OfflineDownloadManager
     @Environment(\.openURL) private var openURL
 
     @State private var detail: MetaDetail?
@@ -169,10 +170,28 @@ struct DetailView: View {
             Text(libraryErrorMessage ?? "")
         }
         .sheet(item: $pickerTarget) { target in
-            StreamPickerSheet(target: target) { stream in
-                pickerTarget = nil
-                launchPlayer(target: target, stream: stream, isManualSelection: true)
-            }
+            StreamPickerSheet(
+                target: target,
+                onPlayDirect: { stream in
+                    pickerTarget = nil
+                    launchPlayer(target: target, stream: stream, isManualSelection: true)
+                },
+                onDownloadStream: { stream in
+                    let epLabel: String? = {
+                        if let ep = target.detail.episodes.first(where: { $0.id == target.videoId }) {
+                            return "S\(ep.season)E\(ep.episode)"
+                        }
+                        return nil
+                    }()
+                    downloads.startDownload(
+                        detail: target.detail,
+                        videoId: target.videoId,
+                        episodeLabel: epLabel,
+                        stream: stream
+                    )
+                    pickerTarget = nil
+                }
+            )
             .environmentObject(settings)
         }
     }
@@ -334,6 +353,60 @@ struct DetailView: View {
                 }
 
                 Button {
+                    let (vid, title) = primaryVideoId(d)
+                    if let dl = downloads.item(forVideoId: vid) {
+                        if dl.status == .completed, let req = downloads.makePlayerRequest(for: dl) {
+                            appState.activePlayer = req
+                            return
+                        }
+                        if dl.status == .downloading {
+                            downloads.cancelOrDelete(id: dl.id)
+                            return
+                        }
+                    }
+                    pickerTarget = StreamPickerTarget(detail: d, videoId: vid, title: title, isDownloadMode: true)
+                } label: {
+                    let (vid, _) = primaryVideoId(d)
+                    let dl = downloads.item(forVideoId: vid)
+                    HStack(spacing: 4) {
+                        if dl?.status == .downloading {
+                            ProgressView()
+                                .tint(palette.accent)
+                                .scaleEffect(0.65)
+                            Text("\(Int((dl?.progress ?? 0) * 100))%")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        } else if dl?.status == .completed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                            Text("Offline")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.caption.weight(.semibold))
+                            Text("Tải về")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                    .foregroundColor(dl?.status == .completed ? .green : (dl?.status == .downloading ? palette.accent : .white))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 4)
+                    .background(palette.surfaceElevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(dl?.status == .completed ? Color.green.opacity(0.55) : palette.borderSubtle, lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
                     openStreamPicker(d)
                 } label: {
                     HStack(spacing: 4) {
@@ -449,96 +522,139 @@ struct DetailView: View {
 
             LazyVStack(spacing: 10) {
                 ForEach(filteredEpisodes) { ep in
-                    Button {
-                        launchEpisodePlay(d, ep: ep)
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                CachedAsyncImage(
-                                    url: URL(string: ep.thumbnail ?? d.background ?? d.poster ?? ""),
-                                    maxPixelSize: 320,
-                                    isBackdrop: true,
-                                    showErrorIcon: false
-                                )
-                                .frame(width: 124, height: 70)
-                                .clipped()
-
-                                Color.black.opacity(0.26)
-
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: 30, height: 30)
-                                    .background(.ultraThinMaterial)
-                                    .background(Color.black.opacity(0.35))
-                                    .clipShape(Circle())
-                                    .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.7))
-
-                                VStack(spacing: 0) {
-                                    HStack {
-                                        Text("E\(ep.episode)")
-                                            .font(.system(size: 9.5, weight: .black))
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.black.opacity(0.68))
-                                            .clipShape(Capsule())
-                                            .padding(5)
-                                        Spacer()
-                                    }
-                                    Spacer()
-                                    if let ratio = ep.progressRatio, ratio > 0 {
-                                        GeometryReader { barGeo in
-                                            ZStack(alignment: .leading) {
-                                                Rectangle().fill(Color.white.opacity(0.25))
-                                                Rectangle()
-                                                    .fill(palette.accentGradient)
-                                                    .frame(width: barGeo.size.width * min(max(ratio, 0), 1))
-                                            }
-                                        }
-                                        .frame(height: 3)
-                                    }
-                                }
+                    let epDl = downloads.item(forVideoId: ep.id)
+                    HStack(spacing: 8) {
+                        Button {
+                            if let epDl, epDl.status == .completed, let req = downloads.makePlayerRequest(for: epDl) {
+                                appState.activePlayer = req
+                            } else {
+                                launchEpisodePlay(d, ep: ep)
                             }
-                            .frame(width: 124, height: 70)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    CachedAsyncImage(
+                                        url: URL(string: ep.thumbnail ?? d.background ?? d.poster ?? ""),
+                                        maxPixelSize: 320,
+                                        isBackdrop: true,
+                                        showErrorIcon: false
+                                    )
+                                    .frame(width: 124, height: 70)
+                                    .clipped()
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(ep.title.isEmpty ? "Tập \(ep.episode)" : ep.title)
-                                        .font(.subheadline.weight(.semibold))
+                                    Color.black.opacity(0.26)
+
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 13, weight: .bold))
                                         .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    if ep.watched == true {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundColor(.green)
+                                        .frame(width: 30, height: 30)
+                                        .background(.ultraThinMaterial)
+                                        .background(Color.black.opacity(0.35))
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.7))
+
+                                    VStack(spacing: 0) {
+                                        HStack {
+                                            Text("E\(ep.episode)")
+                                                .font(.system(size: 9.5, weight: .black))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.black.opacity(0.68))
+                                                .clipShape(Capsule())
+                                                .padding(5)
+                                            Spacer()
+                                        }
+                                        Spacer()
+                                        if let ratio = ep.progressRatio, ratio > 0 {
+                                            GeometryReader { barGeo in
+                                                ZStack(alignment: .leading) {
+                                                    Rectangle().fill(Color.white.opacity(0.25))
+                                                    Rectangle()
+                                                        .fill(palette.accentGradient)
+                                                        .frame(width: barGeo.size.width * min(max(ratio, 0), 1))
+                                                }
+                                            }
+                                            .frame(height: 3)
+                                        }
                                     }
                                 }
-                                if let ov = ep.overview, !ov.isEmpty {
-                                    Text(ov)
-                                        .font(.caption2)
-                                        .foregroundColor(palette.textSecondary)
-                                        .lineLimit(2)
+                                .frame(width: 124, height: 70)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(ep.title.isEmpty ? "Tập \(ep.episode)" : ep.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        if ep.watched == true {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundColor(.green)
+                                        }
+                                    }
+                                    if let ov = ep.overview, !ov.isEmpty {
+                                        Text(ov)
+                                            .font(.caption2)
+                                            .foregroundColor(palette.textSecondary)
+                                            .lineLimit(2)
+                                    }
+                                    if let rel = ep.released, !rel.isEmpty {
+                                        Text(String(rel.prefix(10)))
+                                            .font(.system(size: 10))
+                                            .foregroundColor(palette.textSecondary.opacity(0.75))
+                                    }
                                 }
-                                if let rel = ep.released, !rel.isEmpty {
-                                    Text(String(rel.prefix(10)))
-                                        .font(.system(size: 10))
-                                        .foregroundColor(palette.textSecondary.opacity(0.75))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if let epDl, epDl.status == .completed, let req = downloads.makePlayerRequest(for: epDl) {
+                                appState.activePlayer = req
+                            } else if let epDl, epDl.status == .downloading {
+                                downloads.cancelOrDelete(id: epDl.id)
+                            } else {
+                                pickerTarget = StreamPickerTarget(
+                                    detail: d,
+                                    videoId: ep.id,
+                                    title: "\(d.name) • S\(ep.season)E\(ep.episode)",
+                                    isDownloadMode: true
+                                )
+                            }
+                        } label: {
+                            Group {
+                                if let epDl, epDl.status == .downloading {
+                                    VStack(spacing: 2) {
+                                        ProgressView().tint(palette.accent).scaleEffect(0.7)
+                                        Text("\(Int(epDl.progress * 100))%")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundColor(palette.accent)
+                                    }
+                                } else if let epDl, epDl.status == .completed {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 20))
+                                        .foregroundColor(.green)
+                                } else {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 20))
+                                        .foregroundColor(.white.opacity(0.8))
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(width: 34, height: 44)
                         }
-                        .padding(8)
-                        .background(palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .stroke(palette.borderSubtle, lineWidth: 0.7)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .padding(8)
+                    .background(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .stroke(palette.borderSubtle, lineWidth: 0.7)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .contextMenu {
                         Button {
                             launchEpisodePlay(d, ep: ep, forceBestMatch: true)
@@ -553,6 +669,16 @@ struct DetailView: View {
                             )
                         } label: {
                             Label("Chọn nguồn phát thủ công", systemImage: "list.bullet")
+                        }
+                        Button {
+                            pickerTarget = StreamPickerTarget(
+                                detail: d,
+                                videoId: ep.id,
+                                title: "\(d.name) • S\(ep.season)E\(ep.episode)",
+                                isDownloadMode: true
+                            )
+                        } label: {
+                            Label("Tải tập này về máy (offline)", systemImage: "arrow.down.circle")
                         }
                         Button {
                             Task {
@@ -743,6 +869,7 @@ struct StreamPickerTarget: Identifiable {
     let detail: MetaDetail
     let videoId: String
     let title: String
+    var isDownloadMode: Bool = false
 }
 
 enum StreamFilterKind: String, CaseIterable, Identifiable {
@@ -759,6 +886,7 @@ private struct StreamPickerSheet: View {
     @EnvironmentObject private var settings: AppSettings
     let target: StreamPickerTarget
     let onPlayDirect: (StreamItem) -> Void
+    var onDownloadStream: ((StreamItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -854,7 +982,9 @@ private struct StreamPickerSheet: View {
                     } else {
                         List {
                             Section {
-                                Text("Phát trực tiếp cả Direct/HLS/Debrid lẫn Torrent P2P (MKV/HEVC/HDR) bằng lõi Rust + MPVKit (MoltenVK).")
+                                Text(target.isDownloadMode
+                                    ? "Chọn nguồn để tải về máy xem offline (Direct/HLS/Torrent P2P + tự kèm phụ đề Vi/En). Với HLS/Torrent hãy giữ màn hình sáng khi tải."
+                                    : "Phát trực tiếp cả Direct/HLS/Debrid lẫn Torrent P2P (MKV/HEVC/HDR) bằng lõi Rust + MPVKit (MoltenVK).")
                                     .font(.caption2)
                                     .foregroundColor(palette.textSecondary)
                             }
@@ -867,10 +997,13 @@ private struct StreamPickerSheet: View {
                                     preferredExternal: settings.externalPlayer,
                                     isBestMatch: stream.id == displayedStreams.first?.id,
                                     onPlay: {
-                                        if stream.isDirectPlayable || stream.magnetURI != nil {
+                                        if target.isDownloadMode, let dl = onDownloadStream {
+                                            dl(stream)
+                                        } else if stream.isDirectPlayable || stream.magnetURI != nil {
                                             onPlayDirect(stream)
                                         }
                                     },
+                                    onDownload: onDownloadStream.map { dl in { dl(stream) } },
                                     onOpenExternal: { app in
                                         if let raw = stream.url, let extURL = app.buildURL(for: raw) {
                                             openURL(extURL)
@@ -895,7 +1028,7 @@ private struct StreamPickerSheet: View {
                 }
             }
             .background(palette.background.ignoresSafeArea())
-            .navigationTitle("Chọn nguồn phát")
+            .navigationTitle(target.isDownloadMode ? "Chọn nguồn tải offline" : "Chọn nguồn phát")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -958,6 +1091,7 @@ struct StreamRowView: View {
     let preferredExternal: ExternalPlayerApp
     var isBestMatch: Bool = false
     let onPlay: () -> Void
+    var onDownload: (() -> Void)? = nil
     let onOpenExternal: (ExternalPlayerApp) -> Void
     let onCopyMagnet: () -> Void
 
@@ -1047,6 +1181,16 @@ struct StreamRowView: View {
                         .font(.caption2)
                         .foregroundColor(palette.textSecondary)
                     Spacer()
+                    if let onDownload {
+                        Button {
+                            onDownload()
+                        } label: {
+                            Label("Tải về", systemImage: "arrow.down.circle")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .tint(.green)
+                    }
                     Button("Sao chép Magnet") { onCopyMagnet() }
                         .font(.caption2.weight(.semibold))
                         .buttonStyle(.borderless)
@@ -1056,6 +1200,16 @@ struct StreamRowView: View {
                         .font(.caption2)
                         .foregroundColor(palette.textSecondary)
                     Spacer()
+                    if let onDownload {
+                        Button {
+                            onDownload()
+                        } label: {
+                            Label("Tải về", systemImage: "arrow.down.circle")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .tint(.green)
+                    }
                     if preferredExternal != .none {
                         Button("Mở bằng \(preferredExternal.label)") {
                             onOpenExternal(preferredExternal)

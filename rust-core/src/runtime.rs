@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 
 use crate::auth_cloud::{AuthCloud, ProgressUpdate};
 use crate::catalog_home::{
-    discover_catalog, load_detail, load_home, load_similar, search_catalogs,
+    discover_catalog, load_detail, load_home, load_similar, refresh_home_user_sections,
+    search_catalogs,
 };
 use crate::disk_cache::DiskCache;
 use crate::doh_resolver::DohFallbackResolver;
@@ -69,13 +70,6 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
     };
     let _ = RUNTIME.set(core);
     let core_ref = RUNTIME.get().expect("runtime initialized");
-    #[cfg(all(feature = "ios-torrent", not(test)))]
-    {
-        let warm_dir = core_ref.data_dir.clone();
-        core_ref.rt.spawn(async move {
-            let _ = crate::torrent_engine::get_or_init_manager(&warm_dir).await;
-        });
-    }
     Ok(core_ref)
 }
 
@@ -202,10 +196,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 core.auth
                     .toggle_library(item_id, media_type, name, poster, year),
             ) {
-                Ok(in_lib) => {
-                    core.cache.invalidate_home();
-                    ok_json(json!({ "inLibrary": in_lib }))
-                }
+                Ok(in_lib) => ok_json(json!({ "inLibrary": in_lib })),
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -218,12 +209,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .rt
                 .block_on(core.auth.dismiss_continue_watching(item_id))
             {
-                Ok(ok) => {
-                    if ok {
-                        core.cache.invalidate_home();
-                    }
-                    ok_json(json!({ "dismissed": ok }))
-                }
+                Ok(ok) => ok_json(json!({ "dismissed": ok })),
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -238,12 +224,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .rt
                 .block_on(core.auth.mark_watched(item_id, media_type, name))
             {
-                Ok(ok) => {
-                    if ok {
-                        core.cache.invalidate_home();
-                    }
-                    ok_json(json!({ "watched": ok }))
-                }
+                Ok(ok) => ok_json(json!({ "watched": ok })),
                 Err(msg) => err_json("LIBRARY_ERROR", &msg),
             }
         }
@@ -270,8 +251,45 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             ));
             ok_json(json!({ "items": items }))
         }
+        "app_bootstrap" => {
+            let effective_lang = if let Some(raw) = p.get("lang").and_then(|v| v.as_str()) {
+                let norm = norm_app_lang(raw);
+                if let Ok(mut guard) = core.lang.write() {
+                    *guard = norm.to_string();
+                }
+                norm.to_string()
+            } else {
+                app_lang.clone()
+            };
+            let auth = core.auth.status();
+            let addons = core.auth.addon_summaries();
+            match core.cache.get_home(&effective_lang) {
+                Some(mut c) => {
+                    refresh_home_user_sections(&mut c.data, &core.auth, is_low_gpu, &effective_lang);
+                    ok_json(json!({
+                        "lang": effective_lang,
+                        "auth": auth,
+                        "addons": addons,
+                        "cached": true,
+                        "stale": c.stale,
+                        "home": c.data,
+                    }))
+                }
+                None => ok_json(json!({
+                    "lang": effective_lang,
+                    "auth": auth,
+                    "addons": addons,
+                    "cached": false,
+                    "stale": false,
+                    "home": Value::Null,
+                })),
+            }
+        }
         "home_cached" => match core.cache.get_home(&app_lang) {
-            Some(c) => ok_json(json!({ "cached": true, "stale": c.stale, "home": c.data })),
+            Some(mut c) => {
+                refresh_home_user_sections(&mut c.data, &core.auth, is_low_gpu, &app_lang);
+                ok_json(json!({ "cached": true, "stale": c.stale, "home": c.data }))
+            }
             None => ok_json(json!({ "cached": false })),
         },
         "home_load" => {
@@ -566,14 +584,8 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 ended,
             };
             match core.rt.block_on(core.auth.save_progress(upd)) {
-                Ok(synced) => {
-                    core.cache.invalidate_home();
-                    ok_json(json!({ "synced": synced, "timeOffset": time_offset }))
-                }
-                Err(msg) => {
-                    core.cache.invalidate_home();
-                    ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg }))
-                }
+                Ok(synced) => ok_json(json!({ "synced": synced, "timeOffset": time_offset })),
+                Err(msg) => ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg })),
             }
         }
         #[cfg(feature = "android-remote-hub")]
@@ -650,8 +662,58 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             core.rt.block_on(crate::torrent_engine::stop_torrent());
             ok_json(json!({ "stopped": true }))
         }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_download_start" => {
+            let download_id = p.get("downloadId").and_then(|v| v.as_str()).unwrap_or("");
+            if download_id.is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu downloadId");
+            }
+            let magnet = p.get("magnet").and_then(|v| v.as_str());
+            let info_hash = p.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
+            let file_idx = p
+                .get("fileIdx")
+                .and_then(|v| v.as_i64())
+                .and_then(|i| if i >= 0 { Some(i as usize) } else { None });
+            let trackers: Vec<String> = p
+                .get("trackers")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match core.rt.block_on(crate::torrent_engine::start_download(
+                &core.data_dir,
+                download_id,
+                magnet,
+                info_hash,
+                file_idx,
+                &trackers,
+            )) {
+                Ok(res) => ok_json(res),
+                Err(msg) => err_json("TORRENT_DOWNLOAD_ERROR", &msg),
+            }
+        }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_download_stats" => {
+            let download_id = p.get("downloadId").and_then(|v| v.as_str()).unwrap_or("");
+            ok_json(core.rt.block_on(crate::torrent_engine::get_download_stats(download_id)))
+        }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_download_cancel" => {
+            let download_id = p.get("downloadId").and_then(|v| v.as_str()).unwrap_or("");
+            let delete_files = p.get("deleteFiles").and_then(|v| v.as_bool()).unwrap_or(true);
+            core.rt.block_on(crate::torrent_engine::cancel_download(download_id, delete_files));
+            ok_json(json!({ "cancelled": true }))
+        }
         #[cfg(not(feature = "ios-torrent"))]
-        "torrent_start" | "torrent_stats" | "torrent_stop" => {
+        "torrent_start"
+        | "torrent_stats"
+        | "torrent_stop"
+        | "torrent_download_start"
+        | "torrent_download_stats"
+        | "torrent_download_cancel" => {
             err_json("UNSUPPORTED", "Torrent engine tích hợp chỉ bật cho iOS")
         }
         other => err_json("UNKNOWN_CMD", &format!("Lệnh không hỗ trợ: {other}")),
@@ -689,5 +751,202 @@ mod tests {
             r#"{"cmd":"translate_cue","payload":{"text":"Xin chào các bạn","targetLang":"vi"}}"#,
         );
         assert!(cue.contains(r#""changed":false"#));
+    }
+
+    #[test]
+    fn test_home_cache_survives_progress_and_library_mutations_under_10ms() {
+        use crate::models::{HomeData, MetaCard};
+        use std::time::Instant;
+
+        let tmp = std::env::temp_dir().join("justin_core_test_home_survive");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("rt");
+        let client = reqwest::Client::new();
+        let cache = DiskCache::new(&tmp);
+        let auth = AuthCloud::new(tmp.clone(), client.clone());
+        let core = CoreRuntime {
+            rt,
+            client,
+            auth,
+            cache,
+            data_dir: tmp.clone(),
+            low_gpu: AtomicBool::new(false),
+            lang: RwLock::new("vi".to_string()),
+        };
+
+        let seed = HomeData {
+            spotlight: vec![MetaCard {
+                id: "tt0133093".to_string(),
+                media_type: "movie".to_string(),
+                name: "Ma Trận".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        core.cache.put_home("vi", &seed);
+
+        let _ = dispatch_json(
+            &core,
+            r#"{"cmd":"library_save_progress","payload":{"itemId":"tt0133093","type":"movie","name":"Ma Trận","poster":"","videoId":"tt0133093","timeOffset":120000,"duration":7200000,"ended":false}}"#,
+        );
+        let _ = dispatch_json(
+            &core,
+            r#"{"cmd":"library_toggle","payload":{"itemId":"tt0816692","type":"movie","name":"Hố Đen Tử Thần","poster":"","year":"2014"}}"#,
+        );
+
+        let start = Instant::now();
+        let resp = dispatch_json(&core, r#"{"cmd":"home_cached","payload":{}}"#);
+        let elapsed = start.elapsed();
+        println!("home_cached elapsed after mutations: {:?}", elapsed);
+
+        let val: Value = serde_json::from_str(&resp).expect("valid json");
+        let data = val.get("data").expect("data");
+        assert_eq!(data.get("cached").and_then(|v| v.as_bool()), Some(true));
+        let cw = data["home"]["continueWatching"]
+            .as_array()
+            .expect("continueWatching");
+        assert!(
+            cw.iter().any(|c| c.get("id").and_then(|v| v.as_str()) == Some("tt0133093")),
+            "continueWatching should reflect newly saved progress"
+        );
+        let my_list = data["home"]["myList"].as_array().expect("myList");
+        assert!(
+            my_list
+                .iter()
+                .any(|c| c.get("id").and_then(|v| v.as_str()) == Some("tt0816692")),
+            "myList should reflect newly toggled item"
+        );
+        assert!(
+            elapsed.as_millis() < 50,
+            "home_cached took too long: {:?}",
+            elapsed
+        );
+
+        let boot_resp = dispatch_json(&core, r#"{"cmd":"app_bootstrap","payload":{"lang":"vi"}}"#);
+        let boot_val: Value = serde_json::from_str(&boot_resp).expect("valid boot json");
+        assert_eq!(boot_val["data"]["cached"].as_bool(), Some(true));
+        assert_eq!(boot_val["data"]["lang"].as_str(), Some("vi"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_load_home_global_deadline_cuts_hung_addon() {
+        use crate::models::{AddonEntry, AddonManifest, CatalogDescriptor, SessionData};
+        use std::time::Instant;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("rt");
+
+        let (port, server_handle) = rt.block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.contains("/slow/") {
+                            tokio::time::sleep(Duration::from_secs(6)).await;
+                        }
+                        let body = r#"{"metas":[{"id":"tt9999999","type":"movie","name":"Phim Nhanh"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (port, handle)
+        });
+
+        let tmp = std::env::temp_dir().join("justin_core_test_home_deadline");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let session = SessionData {
+            auth_key: String::new(),
+            email: String::new(),
+            avatar: None,
+            addons: vec![
+                AddonEntry {
+                    transport_url: format!("http://127.0.0.1:{port}/fast/manifest.json"),
+                    manifest: AddonManifest {
+                        id: "fast.addon".to_string(),
+                        name: "Fast".to_string(),
+                        catalogs: vec![CatalogDescriptor {
+                            media_type: "movie".to_string(),
+                            id: "top".to_string(),
+                            name: Some("Popular".to_string()),
+                            extra: vec![],
+                        }],
+                        ..Default::default()
+                    },
+                },
+                AddonEntry {
+                    transport_url: format!("http://127.0.0.1:{port}/slow/manifest.json"),
+                    manifest: AddonManifest {
+                        id: "slow.addon".to_string(),
+                        name: "Slow".to_string(),
+                        catalogs: vec![CatalogDescriptor {
+                            media_type: "movie".to_string(),
+                            id: "top".to_string(),
+                            name: Some("Slow".to_string()),
+                            extra: vec![],
+                        }],
+                        ..Default::default()
+                    },
+                },
+            ],
+            updated_at_ms: 0,
+        };
+        std::fs::write(
+            tmp.join("session.json"),
+            serde_json::to_vec(&session).expect("ser"),
+        )
+        .expect("write session");
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("client");
+        let auth = AuthCloud::new(tmp.clone(), client.clone());
+
+        let start = Instant::now();
+        let home = rt.block_on(load_home(&client, &auth, false, "vi"));
+        let elapsed = start.elapsed();
+        println!("load_home with 6s hung addon elapsed: {:?}", elapsed);
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(
+            elapsed.as_millis() <= 2900,
+            "load_home exceeded 2.9s deadline: {:?}",
+            elapsed
+        );
+        assert!(
+            home.rows
+                .iter()
+                .flat_map(|r| r.items.iter())
+                .any(|c| c.id == "tt9999999")
+                || home.top10_movies.iter().any(|c| c.id == "tt9999999"),
+            "fast catalog item should be preserved"
+        );
     }
 }

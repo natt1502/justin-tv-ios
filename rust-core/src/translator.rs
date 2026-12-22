@@ -482,12 +482,45 @@ fn capitalize_title(s: &str) -> String {
     }
 }
 
+pub fn flush_cache_now() {
+    flush_translation_cache();
+}
+
+pub fn translate_cached_only(text: &str, app_lang: &str) -> Option<String> {
+    let trimmed = to_nfc(text.trim());
+    if trimmed.is_empty() || !needs_translation(&trimmed, app_lang) {
+        return None;
+    }
+    let tl = target_gtx_code(app_lang);
+    cache_get(tl, &trimmed)
+}
+
 /// Dịch riêng cặp (tiêu đề, mô tả) của 1 bộ phim — tuyệt đối không trộn ngôn ngữ nguồn giữa nhiều phim.
 pub async fn translate_card_pair(
     client: &reqwest::Client,
     title: &str,
     desc: Option<&str>,
     app_lang: &str,
+) -> (String, Option<String>) {
+    translate_card_pair_inner(client, title, desc, app_lang, true).await
+}
+
+/// Giống `translate_card_pair` nhưng hoãn ghi đĩa `translations.json` để caller flush 1 lần sau cả batch.
+pub async fn translate_card_pair_deferred(
+    client: &reqwest::Client,
+    title: &str,
+    desc: Option<&str>,
+    app_lang: &str,
+) -> (String, Option<String>) {
+    translate_card_pair_inner(client, title, desc, app_lang, false).await
+}
+
+async fn translate_card_pair_inner(
+    client: &reqwest::Client,
+    title: &str,
+    desc: Option<&str>,
+    app_lang: &str,
+    flush_disk: bool,
 ) -> (String, Option<String>) {
     let clean_title = to_nfc(title.trim());
     let clean_desc = desc.map(|d| to_nfc(d.trim())).filter(|d| !d.is_empty());
@@ -555,7 +588,9 @@ pub async fn translate_card_pair(
                                     out_t = t_solo_cap;
                                 }
                             }
-                            flush_translation_cache();
+                            if flush_disk {
+                                flush_translation_cache();
+                            }
                             return (out_t, out_d);
                         }
                     }
@@ -574,7 +609,9 @@ pub async fn translate_card_pair(
                 cache_put(tl, d_src, &d_res);
                 out_d = Some(d_res);
             }
-            flush_translation_cache();
+            if flush_disk {
+                flush_translation_cache();
+            }
             return (out_t, out_d);
         }
     }
@@ -597,7 +634,7 @@ pub async fn translate_card_pair(
             }
         }
     }
-    if changed {
+    if changed && flush_disk {
         flush_translation_cache();
     }
     (out_t, out_d)

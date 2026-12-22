@@ -15,6 +15,7 @@ struct JustinTVApp: App {
             ContentView()
                 .environmentObject(appState)
                 .environmentObject(settings)
+                .environmentObject(OfflineDownloadManager.shared)
                 .preferredColorScheme(.dark)
                 .task {
                     await appState.bootstrap()

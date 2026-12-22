@@ -250,6 +250,19 @@ struct HomeView: View {
         .navigationDestination(for: MetaCard.self) { card in
             DetailView(card: card)
         }
+        .onChange(of: appState.home?.spotlight.first?.id) { _ in
+            guard let topCards = appState.home?.spotlight.prefix(3) else { return }
+            let cards = Array(topCards)
+            Task.detached(priority: .utility) {
+                for c in cards {
+                    _ = try? await JustinCoreBridge.shared.call(
+                        "detail_prefetch",
+                        payload: ["type": c.type, "id": c.id],
+                        as: EmptyPayload.self
+                    )
+                }
+            }
+        }
     }
 
     private func filterCards(_ items: [MetaCard]) -> [MetaCard] {

@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -75,10 +75,61 @@ struct ActiveStream {
     mime: &'static str,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentDownloadStartResult {
+    pub download_id: String,
+    pub torrent_id: usize,
+    pub filename: String,
+    pub video_size: u64,
+    pub file_idx: usize,
+    pub local_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentDownloadStatsResult {
+    pub active: bool,
+    pub state: String,
+    pub progress_bytes: u64,
+    pub total_bytes: u64,
+    pub down_bytes_per_sec: u64,
+    pub peers: u32,
+    pub seeds: u32,
+    pub finished: bool,
+    pub local_path: Option<String>,
+    pub error: Option<String>,
+}
+
+impl TorrentDownloadStatsResult {
+    pub fn inactive() -> Self {
+        Self {
+            active: false,
+            state: "idle".to_string(),
+            progress_bytes: 0,
+            total_bytes: 0,
+            down_bytes_per_sec: 0,
+            peers: 0,
+            seeds: 0,
+            finished: false,
+            local_path: None,
+            error: None,
+        }
+    }
+}
+
+struct ActiveDownload {
+    torrent_id: usize,
+    handle: Arc<ManagedTorrent>,
+    file_len: u64,
+    local_path: PathBuf,
+}
+
 pub struct TorrentManager {
     session: Arc<Session>,
     port: u16,
     active: Arc<Mutex<Option<ActiveStream>>>,
+    downloads: Arc<Mutex<HashMap<String, ActiveDownload>>>,
 }
 
 static MANAGER: OnceLock<Arc<TorrentManager>> = OnceLock::new();
@@ -117,6 +168,7 @@ pub async fn get_or_init_manager(data_dir: &Path) -> Result<Arc<TorrentManager>,
         session,
         port,
         active,
+        downloads: Arc::new(Mutex::new(HashMap::new())),
     });
     let _ = MANAGER.set(mgr.clone());
     Ok(MANAGER.get().cloned().unwrap_or(mgr))
@@ -356,6 +408,220 @@ async fn stop_active_inner(mgr: &TorrentManager) {
 pub async fn stop_torrent() {
     if let Some(mgr) = MANAGER.get() {
         stop_active_inner(mgr).await;
+    }
+}
+
+fn sanitize_download_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if cleaned.is_empty() {
+        "dl_item".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub async fn start_download(
+    data_dir: &Path,
+    download_id: &str,
+    magnet: Option<&str>,
+    info_hash: &str,
+    requested_file_idx: Option<usize>,
+    trackers: &[String],
+) -> Result<TorrentDownloadStartResult, String> {
+    let mgr = get_or_init_manager(data_dir).await?;
+    let safe_id = sanitize_download_id(download_id);
+    let dest_dir = data_dir.join("downloads").join(&safe_id);
+    std::fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("Không thể tạo thư mục tải xuống: {e}"))?;
+
+    // Replace existing download entry with the same ID if any
+    if let Some(prev) = mgr.downloads.lock().await.remove(&safe_id) {
+        let _ = mgr
+            .session
+            .delete(TorrentIdOrHash::Id(prev.torrent_id), false)
+            .await;
+    }
+
+    let magnet_uri = build_magnet(info_hash, magnet, trackers)?;
+    let add_opts = AddTorrentOptions {
+        overwrite: true,
+        output_folder: Some(dest_dir.to_string_lossy().to_string()),
+        only_files: requested_file_idx.map(|fi| vec![fi]),
+        peer_opts: Some(PeerConnectionOptions {
+            connect_timeout: Some(Duration::from_secs(4)),
+            read_write_timeout: Some(Duration::from_secs(8)),
+            ..Default::default()
+        }),
+        peer_limit: Some(64),
+        ..Default::default()
+    };
+
+    let resp = mgr
+        .session
+        .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
+        .await
+        .map_err(|e| format!("Không thể thêm torrent tải offline: {e}"))?;
+
+    let (tid, handle) = match resp {
+        librqbit::AddTorrentResponse::Added(id, h)
+        | librqbit::AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
+        librqbit::AddTorrentResponse::ListOnly(_) => {
+            return Err("Torrent trả về dạng list_only".to_string());
+        }
+    };
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        handle.wait_until_initialized(),
+    )
+    .await
+    .map_err(|_| "Quá thời gian chờ metadata torrent (35s)".to_string())?
+    .map_err(|e| format!("Lỗi khởi tạo torrent: {e}"))?;
+
+    let picked = handle
+        .with_metadata(|meta| {
+            let files: Vec<(usize, String, u64)> = meta
+                .info
+                .iter_file_details()
+                .enumerate()
+                .map(|(i, fd)| (i, fd.filename.to_string(), fd.len))
+                .collect();
+            if files.is_empty() {
+                return None;
+            }
+            if let Some(req) = requested_file_idx {
+                if let Some(found) = files.iter().find(|(i, _, _)| *i == req) {
+                    return Some(found.clone());
+                }
+            }
+            files
+                .iter()
+                .filter(|(_, name, _)| is_video_ext(name))
+                .max_by_key(|(_, _, len)| *len)
+                .cloned()
+                .or_else(|| files.into_iter().max_by_key(|(_, _, len)| *len))
+        })
+        .map_err(|e| format!("Không đọc được metadata torrent: {e}"))?
+        .ok_or_else(|| "Torrent không chứa file video".to_string())?;
+
+    let (file_idx, filename, video_size) = picked;
+    if requested_file_idx.is_none() {
+        let only = HashSet::from([file_idx]);
+        let _ = mgr.session.update_only_files(&handle, &only).await;
+    }
+
+    let local_path = dest_dir.join(&filename);
+    let local_path_str = local_path.to_string_lossy().to_string();
+
+    mgr.downloads.lock().await.insert(
+        safe_id.clone(),
+        ActiveDownload {
+            torrent_id: tid,
+            handle,
+            file_len: video_size,
+            local_path,
+        },
+    );
+
+    Ok(TorrentDownloadStartResult {
+        download_id: safe_id,
+        torrent_id: tid,
+        filename,
+        video_size,
+        file_idx,
+        local_path: local_path_str,
+    })
+}
+
+pub async fn get_download_stats(download_id: &str) -> TorrentDownloadStatsResult {
+    let Some(mgr) = MANAGER.get() else {
+        return TorrentDownloadStatsResult::inactive();
+    };
+    let safe_id = sanitize_download_id(download_id);
+    let (tid, handle, file_len, local_path, stats) = {
+        let guard = mgr.downloads.lock().await;
+        let Some(dl) = guard.get(&safe_id) else {
+            return TorrentDownloadStatsResult::inactive();
+        };
+        (
+            dl.torrent_id,
+            dl.handle.clone(),
+            dl.file_len,
+            dl.local_path.clone(),
+            dl.handle.stats(),
+        )
+    };
+    let _ = handle;
+
+    let state = match stats.state {
+        TorrentStatsState::Initializing { .. } => "initializing",
+        TorrentStatsState::Live => "live",
+        TorrentStatsState::Paused => "paused",
+        TorrentStatsState::Error => "error",
+    }
+    .to_string();
+
+    let (down_bps, peers, seeds) = if let Some(live) = stats.live {
+        (
+            live.download_speed.as_bytes(),
+            live.snapshot.peer_stats.live,
+            live.snapshot.peer_stats.live_seeders,
+        )
+    } else {
+        (0, 0, 0)
+    };
+
+    let total_bytes = if file_len > 0 {
+        file_len
+    } else {
+        stats.total_bytes
+    };
+    let finished = stats.finished || (total_bytes > 0 && stats.progress_bytes >= total_bytes);
+    let local_path_str = local_path.to_string_lossy().to_string();
+
+    if finished {
+        mgr.downloads.lock().await.remove(&safe_id);
+        let _ = mgr
+            .session
+            .delete(TorrentIdOrHash::Id(tid), false)
+            .await;
+    }
+
+    TorrentDownloadStatsResult {
+        active: !finished,
+        state: if finished { "finished".to_string() } else { state },
+        progress_bytes: stats.progress_bytes,
+        total_bytes,
+        down_bytes_per_sec: down_bps,
+        peers,
+        seeds,
+        finished,
+        local_path: Some(local_path_str),
+        error: stats.error,
+    }
+}
+
+pub async fn cancel_download(download_id: &str, delete_files: bool) {
+    let Some(mgr) = MANAGER.get() else {
+        return;
+    };
+    let safe_id = sanitize_download_id(download_id);
+    let removed = mgr.downloads.lock().await.remove(&safe_id);
+    if let Some(dl) = removed {
+        let _ = mgr
+            .session
+            .delete(TorrentIdOrHash::Id(dl.torrent_id), delete_files)
+            .await;
     }
 }
 

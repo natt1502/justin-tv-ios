@@ -20,31 +20,34 @@ final class AppState: ObservableObject {
         guard !didBootstrap else { return }
         didBootstrap = true
 
+        var needImmediateRefresh = true
+        var needBackgroundRefresh = false
+
         do {
-            _ = try await JustinCoreBridge.shared.call(
-                "set_language",
+            let boot = try await JustinCoreBridge.shared.call(
+                "app_bootstrap",
                 payload: ["lang": appLang],
-                as: LanguageResponse.self
+                as: AppBootstrapResponse.self
             )
-            authStatus = try await JustinCoreBridge.shared.call(
-                "auth_status",
-                as: AuthStatus.self
-            )
-            let cached = try await JustinCoreBridge.shared.call(
-                "home_cached",
-                as: CachedHomeResponse.self
-            )
-            if cached.cached, let cachedHome = cached.home {
+            authStatus = boot.auth
+            addons = boot.addons
+            if boot.cached, let cachedHome = boot.home {
                 home = cachedHome
+                needImmediateRefresh = false
+                needBackgroundRefresh = boot.stale ?? false
                 Task { await ImageLoader.shared.prefetch(home: cachedHome) }
             }
         } catch {
             homeError = error.localizedDescription
         }
 
-        await refreshHome()
+        if needImmediateRefresh {
+            await refreshHome()
+        } else if needBackgroundRefresh {
+            Task { await refreshHome() }
+        }
+
         Task {
-            await loadAddons()
             if let upd = await AppUpdateChecker.checkLatest(force: false) {
                 availableUpdate = upd
             }
@@ -156,7 +159,12 @@ final class AppState: ObservableObject {
     func notifyPlaybackOrLibraryChanged() {
         playbackRevision += 1
         Task {
-            await refreshHome()
+            if let cached = try? await JustinCoreBridge.shared.call(
+                "home_cached",
+                as: CachedHomeResponse.self
+            ), cached.cached, let patched = cached.home {
+                home = patched
+            }
             await loadLibrary(typeFilter: "")
         }
     }

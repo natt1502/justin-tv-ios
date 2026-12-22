@@ -44,6 +44,15 @@ private struct DynamicCodingKey: CodingKey {
     init?(intValue: Int) { return nil }
 }
 
+struct AppBootstrapResponse: Decodable {
+    let lang: String
+    let auth: AuthStatus
+    let addons: [AddonSummary]
+    let cached: Bool
+    let stale: Bool?
+    let home: HomeData?
+}
+
 struct CachedHomeResponse: Decodable {
     let cached: Bool
     let stale: Bool?
@@ -173,7 +182,7 @@ struct StreamItem: Codable, Identifiable, Hashable {
         guard let u = url?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
             return false
         }
-        return !isTorrent && (u.hasPrefix("http://") || u.hasPrefix("https://"))
+        return !isTorrent && (u.hasPrefix("http://") || u.hasPrefix("https://") || u.hasPrefix("file://"))
     }
 
     var magnetURI: String? {
@@ -398,6 +407,37 @@ struct TorrentStatsResponse: Decodable {
 
 struct TorrentStopResponse: Decodable {
     let stopped: Bool
+}
+
+struct TorrentDownloadStartResponse: Decodable {
+    let downloadId: String
+    let torrentId: Int
+    let filename: String
+    let videoSize: UInt64
+    let fileIdx: Int
+    let localPath: String
+}
+
+struct TorrentDownloadStatsResponse: Decodable {
+    let active: Bool
+    let state: String
+    let progressBytes: UInt64
+    let totalBytes: UInt64
+    let downBytesPerSec: UInt64
+    let peers: Int
+    let seeds: Int
+    let finished: Bool
+    let localPath: String?
+    let error: String?
+}
+
+struct TorrentDownloadCancelResponse: Decodable {
+    let cancelled: Bool
+}
+
+struct HlsCleanResponse: Decodable {
+    let cleaned: String
+    let strippedSegments: Int?
 }
 
 enum StreamBestMatch {

@@ -13,7 +13,7 @@ use crate::i18n::norm_app_lang;
 use crate::models::{HomeData, MetaDetail};
 
 const HOME_SOFT_TTL_MS: i64 = 15 * 60 * 1000;
-const HOME_MAX_STALE_MS: i64 = 24 * 60 * 60 * 1000;
+const HOME_MAX_STALE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const DETAIL_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const MAX_DETAIL_FILES: usize = 60;
 const MAX_DETAIL_RAM: usize = 24;

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::auth_cloud::AuthCloud;
 use crate::i18n::{
@@ -15,7 +16,10 @@ use crate::models::{
 use crate::text_vi::{
     clean_display_title, has_vietnamese_diacritics, scale_artwork, strip_html, to_nfc,
 };
-use crate::translator::{needs_translation, translate_card_pair, translate_lines_batch};
+use crate::translator::{
+    flush_cache_now, needs_translation, translate_cached_only, translate_card_pair,
+    translate_card_pair_deferred, translate_lines_batch,
+};
 
 const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
 
@@ -159,6 +163,29 @@ async fn fetch_catalog_json(
     is_low_gpu: bool,
     app_lang: &str,
 ) -> Vec<MetaCard> {
+    fetch_catalog_json_timeout(
+        client,
+        base_url,
+        media_type,
+        cat_id,
+        extra_seg,
+        is_low_gpu,
+        app_lang,
+        6000,
+    )
+    .await
+}
+
+async fn fetch_catalog_json_timeout(
+    client: &reqwest::Client,
+    base_url: &str,
+    media_type: &str,
+    cat_id: &str,
+    extra_seg: Option<&str>,
+    is_low_gpu: bool,
+    app_lang: &str,
+    timeout_ms: u64,
+) -> Vec<MetaCard> {
     let base = base_url
         .trim_end_matches("/manifest.json")
         .trim_end_matches('/');
@@ -168,7 +195,7 @@ async fn fetch_catalog_json(
     };
     let Ok(resp) = client
         .get(&url)
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_millis(timeout_ms))
         .send()
         .await
     else {
@@ -342,17 +369,25 @@ pub fn build_my_list(library: &[LibraryItem], is_low_gpu: bool, app_lang: &str) 
     out
 }
 
+pub fn refresh_home_user_sections(
+    home: &mut HomeData,
+    auth: &AuthCloud,
+    is_low_gpu: bool,
+    app_lang: &str,
+) {
+    let library = auth.library_snapshot();
+    home.continue_watching = build_continue_watching(&library, is_low_gpu, app_lang);
+    home.my_list = build_my_list(&library, is_low_gpu, app_lang);
+}
+
 pub async fn load_home(
     client: &reqwest::Client,
     auth: &AuthCloud,
     is_low_gpu: bool,
     app_lang: &str,
 ) -> HomeData {
-    let _ = auth.pull_library().await;
     let addons = auth.addons();
-    let library = auth.library_snapshot();
-    let continue_watching = build_continue_watching(&library, is_low_gpu, app_lang);
-    let my_list = build_my_list(&library, is_low_gpu, app_lang);
+    let pull_lib_fut = tokio::time::timeout(Duration::from_millis(2500), auth.pull_library());
 
     let mut targets: Vec<(AddonEntry, String, String, String)> = Vec::new();
     for addon in &addons {
@@ -395,12 +430,12 @@ pub async fn load_home(
         ));
     }
 
-    let mut handles = Vec::new();
-    for (addon, mtype, cat_id, cat_name) in targets {
+    let mut join_set = JoinSet::new();
+    for (idx, (addon, mtype, cat_id, cat_name)) in targets.into_iter().enumerate() {
         let c = client.clone();
         let lang_owned = app_lang.to_string();
-        handles.push(tokio::spawn(async move {
-            let items = fetch_catalog_json(
+        join_set.spawn(async move {
+            let items = fetch_catalog_json_timeout(
                 &c,
                 &addon.transport_url,
                 &mtype,
@@ -408,11 +443,53 @@ pub async fn load_home(
                 None,
                 is_low_gpu,
                 &lang_owned,
+                3500,
             )
             .await;
-            (addon, mtype, cat_id, cat_name, items)
-        }));
+            (idx, addon, mtype, cat_id, cat_name, items)
+        });
     }
+
+    let soft_deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    let hard_deadline = tokio::time::Instant::now() + Duration::from_millis(3500);
+    let mut collected: Vec<(usize, AddonEntry, String, String, String, Vec<MetaCard>)> = Vec::new();
+    let mut any_non_empty = false;
+
+    let collect_fut = async {
+        loop {
+            let now = tokio::time::Instant::now();
+            let deadline = if any_non_empty {
+                soft_deadline
+            } else {
+                hard_deadline
+            };
+            if now >= deadline {
+                join_set.abort_all();
+                break;
+            }
+            match tokio::time::timeout_at(deadline, join_set.join_next()).await {
+                Ok(Some(Ok(res))) => {
+                    if !res.5.is_empty() {
+                        any_non_empty = true;
+                    }
+                    collected.push(res);
+                }
+                Ok(Some(Err(_))) => continue,
+                Ok(None) => break,
+                Err(_) => {
+                    join_set.abort_all();
+                    break;
+                }
+            }
+        }
+    };
+
+    let _ = tokio::join!(pull_lib_fut, collect_fut);
+    collected.sort_by_key(|(idx, _, _, _, _, _)| *idx);
+
+    let library = auth.library_snapshot();
+    let continue_watching = build_continue_watching(&library, is_low_gpu, app_lang);
+    let my_list = build_my_list(&library, is_low_gpu, app_lang);
 
     let mut top10_movies: Vec<MetaCard> = Vec::new();
     let mut top10_series: Vec<MetaCard> = Vec::new();
@@ -420,10 +497,7 @@ pub async fn load_home(
     let mut seen_spot: HashSet<String> = HashSet::new();
     let mut rows: Vec<CatalogRow> = Vec::new();
 
-    for h in handles {
-        let Ok((addon, mtype, cat_id, cat_name, items)) = h.await else {
-            continue;
-        };
+    for (_, addon, mtype, cat_id, cat_name, items) in collected {
         if items.is_empty() {
             continue;
         }
@@ -541,8 +615,8 @@ pub async fn load_home(
                     .trim_end_matches('/')
                     .to_string()
             });
-        let mut enrich_handles = Vec::new();
-        for (idx, card) in spotlight.iter().enumerate() {
+        let mut enrich_set = JoinSet::new();
+        for (idx, card) in spotlight.iter().take(6).enumerate() {
             let needs_en =
                 !is_vi && has_vietnamese_diacritics(&card.name) && card.id.starts_with("tt");
             let needs_vi =
@@ -560,11 +634,11 @@ pub async fn load_home(
             let c = client.clone();
             let mtype = card.media_type.clone();
             let id = card.id.clone();
-            enrich_handles.push(tokio::spawn(async move {
+            enrich_set.spawn(async move {
                 let url = format!("{base}/meta/{mtype}/{id}.json");
                 let Ok(resp) = c
                     .get(&url)
-                    .timeout(Duration::from_millis(2200))
+                    .timeout(Duration::from_millis(1500))
                     .send()
                     .await
                 else {
@@ -574,38 +648,47 @@ pub async fn load_home(
                     return None;
                 };
                 json.get("meta").cloned().map(|m| (idx, m))
-            }));
+            });
         }
-        for h in enrich_handles {
-            if let Ok(Some((idx, meta))) = h.await {
-                if let Some(card) = spotlight.get_mut(idx) {
-                    if let Some(n) = meta
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        card.name = clean_display_title(n, is_vi);
+        let enrich_deadline = tokio::time::Instant::now() + Duration::from_millis(1600);
+        loop {
+            match tokio::time::timeout_at(enrich_deadline, enrich_set.join_next()).await {
+                Ok(Some(Ok(Some((idx, meta))))) => {
+                    if let Some(card) = spotlight.get_mut(idx) {
+                        if let Some(n) = meta
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            card.name = clean_display_title(n, is_vi);
+                        }
+                        if let Some(desc) = meta
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(strip_html)
+                            .filter(|s| !s.is_empty())
+                        {
+                            card.description = Some(desc);
+                        }
+                        let gs =
+                            parse_genres(meta.get("genres").or_else(|| meta.get("genre")), app_lang);
+                        if !gs.is_empty() {
+                            card.genres = gs;
+                        }
                     }
-                    if let Some(desc) = meta
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .map(strip_html)
-                        .filter(|s| !s.is_empty())
-                    {
-                        card.description = Some(desc);
-                    }
-                    let gs =
-                        parse_genres(meta.get("genres").or_else(|| meta.get("genre")), app_lang);
-                    if !gs.is_empty() {
-                        card.genres = gs;
-                    }
+                }
+                Ok(Some(_)) => continue,
+                Ok(None) => break,
+                Err(_) => {
+                    enrich_set.abort_all();
+                    break;
                 }
             }
         }
 
-        // Dịch từng thẻ Spotlight độc lập (Semaphore(2)) — không trộn ngôn ngữ và tránh bão 429
-        let sem = Arc::new(Semaphore::new(2));
-        let mut tr_handles = Vec::new();
+        // Dịch nhanh thẻ Spotlight song song (Semaphore(4)) + trần 1.2s, chỉ flush đĩa 1 lần
+        let sem = Arc::new(Semaphore::new(4));
+        let mut tr_set = JoinSet::new();
         for (idx, card) in spotlight.iter().enumerate() {
             let need_t = needs_translation(&card.name, app_lang);
             let need_d = card
@@ -620,58 +703,72 @@ pub async fn load_home(
             let title = card.name.clone();
             let desc = card.description.clone();
             let lang_owned = app_lang.to_string();
-            tr_handles.push(tokio::spawn(async move {
+            tr_set.spawn(async move {
                 let _permit = permit_sem.acquire_owned().await.ok()?;
                 let (new_t, new_d) =
-                    translate_card_pair(&c, &title, desc.as_deref(), &lang_owned).await;
+                    translate_card_pair_deferred(&c, &title, desc.as_deref(), &lang_owned).await;
                 Some((idx, new_t, new_d))
-            }));
+            });
         }
-        for h in tr_handles {
-            if let Ok(Some((idx, new_t, new_d))) = h.await {
-                if let Some(card) = spotlight.get_mut(idx) {
-                    if !new_t.trim().is_empty() {
-                        card.name = new_t;
-                    }
-                    if let Some(d) = new_d.filter(|s| !s.trim().is_empty()) {
-                        card.description = Some(d);
+        let tr_deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
+        let mut any_tr = false;
+        loop {
+            match tokio::time::timeout_at(tr_deadline, tr_set.join_next()).await {
+                Ok(Some(Ok(Some((idx, new_t, new_d))))) => {
+                    if let Some(card) = spotlight.get_mut(idx) {
+                        if !new_t.trim().is_empty() {
+                            card.name = new_t;
+                            any_tr = true;
+                        }
+                        if let Some(d) = new_d.filter(|s| !s.trim().is_empty()) {
+                            card.description = Some(d);
+                            any_tr = true;
+                        }
                     }
                 }
+                Ok(Some(_)) => continue,
+                Ok(None) => break,
+                Err(_) => {
+                    tr_set.abort_all();
+                    break;
+                }
             }
+        }
+        if any_tr {
+            flush_cache_now();
         }
     }
 
+    // Áp bản dịch cache ngay trong RAM (< 1 ms), phần chưa có đẩy xuống tác vụ nền không chặn Home
     {
-        let t10m_names: Vec<String> = top10_movies.iter().map(|c| c.name.clone()).collect();
-        let t10s_names: Vec<String> = top10_series.iter().map(|c| c.name.clone()).collect();
-        let row_names: Vec<String> = rows
-            .iter()
-            .flat_map(|r| r.items.iter().map(|c| c.name.clone()))
-            .collect();
-        let (tr_m, tr_s, tr_r) = tokio::join!(
-            translate_lines_batch(client, &t10m_names, app_lang),
-            translate_lines_batch(client, &t10s_names, app_lang),
-            translate_lines_batch(client, &row_names, app_lang)
-        );
-        for (card, new_n) in top10_movies.iter_mut().zip(tr_m) {
-            if !new_n.is_empty() {
-                card.name = new_n;
-            }
-        }
-        for (card, new_n) in top10_series.iter_mut().zip(tr_s) {
-            if !new_n.is_empty() {
-                card.name = new_n;
-            }
-        }
-        let mut r_iter = tr_r.into_iter();
-        for row in &mut rows {
-            for card in &mut row.items {
-                if let Some(new_n) = r_iter.next() {
-                    if !new_n.is_empty() {
-                        card.name = new_n;
+        let mut uncached: Vec<String> = Vec::new();
+        let mut seen_uncached: HashSet<String> = HashSet::new();
+        let apply_cached = |cards: &mut [MetaCard],
+                            uncached: &mut Vec<String>,
+                            seen: &mut HashSet<String>| {
+            for card in cards.iter_mut() {
+                if let Some(cached) = translate_cached_only(&card.name, app_lang) {
+                    if !cached.is_empty() {
+                        card.name = cached;
                     }
+                } else if needs_translation(&card.name, app_lang)
+                    && seen.insert(card.name.clone())
+                {
+                    uncached.push(card.name.clone());
                 }
             }
+        };
+        apply_cached(&mut top10_movies, &mut uncached, &mut seen_uncached);
+        apply_cached(&mut top10_series, &mut uncached, &mut seen_uncached);
+        for row in &mut rows {
+            apply_cached(&mut row.items, &mut uncached, &mut seen_uncached);
+        }
+        if !uncached.is_empty() {
+            let bg_client = client.clone();
+            let bg_lang = app_lang.to_string();
+            tokio::spawn(async move {
+                let _ = translate_lines_batch(&bg_client, &uncached, &bg_lang).await;
+            });
         }
     }
 
@@ -720,21 +817,29 @@ pub async fn load_detail(
     }
 
     let mut chosen_meta: Option<Value> = None;
+    let mut meta_set = JoinSet::new();
     for base in candidate_bases {
+        let c = client.clone();
         let url = format!("{base}/meta/{media_type}/{id}.json");
-        let Ok(resp) = client
-            .get(&url)
-            .timeout(Duration::from_secs(7))
-            .send()
-            .await
-        else {
-            continue;
-        };
-        let Ok(json) = resp.json::<Value>().await else {
-            continue;
-        };
-        if let Some(m) = json.get("meta").filter(|v| v.is_object()) {
-            chosen_meta = Some(m.clone());
+        meta_set.spawn(async move {
+            let Ok(resp) = c
+                .get(&url)
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+            else {
+                return None;
+            };
+            let Ok(json) = resp.json::<Value>().await else {
+                return None;
+            };
+            json.get("meta").filter(|v| v.is_object()).cloned()
+        });
+    }
+    while let Some(res) = meta_set.join_next().await {
+        if let Ok(Some(m)) = res {
+            chosen_meta = Some(m);
+            meta_set.abort_all();
             break;
         }
     }

@@ -73,7 +73,8 @@ final class JustinCoreBridge {
         guard let data = raw.data(using: .utf8) else {
             throw JustinCoreError.decodingFailed("invalid utf8")
         }
-        let env = try decoder.decode(RpcEnvelope<InitResult>.self, from: data)
+        let localDecoder = JSONDecoder()
+        let env = try localDecoder.decode(RpcEnvelope<InitResult>.self, from: data)
         guard env.ok else {
             throw JustinCoreError.rpcError(
                 code: env.error?.code ?? "INIT_FAILED",
@@ -84,8 +85,6 @@ final class JustinCoreBridge {
     }
 
     func call<T: Decodable>(_ cmd: String, payload: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
-        try ensureInitialized()
-
         let reqObj: [String: Any] = ["cmd": cmd, "payload": payload]
         guard JSONSerialization.isValidJSONObject(reqObj),
               let reqData = try? JSONSerialization.data(withJSONObject: reqObj),
@@ -93,24 +92,38 @@ final class JustinCoreBridge {
             throw JustinCoreError.encodingFailed
         }
 
-        let raw: String = await withCheckedContinuation { cont in
+        let rawResult: Result<String, Error> = await withCheckedContinuation { cont in
             queue.async {
-                let output = reqStr.withCString { cStr -> String in
-                    guard let ptr = jt_call(cStr) else {
-                        return #"{"ok":false,"error":{"code":"NULL_PTR","message":"jt_call returned null"}}"#
+                do {
+                    try self.ensureInitialized()
+                    let output = reqStr.withCString { cStr -> String in
+                        guard let ptr = jt_call(cStr) else {
+                            return #"{"ok":false,"error":{"code":"NULL_PTR","message":"jt_call returned null"}}"#
+                        }
+                        defer { jt_free_string(ptr) }
+                        return String(cString: ptr)
                     }
-                    defer { jt_free_string(ptr) }
-                    return String(cString: ptr)
+                    cont.resume(returning: .success(output))
+                } catch {
+                    cont.resume(returning: .failure(error))
                 }
-                cont.resume(returning: output)
             }
+        }
+
+        let raw: String
+        switch rawResult {
+        case .success(let str):
+            raw = str
+        case .failure(let err):
+            throw err
         }
 
         guard let respData = raw.data(using: .utf8) else {
             throw JustinCoreError.decodingFailed("invalid utf8")
         }
+        let localDecoder = JSONDecoder()
         do {
-            let env = try decoder.decode(RpcEnvelope<T>.self, from: respData)
+            let env = try localDecoder.decode(RpcEnvelope<T>.self, from: respData)
             if env.ok, let value = env.data {
                 return value
             }

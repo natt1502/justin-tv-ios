@@ -1500,14 +1500,33 @@ struct PlayerView: View {
     }
 
     private func loadMetadataAndSubtitles() async {
-        var skipPayload: [String: Any] = ["videoId": currentVideoId]
-        if let imdb = request.meta.imdbId { skipPayload["imdbId"] = imdb }
-        if let skipRes = try? await JustinCoreBridge.shared.call("skip_segments_load", payload: skipPayload, as: SkipSegmentsResponse.self) {
-            skipSegments = skipRes.skips
+        let isLocalOffline = currentStream.url?.hasPrefix("file://") == true
+        let offlineSubs = OfflineDownloadManager.shared.localSubtitles(forVideoId: currentVideoId)
+
+        if !isLocalOffline {
+            var skipPayload: [String: Any] = ["videoId": currentVideoId]
+            if let imdb = request.meta.imdbId { skipPayload["imdbId"] = imdb }
+            if let skipRes = try? await JustinCoreBridge.shared.call("skip_segments_load", payload: skipPayload, as: SkipSegmentsResponse.self) {
+                skipSegments = skipRes.skips
+            }
         }
 
         if settings.preferredSubLang == "off" {
             subtitleStatusMessage = "Phụ đề đang tắt theo cài đặt"
+            return
+        }
+
+        if isLocalOffline {
+            subtitles = offlineSubs
+            if let first = offlineSubs.first(where: { $0.start }) ?? offlineSubs.first {
+                selectedSubtitle = first
+                _ = await applySubtitle(first)
+                if offlineSubs.count > 1, settings.enableDualSub, let second = offlineSubs.first(where: { $0.id != first.id }) {
+                    secondarySubtitle = second
+                }
+            } else {
+                subtitleStatusMessage = "Phát offline (chưa có phụ đề lưu sẵn)"
+            }
             return
         }
 
@@ -1526,7 +1545,7 @@ struct PlayerView: View {
         if let sz = currentStream.videoSize, sz > 0 { subPayload["videoSize"] = Int(sz) }
 
         if let subRes = try? await JustinCoreBridge.shared.call("subtitles_load", payload: subPayload, as: SubtitlesResponse.self) {
-            subtitles = subRes.subtitles
+            subtitles = offlineSubs + subRes.subtitles
             let candidates: [SubtitleItem] = {
                 var list: [SubtitleItem] = []
                 func appendUnique(_ item: SubtitleItem) {
