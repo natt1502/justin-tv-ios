@@ -92,7 +92,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         updateIdleTimer()
     }
 
-    static func formatBytes(_ bytes: UInt64) -> String {
+    nonisolated static func formatBytes(_ bytes: UInt64) -> String {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))))
@@ -305,12 +305,14 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
             startDirectDownload(id: dlId, stream: stream)
         case .hls:
             let task = Task { [weak self] in
-                await self?.runHLSDownload(id: dlId, stream: stream)
+                guard let self else { return }
+                await self.runHLSDownload(id: dlId, stream: stream)
             }
             activeSwiftTasks[dlId] = task
         case .torrent:
             let task = Task { [weak self] in
-                await self?.runTorrentDownload(id: dlId, stream: stream)
+                guard let self else { return }
+                await self.runTorrentDownload(id: dlId, stream: stream)
             }
             activeSwiftTasks[dlId] = task
         }
