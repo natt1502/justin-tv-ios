@@ -543,7 +543,7 @@ class PlayerControls(
             textItems.sortBy { if (it.third) 1 else 0 }
             textItems.forEachIndexed { idx, (group, i, isExternal) ->
                 val fmt = group.getTrackFormat(i)
-                val baseName = fmt.label ?: fmt.language?.let { java.util.Locale.forLanguageTag(it).displayLanguage }?.takeIf { it.isNotEmpty() } ?: "${I18n.panelSubtitles} ${idx + 1}"
+                val baseName = formatTrackBaseName(fmt, "${I18n.panelSubtitles} ${idx + 1}")
                 val finalLabel = if (baseName.contains("·")) {
                     baseName
                 } else {
@@ -579,7 +579,7 @@ class PlayerControls(
             if (!supported && type != C.TRACK_TYPE_AUDIO) continue
             number++
             val format = group.getTrackFormat(i)
-            val name = format.label ?: format.language?.let { java.util.Locale.forLanguageTag(it).displayLanguage }?.takeIf { it.isNotEmpty() } ?: "Track $number"
+            val name = formatTrackBaseName(format, "Track $number")
             val channels = if (type == C.TRACK_TYPE_AUDIO && format.channelCount > 0) " · ${channelName(format.channelCount)}" else ""
             val kind = if (type == C.TRACK_TYPE_AUDIO) audioKind(format.sampleMimeType) else ""
             if (!supported) {
@@ -711,6 +711,27 @@ class PlayerControls(
         MimeTypes.AUDIO_TRUEHD -> " · TrueHD"
         MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> " · DTS"
         else -> ""
+    }
+
+    private fun formatTrackBaseName(fmt: androidx.media3.common.Format, fallback: String): String {
+        val displayLocale = java.util.Locale.forLanguageTag(I18n.current.code)
+        val langCode = fmt.language?.trim()?.lowercase().orEmpty()
+        val langName = if (langCode.isNotEmpty() && langCode != "und" && langCode != "unknown") {
+            java.util.Locale.forLanguageTag(langCode).getDisplayLanguage(displayLocale)
+                .takeIf { it.isNotBlank() && !it.equals(langCode, ignoreCase = true) && !it.equals("und", ignoreCase = true) }
+                ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(displayLocale) else it.toString() }
+        } else {
+            null
+        }
+        val cleanLabel = fmt.label?.trim()?.trimStart('-', '_', ' ', '•', '·')?.trim().orEmpty()
+        val isWatermark = cleanLabel.matches(Regex("^(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+$", RegexOption.IGNORE_CASE))
+        return when {
+            langName != null && cleanLabel.isNotEmpty() && !isWatermark && !cleanLabel.contains(langName, ignoreCase = true) ->
+                "$langName ($cleanLabel)"
+            langName != null -> langName
+            cleanLabel.isNotEmpty() && !isWatermark -> cleanLabel
+            else -> fallback
+        }
     }
 
     private fun channelName(count: Int) = when (count) {

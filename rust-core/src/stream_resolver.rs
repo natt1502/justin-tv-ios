@@ -438,6 +438,59 @@ fn match_episode_num(ep_obj: &Value, target_ep: i32) -> bool {
     false
 }
 
+fn phimapi_search_queries(clean: &str) -> Vec<String> {
+    let mut queries = Vec::new();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return queries;
+    }
+    queries.push(trimmed.to_string());
+    if let Some((head, _)) = trimmed.split_once([':', '–', '—', '|']) {
+        let base = head.trim();
+        if base.chars().count() >= 4 && !base.eq_ignore_ascii_case(trimmed) {
+            queries.push(base.to_string());
+        }
+    }
+    queries
+}
+
+fn match_phimapi_item(
+    items: &[Value],
+    target_fold: &str,
+    base_fold: Option<&str>,
+    media_type: &str,
+    target_season: i32,
+) -> Option<String> {
+    let season_ok = |nf: &str, onf: &str| {
+        if media_type == "series" && target_season > 1 {
+            let s_tag = format!("season {target_season}");
+            let hay = format!("{nf} {onf}");
+            if hay.contains("season ") && !hay.contains(&s_tag) {
+                return false;
+            }
+        }
+        true
+    };
+    let exact = items.iter().find(|it| {
+        let nf = norm_season_title(it.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+        let onf = norm_season_title(it.get("origin_name").and_then(|v| v.as_str()).unwrap_or(""));
+        (nf == target_fold || onf == target_fold) && season_ok(&nf, &onf)
+    });
+    if let Some(m) = exact {
+        return m.get("slug").and_then(|v| v.as_str()).map(String::from);
+    }
+    let base = base_fold.filter(|b| b.len() >= 4)?;
+    items
+        .iter()
+        .find(|it| {
+            let nf = norm_season_title(it.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+            let onf =
+                norm_season_title(it.get("origin_name").and_then(|v| v.as_str()).unwrap_or(""));
+            (nf == base || onf == base) && season_ok(&nf, &onf)
+        })
+        .and_then(|m| m.get("slug").and_then(|v| v.as_str()).map(String::from))
+}
+
 async fn resolve_phimapi_direct(
     client: &reqwest::Client,
     q: &StreamQuery<'_>,
@@ -474,66 +527,63 @@ async fn resolve_phimapi_direct(
         }
     }
 
-    // 2) Thử tìm kiếm theo tên nếu chưa khớp TMDB
+    // 2) Thử tìm kiếm theo tên (và tên chính trước dấu `:`) nếu chưa khớp TMDB
     if detail_json.is_none() && !title_hint.trim().is_empty() {
         let clean = clean_display_title(title_hint, true);
-        let q: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
-        let search_url = format!("{PHIMAPI_BASE}/v1/api/tim-kiem?keyword={q}&limit=6");
-        if let Ok(resp) = client
-            .get(&search_url)
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-        {
-            if let Ok(j) = resp.json::<Value>().await {
-                if let Some(items) = j
-                    .get("data")
-                    .and_then(|d| d.get("items"))
-                    .and_then(|x| x.as_array())
-                {
-                    let vid_parts: Vec<&str> = video_id.split(':').collect();
-                    let target_season: i32 = if vid_parts.len() >= 4 && vid_parts[0] == "tmdb" {
-                        vid_parts[2].parse::<i32>().unwrap_or(1)
-                    } else if vid_parts.len() >= 3 {
-                        vid_parts[1].parse::<i32>().unwrap_or(1)
-                    } else {
-                        1
-                    };
-                    let target_fold = norm_season_title(&clean);
-                    let matched = items.iter().find(|it| {
-                        let n = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let on = it.get("origin_name").and_then(|v| v.as_str()).unwrap_or("");
-                        let nf = norm_season_title(n);
-                        let onf = norm_season_title(on);
-                        let name_ok = nf == target_fold || onf == target_fold;
-                        if !name_ok {
-                            return false;
-                        }
-                        if media_type == "series" && target_season > 1 {
-                            let s_tag = format!("season {target_season}");
-                            let hay = format!("{nf} {onf}");
-                            // Nếu kết quả chỉ rõ season khác thì bỏ qua
-                            if hay.contains("season ") && !hay.contains(&s_tag) {
-                                return false;
-                            }
-                        }
-                        true
-                    });
-                    if let Some(slug) = matched.and_then(|m| m.get("slug")).and_then(|v| v.as_str())
+        let vid_parts: Vec<&str> = video_id.split(':').collect();
+        let target_season: i32 = if vid_parts.len() >= 4 && vid_parts[0] == "tmdb" {
+            vid_parts[2].parse::<i32>().unwrap_or(1)
+        } else if vid_parts.len() >= 3 {
+            vid_parts[1].parse::<i32>().unwrap_or(1)
+        } else {
+            1
+        };
+        let target_fold = norm_season_title(&clean);
+        let base_fold = clean
+            .split_once([':', '–', '—', '|'])
+            .map(|(head, _)| norm_season_title(head))
+            .filter(|b| b.len() >= 4 && b != &target_fold);
+        let mut matched_slug: Option<String> = None;
+        for query in phimapi_search_queries(&clean) {
+            let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+            let search_url = format!("{PHIMAPI_BASE}/v1/api/tim-kiem?keyword={q}&limit=6");
+            if let Ok(resp) = client
+                .get(&search_url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if let Ok(j) = resp.json::<Value>().await {
+                    if let Some(items) = j
+                        .get("data")
+                        .and_then(|d| d.get("items"))
+                        .and_then(|x| x.as_array())
                     {
-                        let durl = format!("{PHIMAPI_BASE}/phim/{slug}");
-                        if let Ok(dresp) = client
-                            .get(&durl)
-                            .timeout(Duration::from_secs(3))
-                            .send()
-                            .await
-                        {
-                            if let Ok(dj) = dresp.json::<Value>().await {
-                                if dj.get("movie").is_some() && dj.get("episodes").is_some() {
-                                    detail_json = Some(dj);
-                                }
-                            }
+                        matched_slug = match_phimapi_item(
+                            items,
+                            &target_fold,
+                            base_fold.as_deref(),
+                            media_type,
+                            target_season,
+                        );
+                        if matched_slug.is_some() {
+                            break;
                         }
+                    }
+                }
+            }
+        }
+        if let Some(slug) = matched_slug {
+            let durl = format!("{PHIMAPI_BASE}/phim/{slug}");
+            if let Ok(dresp) = client
+                .get(&durl)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if let Ok(dj) = dresp.json::<Value>().await {
+                    if dj.get("movie").is_some() && dj.get("episodes").is_some() {
+                        detail_json = Some(dj);
                     }
                 }
             }
@@ -1381,5 +1431,29 @@ mod tests {
             .contains(&"udp://tracker.b:6969/announce".to_string()));
         assert!(m.filename.is_some());
         assert!(m.score > base_score);
+    }
+
+    #[test]
+    fn test_phimapi_search_queries_and_match_bac_si_x() {
+        let qs = phimapi_search_queries("Bác sĩ X: Mafia Áo Trắng");
+        assert_eq!(qs, vec!["Bác sĩ X: Mafia Áo Trắng", "Bác sĩ X"]);
+        let items = vec![
+            serde_json::json!({
+                "name": "Bác Sĩ X Ngoại Khoa: Daimon Michiko (Phần 7)",
+                "origin_name": "Doctor X Surgeon Michiko Daimon (Season 7)",
+                "slug": "bac-si-x-daimon-7"
+            }),
+            serde_json::json!({
+                "name": "Bác Sĩ X",
+                "origin_name": "Doctor X: Mafia in White",
+                "slug": "bac-si-x"
+            }),
+        ];
+        let target = norm_season_title("Bác sĩ X: Mafia Áo Trắng");
+        let base = norm_season_title("Bác sĩ X");
+        assert_eq!(
+            match_phimapi_item(&items, &target, Some(&base), "series", 1).as_deref(),
+            Some("bac-si-x")
+        );
     }
 }
