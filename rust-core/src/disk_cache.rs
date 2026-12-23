@@ -77,7 +77,7 @@ impl DiskCache {
 
     fn home_path(&self, app_lang: &str) -> PathBuf {
         let lang = norm_app_lang(app_lang);
-        self.cache_dir.join(format!("home_{lang}.json"))
+        self.cache_dir.join(format!("home_v2_{lang}.json"))
     }
 
     fn detail_key(id: &str, app_lang: &str) -> String {

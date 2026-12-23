@@ -81,6 +81,53 @@ fn parse_genres(v: Option<&Value>, app_lang: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_placeholder_meta_card(
+    id: &str,
+    name: &str,
+    release_info: Option<&str>,
+    description: Option<&str>,
+) -> bool {
+    let id_low = id.trim().to_ascii_lowercase();
+    if id_low.contains("no-result")
+        || id_low.contains("no_result")
+        || id_low.contains("noresult")
+        || id_low.contains("no-content")
+        || id_low.contains("placeholder")
+        || id_low == "empty"
+    {
+        return true;
+    }
+    let name_low = name.trim().to_lowercase();
+    if matches!(
+        name_low.as_str(),
+        "no results"
+            | "no content"
+            | "nothing found"
+            | "empty"
+            | "error"
+            | "không có nội dung"
+            | "không tìm thấy"
+    ) || name_low.starts_with("no results")
+    {
+        return true;
+    }
+    if let Some(rel) = release_info {
+        let rel_low = rel.trim().to_ascii_lowercase();
+        if rel_low.contains("no results") || rel_low.contains("no content") {
+            return true;
+        }
+    }
+    if let Some(desc) = description {
+        let desc_low = desc.trim().to_lowercase();
+        if desc_low.contains("no results found for the selected filter")
+            || desc_low.contains("không tìm thấy nội dung cho bộ lọc")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_meta_card(
     v: &Value,
     is_low_gpu: bool,
@@ -96,6 +143,23 @@ fn parse_meta_card(
         .to_string();
     let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
     if id.is_empty() || raw_name.is_empty() {
+        return None;
+    }
+    let release_info = v
+        .get("releaseInfo")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string());
+    let description = v
+        .get("description")
+        .and_then(|x| x.as_str())
+        .map(strip_html)
+        .filter(|s| !s.is_empty());
+    if is_placeholder_meta_card(
+        &id,
+        raw_name,
+        release_info.as_deref(),
+        description.as_deref(),
+    ) {
         return None;
     }
     let name = clean_display_title(raw_name, is_vi);
@@ -121,11 +185,6 @@ fn parse_meta_card(
         .and_then(|x| x.as_str())
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
-    let description = v
-        .get("description")
-        .and_then(|x| x.as_str())
-        .map(strip_html)
-        .filter(|s| !s.is_empty());
 
     Some(MetaCard {
         id,
@@ -136,10 +195,7 @@ fn parse_meta_card(
         logo,
         description,
         imdb_rating: parse_rating(v.get("imdbRating")),
-        release_info: v
-            .get("releaseInfo")
-            .and_then(|x| x.as_str())
-            .map(|s| s.trim().to_string()),
+        release_info,
         runtime: v
             .get("runtime")
             .and_then(|x| x.as_str())
@@ -550,35 +606,6 @@ pub async fn load_home(
                 items: items.clone(),
             });
         }
-
-        // Spotlight loại trừ KKPhim upload lẻ tẻ
-        let is_kk = hay.contains("kkphim") || hay.contains("phimapi");
-        let max_spot = if is_low_gpu { 5 } else { 10 };
-        if !is_kk && spotlight.len() < max_spot {
-            for item in items.iter().take(4) {
-                if spotlight.len() >= max_spot {
-                    break;
-                }
-                let has_art = item.background.is_some() || item.poster.is_some();
-                if has_art && seen_spot.insert(item.id.clone()) {
-                    let mut spot = item.clone();
-                    if spot.background.is_none() && spot.id.starts_with("tt") {
-                        spot.background = Some(if is_low_gpu {
-                            format!(
-                                "https://images.metahub.space/background/medium/{}/img",
-                                spot.id
-                            )
-                        } else {
-                            format!(
-                                "https://images.metahub.space/background/large/{}/img",
-                                spot.id
-                            )
-                        });
-                    }
-                    spotlight.push(spot);
-                }
-            }
-        }
     }
 
     if top10_movies.is_empty() {
@@ -609,6 +636,61 @@ pub async fn load_home(
                     card
                 })
                 .collect();
+        }
+    }
+
+    // Spotlight kiểu Netflix: xen kẽ Top 10 Phim lẻ & Top 10 Phim bộ thịnh hành trước
+    let max_spot = if is_low_gpu { 6 } else { 10 };
+    let push_spot = |item: &MetaCard, spot_list: &mut Vec<MetaCard>, seen: &mut HashSet<String>| {
+        if spot_list.len() >= max_spot {
+            return;
+        }
+        let has_art = item.background.is_some() || item.poster.is_some();
+        if has_art && seen.insert(item.id.clone()) {
+            let mut spot = item.clone();
+            if spot.background.is_none() && spot.id.starts_with("tt") {
+                spot.background = Some(if is_low_gpu {
+                    format!(
+                        "https://images.metahub.space/background/medium/{}/img",
+                        spot.id
+                    )
+                } else {
+                    format!(
+                        "https://images.metahub.space/background/large/{}/img",
+                        spot.id
+                    )
+                });
+            }
+            spot_list.push(spot);
+        }
+    };
+    let max_pair = top10_movies.len().max(top10_series.len());
+    for i in 0..max_pair {
+        if spotlight.len() >= max_spot {
+            break;
+        }
+        if let Some(m) = top10_movies.get(i) {
+            push_spot(m, &mut spotlight, &mut seen_spot);
+        }
+        if let Some(s) = top10_series.get(i) {
+            push_spot(s, &mut spotlight, &mut seen_spot);
+        }
+    }
+    if spotlight.len() < max_spot {
+        for row in &rows {
+            if spotlight.len() >= max_spot {
+                break;
+            }
+            let r_low = row.id.to_ascii_lowercase();
+            if r_low.contains("kkphim") || r_low.contains("phimapi") {
+                continue;
+            }
+            for item in row.items.iter().take(4) {
+                if spotlight.len() >= max_spot {
+                    break;
+                }
+                push_spot(item, &mut spotlight, &mut seen_spot);
+            }
         }
     }
 
@@ -1731,5 +1813,34 @@ mod tests {
         assert!(targets[0].0.contains("tmdb"));
         assert!(targets[1].0.contains("kkphim"));
         assert!(targets[2].0.contains("cinemeta"));
+    }
+
+    #[test]
+    fn test_parse_meta_card_rejects_no_results_placeholder() {
+        let fake = serde_json::json!({
+            "id": "addon:no-results",
+            "type": "series",
+            "name": "No Content",
+            "releaseInfo": "No Results",
+            "description": "No results found for the selected filter. Please try another option."
+        });
+        assert!(parse_meta_card(&fake, false, false, "vi").is_none());
+
+        let fake_vi = serde_json::json!({
+            "id": "tt0000000",
+            "type": "movie",
+            "name": "Không có nội dung",
+            "description": "Không tìm thấy nội dung cho bộ lọc đã chọn."
+        });
+        assert!(parse_meta_card(&fake_vi, false, false, "vi").is_none());
+
+        let real = serde_json::json!({
+            "id": "tt0816692",
+            "type": "movie",
+            "name": "Interstellar",
+            "releaseInfo": "2014",
+            "poster": "https://example.com/poster.jpg"
+        });
+        assert!(parse_meta_card(&real, false, false, "vi").is_some());
     }
 }
