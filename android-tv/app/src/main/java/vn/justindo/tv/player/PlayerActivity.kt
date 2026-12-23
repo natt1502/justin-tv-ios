@@ -175,7 +175,8 @@ class PlayerActivity : AppCompatActivity() {
                 offlineTranslator = offlineTranslator,
                 styleProvider = { currentSubStyle },
                 onFinalCues = { cues -> voiceDubber?.onCues(cues) },
-                positionProvider = { player?.currentPosition ?: -1L }
+                positionProvider = { player?.currentPosition ?: -1L },
+                aiConfigProvider = { readAiSubConfig() }
             ).also {
                 val bilingualSaved = !defaultSubtitlesOff &&
                     getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)
@@ -463,11 +464,17 @@ class PlayerActivity : AppCompatActivity() {
             next != null, episodes, watchVideoId, sourceLabel, ::seek,
             { PlaybackBus.listener?.onPartyLeave() },
             { id -> finishWith(pickVideoId = id) },
-            onManualSubtitlePicked = {
+            onManualSubtitlePicked = { pickedFmt ->
                 userPickedTextTrack = true
                 subtitleDelayMs = 0L
-                liveTranslator?.setBilingual(false)
-                liveTranslator?.setEnabled(false)
+                liveTranslator?.clearExternalBilingualCues()
+                val bilingualPref = getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("bilingual_sub", false)
+                val keepBilingual = pickedFmt != null &&
+                    bilingualPref &&
+                    LiveSubtitleTranslator.isTranslatableFormat(pickedFmt) &&
+                    !matchesSubtitleLanguage(pickedFmt.language, pickedFmt.label, targetSubAppLang().subIso)
+                liveTranslator?.setBilingual(keepBilingual)
+                liveTranslator?.setEnabled(keepBilingual)
                 applySubtitleStyleLive(currentSubStyle, persist = false)
             },
             aiTranslateSubLabel = { aiTranslatePromptLabel() },
@@ -1225,7 +1232,7 @@ class PlayerActivity : AppCompatActivity() {
                 typeface
             )
         )
-        view.setApplyEmbeddedStyles(false)
+        view.setApplyEmbeddedStyles(liveTranslator?.bilingual == true)
         view.setApplyEmbeddedFontSizes(liveTranslator?.bilingual == true)
 
         val sizeScale = prefs.sizePercent.coerceIn(50, 300) / 100.0
@@ -1442,11 +1449,54 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
             }
+        } else if (uriStr.startsWith("http://") || uriStr.startsWith("https://")) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val rawText = downloadSubtitleText(uriStr)
+                if (rawText.isNullOrBlank()) return@launch
+                val parsed = DubSubtitleTimeline.parseSrtOrVtt(rawText)
+                if (parsed.isNotEmpty()) {
+                    parsedSubTimelines[uriStr] = parsed
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (!closed) {
+                            liveTranslator?.setTimeline(parsed)
+                            voiceDubber?.setTimeline(parsed, liveTranslator?.enabled == true)
+                        }
+                    }
+                }
+            }
         } else {
             translator?.setTimeline(emptyList())
             dub?.setTimeline(emptyList(), needsTr)
         }
     }
+
+    private fun readAiSubConfig(): JustinCore.AiSubConfig? {
+        val prefs = getSharedPreferences("justin_prefs", MODE_PRIVATE)
+        val provider = prefs.getString("aiSubProvider", "off")?.trim().orEmpty()
+        val apiKey = prefs.getString("aiSubApiKey", "")?.trim().orEmpty()
+        if (provider.isEmpty() || provider == "off" || apiKey.isEmpty()) return null
+        return JustinCore.AiSubConfig(
+            provider = provider,
+            apiKey = apiKey,
+            model = prefs.getString("aiSubModel", "")?.trim().orEmpty(),
+            baseUrl = prefs.getString("aiSubBaseUrl", "")?.trim().orEmpty(),
+            mediaTitle = watchTitle,
+            mediaType = watchMetaType,
+            styleHint = "natural"
+        )
+    }
+
+    private fun downloadSubtitleText(url: String): String? = runCatching {
+        val client = sharedHttpClient.newBuilder()
+            .callTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+        val req = okhttp3.Request.Builder().url(url).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            resp.body?.string()
+        }
+    }.getOrNull()
 
     private fun startFullSubtitleBackgroundTranslate(subUrl: String, targetLang: String, sourceTrackId: String) {
         lifecycleScope.launch {
@@ -1499,6 +1549,7 @@ class PlayerActivity : AppCompatActivity() {
         val target = targetSubAppLang()
         val prefs = getSharedPreferences("justin_prefs", MODE_PRIVATE)
         if (tr.bilingual) {
+            tr.clearExternalBilingualCues()
             tr.setBilingual(false)
             prefs.edit().putBoolean("bilingual_sub", false).apply()
             applySubtitleStyleLive(currentSubStyle, persist = false)
@@ -1521,52 +1572,137 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
         }
-        var switched = false
-        if (!selectedForeignOk) {
-            var bestScore = 0
-            var bestGroup: Tracks.Group? = null
-            var bestIdx = -1
-            for (g in exo.currentTracks.groups) {
-                if (g.type != C.TRACK_TYPE_TEXT) continue
-                for (idx in 0 until g.length) {
-                    if (!g.isTrackSupported(idx)) continue
-                    val fmt = g.getTrackFormat(idx)
-                    if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
-                    if (SubtitleStyleController.isSyntheticAiTranslatedTrack(fmt.id, fmt.label)) continue
-                    if (matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)) continue
-                    val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
-                    val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
-                    val sc = when {
-                        !isExt && isEng -> 50
-                        !isExt -> 40
-                        isEng -> 30
-                        else -> 20
-                    }
-                    if (sc > bestScore) {
-                        bestScore = sc
-                        bestGroup = g
-                        bestIdx = idx
-                    }
+        if (selectedForeignOk) {
+            tr.clearExternalBilingualCues()
+            prefs.edit().putBoolean("bilingual_sub", true).apply()
+            tr.setBilingual(true)
+            tr.setEnabled(true)
+            applySubtitleStyleLive(currentSubStyle, persist = false)
+            tr.refreshCurrentCues()
+            showFlashBanner(I18n.bilingualSubOnToast, 3000L)
+            return
+        }
+
+        var bestScore = 0
+        var bestGroup: Tracks.Group? = null
+        var bestIdx = -1
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (idx in 0 until g.length) {
+                if (!g.isTrackSupported(idx)) continue
+                val fmt = g.getTrackFormat(idx)
+                if (!LiveSubtitleTranslator.isTranslatableFormat(fmt)) continue
+                if (SubtitleStyleController.isSyntheticAiTranslatedTrack(fmt.id, fmt.label)) continue
+                if (matchesSubtitleLanguage(fmt.language, fmt.label, target.subIso)) continue
+                val isExt = isExternalFormat(fmt) || (fmt.id != null && fmt.id in externalSubIds)
+                val isEng = matchesSubtitleLanguage(fmt.language, fmt.label, "eng")
+                val sc = when {
+                    !isExt && isEng -> 50
+                    !isExt -> 40
+                    isEng -> 30
+                    else -> 20
+                }
+                if (sc > bestScore) {
+                    bestScore = sc
+                    bestGroup = g
+                    bestIdx = idx
                 }
             }
-            if (bestGroup == null) {
-                showFlashBanner(I18n.bilingualNoForeignSubToast, 3200L)
-                return
-            }
+        }
+        if (bestGroup != null) {
+            tr.clearExternalBilingualCues()
+            val pickedFmt = bestGroup.getTrackFormat(bestIdx)
+            lastText = listOf(Triple(pickedFmt.id, pickedFmt.language, pickedFmt.label))
             userPickedTextTrack = true
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIdx))
                 .build()
-            switched = true
+            prefs.edit().putBoolean("bilingual_sub", true).apply()
+            tr.setBilingual(true)
+            tr.setEnabled(true)
+            applySubtitleStyleLive(currentSubStyle, persist = false)
+            showFlashBanner(I18n.bilingualSubOnToast, 3000L)
+            if (!torrent) {
+                exo.seekTo(exo.currentPosition)
+            }
+            return
         }
-        prefs.edit().putBoolean("bilingual_sub", true).apply()
-        tr.setBilingual(true)
-        tr.setEnabled(true)
-        applySubtitleStyleLive(currentSubStyle, persist = false)
-        showFlashBanner(I18n.bilingualSubOnToast, 3000L)
-        if (switched) {
-            exo.seekTo(exo.currentPosition)
+
+        fetchForeignSubForBilingual(target)
+    }
+
+    private fun fetchForeignSubForBilingual(target: vn.justindo.tv.core.AppLang) {
+        showFlashBanner("⏳ Đang tìm phụ đề ngoại ngữ để ghép song ngữ…", 3500L)
+        val curVid = watchVideoId.ifBlank { watchMetaId }
+        val imdbId = if (::streamPayload.isInitialized) streamPayload.optNullableString("imdbId") else null
+        val filename = if (::streamPayload.isInitialized) streamPayload.optNullableString("filename") else null
+        val videoSize = if (::streamPayload.isInitialized) streamPayload.optLong("videoSize", 0L).takeIf { it > 0L } else null
+        val existing = subtitleSourcesMeta.toList()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val candidates = ArrayList<Triple<String, String, String>>()
+            for (item in existing) {
+                if (!matchesSubtitleLanguage(item.second, item.third, target.subIso)) {
+                    candidates.add(item)
+                }
+            }
+            if (candidates.isEmpty()) {
+                val loaded = runCatching {
+                    JustinCore.loadSubtitles(
+                        type = watchMetaType,
+                        videoId = curVid,
+                        imdbId = imdbId,
+                        filename = filename,
+                        videoSize = videoSize,
+                        preferredSubLang = "eng",
+                        suppressAutoSub = false
+                    )
+                }.getOrDefault(emptyList())
+                for (s in loaded) {
+                    if (!matchesSubtitleLanguage(s.lang, s.label, target.subIso)) {
+                        candidates.add(Triple(s.url, s.lang, s.label))
+                    }
+                }
+            }
+            val ranked = candidates.sortedByDescending { (_, lang, label) ->
+                when {
+                    matchesSubtitleLanguage(lang, label, "eng") -> 30
+                    matchesSubtitleLanguage(lang, label, "kor") ||
+                        matchesSubtitleLanguage(lang, label, "jpn") ||
+                        matchesSubtitleLanguage(lang, label, "zho") -> 20
+                    else -> 10
+                }
+            }
+            var parsed: List<TimedDubCue> = emptyList()
+            for ((url, _, _) in ranked.take(4)) {
+                val rawText = downloadSubtitleText(url) ?: continue
+                val cues = DubSubtitleTimeline.parseSrtOrVtt(rawText)
+                if (cues.isNotEmpty()) {
+                    parsed = cues
+                    break
+                }
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (closed) return@withContext
+                val exo = player ?: return@withContext
+                val tr = liveTranslator ?: return@withContext
+                if (parsed.isEmpty()) {
+                    showFlashBanner(I18n.bilingualNoForeignSubToast, 3200L)
+                    return@withContext
+                }
+                userPickedTextTrack = true
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+                getSharedPreferences("justin_prefs", MODE_PRIVATE)
+                    .edit().putBoolean("bilingual_sub", true).apply()
+                tr.setBilingual(true)
+                tr.setEnabled(true)
+                tr.setExternalBilingualCues(parsed)
+                applySubtitleStyleLive(currentSubStyle, persist = false)
+                showFlashBanner(I18n.bilingualSubOnToast, 3000L)
+            }
         }
     }
 

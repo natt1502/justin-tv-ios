@@ -23,8 +23,8 @@ use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
 use crate::translator::{
-    init_translation_cache, test_ai_translator, translate_live_cue, translate_live_cue_batch,
-    translate_subtitle_url_to_file, AiTranslatorConfig,
+    init_translation_cache, test_ai_translator, translate_live_cue,
+    translate_live_cue_batch_with_ai, translate_subtitle_url_to_file, AiTranslatorConfig,
 };
 
 const STREAMS_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
@@ -536,9 +536,49 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .get("targetLang")
                 .and_then(|v| v.as_str())
                 .unwrap_or(&app_lang);
-            let results =
-                core.rt
-                    .block_on(translate_live_cue_batch(&core.client, &texts, target_lang));
+            let ai_cfg = AiTranslatorConfig {
+                provider: p
+                    .get("aiProvider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                api_key: p
+                    .get("aiApiKey")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                model: p
+                    .get("aiModel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                base_url: p
+                    .get("aiBaseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                media_title: p
+                    .get("mediaTitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                media_type: p
+                    .get("mediaType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                style_hint: p
+                    .get("styleHint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("natural")
+                    .to_string(),
+            };
+            let results = core.rt.block_on(translate_live_cue_batch_with_ai(
+                &core.client,
+                &texts,
+                target_lang,
+                Some(&ai_cfg),
+            ));
             let items: Vec<Value> = results
                 .into_iter()
                 .map(

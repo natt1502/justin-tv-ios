@@ -1007,6 +1007,7 @@ async fn translate_live_cue_chunk_16(
     client: &reqwest::Client,
     texts: &[String],
     app_lang: &str,
+    ai_cfg: Option<&AiTranslatorConfig>,
 ) -> Vec<(String, bool)> {
     const MAX_GTX_BATCH_LINES: usize = 12;
     const MAX_GTX_BATCH_CHARS: usize = 1400;
@@ -1092,16 +1093,47 @@ async fn translate_live_cue_chunk_16(
         }
 
         for sub in sub_batches {
-            if sub.len() >= 2 && !gtx_in_cooldown() {
-                let joined = sub
+            if let Some(cfg) = ai_cfg.filter(|c| c.is_llm_enabled()) {
+                let llm_items: Vec<(usize, String)> = sub
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, _, s))| (i, s.clone()))
+                    .collect();
+                if let Ok(mapped) = call_llm_batch(client, cfg, app_lang, &[], &llm_items).await {
+                    for (local_idx, (cue_idx, seg_idx, _)) in sub.iter().enumerate() {
+                        if let Some(raw_tr) = mapped.get(&local_idx) {
+                            let clean = to_nfc(raw_tr.trim());
+                            if !clean.is_empty() {
+                                let seg_slot = &mut slots[*cue_idx].segments[*seg_idx];
+                                cache_put(tl, &seg_slot.src, &clean);
+                                seg_slot.changed = clean != seg_slot.src;
+                                seg_slot.out = clean;
+                                seg_slot.pending = false;
+                                any_new_cache = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let pending_after_llm: Vec<(usize, usize, String)> = sub
+                .iter()
+                .filter(|(cue_idx, seg_idx, _)| slots[*cue_idx].segments[*seg_idx].pending)
+                .cloned()
+                .collect();
+
+            if pending_after_llm.len() >= 2 && !gtx_in_cooldown() {
+                let joined = pending_after_llm
                     .iter()
                     .map(|(_, _, s)| s.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
                 if let Some(translated) = call_gtx_once(client, &joined, tl).await {
                     let parts: Vec<&str> = translated.split('\n').collect();
-                    if parts.len() == sub.len() {
-                        for ((cue_idx, seg_idx, _), part) in sub.iter().zip(parts.iter()) {
+                    if parts.len() == pending_after_llm.len() {
+                        for ((cue_idx, seg_idx, _), part) in
+                            pending_after_llm.iter().zip(parts.iter())
+                        {
                             let clean = to_nfc(part.trim());
                             if !clean.is_empty() {
                                 let seg_slot = &mut slots[*cue_idx].segments[*seg_idx];
@@ -1193,12 +1225,22 @@ pub async fn translate_live_cue_batch(
     texts: &[String],
     app_lang: &str,
 ) -> Vec<(String, bool)> {
+    translate_live_cue_batch_with_ai(client, texts, app_lang, None).await
+}
+
+/// Dịch nhanh theo lô có ưu tiên AI LLM (nếu người dùng đã cấu hình API Key), fallback về GTX/MyMemory.
+pub async fn translate_live_cue_batch_with_ai(
+    client: &reqwest::Client,
+    texts: &[String],
+    app_lang: &str,
+    ai_cfg: Option<&AiTranslatorConfig>,
+) -> Vec<(String, bool)> {
     if texts.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(texts.len());
     for chunk in texts.chunks(16) {
-        out.extend(translate_live_cue_chunk_16(client, chunk, app_lang).await);
+        out.extend(translate_live_cue_chunk_16(client, chunk, app_lang, ai_cfg).await);
     }
     out
 }
@@ -1935,6 +1977,17 @@ mod tests {
             assert_eq!(res[0], ("Xin chào".to_string(), false));
             assert_eq!(res[1], ("".to_string(), false));
             assert_eq!(res[2], ("Đi về nhà thôi.".to_string(), false));
+
+            let disabled_cfg = AiTranslatorConfig {
+                provider: "off".to_string(),
+                api_key: String::new(),
+                ..Default::default()
+            };
+            let res_ai_off =
+                translate_live_cue_batch_with_ai(&client, &inputs, "vi", Some(&disabled_cfg)).await;
+            assert_eq!(res_ai_off, res);
+            let res_none = translate_live_cue_batch_with_ai(&client, &inputs, "vi", None).await;
+            assert_eq!(res_none, res);
         });
     }
 

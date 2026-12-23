@@ -62,7 +62,7 @@ class PlayerControls(
     private val seek: (Int) -> Unit,
     private val leaveParty: () -> Unit,
     private val pickEpisode: (String) -> Unit,
-    private val onManualSubtitlePicked: () -> Unit = {},
+    private val onManualSubtitlePicked: (androidx.media3.common.Format?) -> Unit = {},
     private val aiTranslateSubLabel: (() -> String?) = { null },
     private val aiTranslateSubActive: (() -> Boolean) = { false },
     private val onAiTranslateSub: (() -> Unit)? = null,
@@ -529,7 +529,7 @@ class PlayerControls(
                 }
             }
             row(I18n.subOff, !anySelected) {
-                onManualSubtitlePicked()
+                onManualSubtitlePicked(null)
                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build()
             }
@@ -550,7 +550,7 @@ class PlayerControls(
                     baseName + if (isExternal) I18n.subExternalTag else I18n.subEmbeddedTag
                 }
                 row(finalLabel, group.isTrackSelected(i)) {
-                    onManualSubtitlePicked()
+                    onManualSubtitlePicked(fmt)
                     exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(type, false)
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))

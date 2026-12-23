@@ -306,11 +306,24 @@ object JustinCore {
         return d.optSafeString("translated", text) to d.optBoolean("changed", false)
     }
 
-    suspend fun translateCueBatch(texts: List<String>, targetLang: String): List<Pair<String, Boolean>> {
+    suspend fun translateCueBatch(
+        texts: List<String>,
+        targetLang: String,
+        aiConfig: AiSubConfig? = null
+    ): List<Pair<String, Boolean>> {
         if (texts.isEmpty()) return emptyList()
         val payload = JSONObject()
             .put("texts", JSONArray(texts))
             .put("targetLang", targetLang)
+        if (aiConfig != null && aiConfig.provider != "off" && aiConfig.apiKey.isNotBlank()) {
+            payload.put("aiProvider", aiConfig.provider)
+            payload.put("aiApiKey", aiConfig.apiKey)
+            if (aiConfig.model.isNotBlank()) payload.put("aiModel", aiConfig.model)
+            if (aiConfig.baseUrl.isNotBlank()) payload.put("aiBaseUrl", aiConfig.baseUrl)
+            if (aiConfig.mediaTitle.isNotBlank()) payload.put("mediaTitle", aiConfig.mediaTitle)
+            if (aiConfig.mediaType.isNotBlank()) payload.put("mediaType", aiConfig.mediaType)
+            if (aiConfig.styleHint.isNotBlank()) payload.put("styleHint", aiConfig.styleHint)
+        }
         val d = call("translate_cue_batch", payload)
         val arr = d.optJSONArray("items") ?: return texts.map { it to false }
         return List(texts.size) { idx ->

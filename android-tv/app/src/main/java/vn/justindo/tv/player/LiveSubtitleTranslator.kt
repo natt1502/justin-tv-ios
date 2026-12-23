@@ -50,7 +50,8 @@ class LiveSubtitleTranslator(
     private val styleProvider: () -> SubtitleStylePrefs = { SubtitleStylePrefs.DEFAULT },
     private val onFirstTranslated: (() -> Unit)? = null,
     private val onFinalCues: ((CueGroup) -> Unit)? = null,
-    private val positionProvider: (() -> Long)? = null
+    private val positionProvider: (() -> Long)? = null,
+    private val aiConfigProvider: () -> JustinCore.AiSubConfig? = { null }
 ) : TextOutput {
 
     @Volatile
@@ -74,6 +75,9 @@ class LiveSubtitleTranslator(
     private var activeJob: Job? = null
     private var batchPrefetchJob: Job? = null
     private val batchPrefetchMutex = Mutex()
+    private var externalTickerJob: Job? = null
+    @Volatile private var externalBilingualCues: List<TimedDubCue> = emptyList()
+    private var lastExternalCueKey: String = ""
     @Volatile private var timelineCues: List<TimedDubCue> = emptyList()
     @Volatile private var playing: Boolean = true
     private var lastOriginal: CueGroup? = null
@@ -84,9 +88,12 @@ class LiveSubtitleTranslator(
         enabled = on
         if (on) {
             startBatchPrefetchLoop()
+            if (externalBilingualCues.isNotEmpty() && playing) startExternalTicker()
         } else {
             batchPrefetchJob?.cancel()
             batchPrefetchJob = null
+            externalTickerJob?.cancel()
+            externalTickerJob = null
         }
         refreshCurrentCues()
     }
@@ -106,8 +113,11 @@ class LiveSubtitleTranslator(
         if (!isPlaying) {
             batchPrefetchJob?.cancel()
             batchPrefetchJob = null
-        } else if (enabled && timelineCues.isNotEmpty()) {
-            startBatchPrefetchLoop()
+            externalTickerJob?.cancel()
+            externalTickerJob = null
+        } else if (enabled) {
+            if (timelineCues.isNotEmpty()) startBatchPrefetchLoop()
+            if (externalBilingualCues.isNotEmpty()) startExternalTicker()
         }
     }
 
@@ -115,12 +125,73 @@ class LiveSubtitleTranslator(
         if (enabled && playing && timelineCues.isNotEmpty()) {
             startBatchPrefetchLoop()
         }
+        if (externalBilingualCues.isNotEmpty()) {
+            lastExternalCueKey = "__seek__"
+            if (enabled && playing) startExternalTicker()
+        }
     }
 
     fun setBilingual(on: Boolean) {
         if (bilingual == on) return
         bilingual = on
+        if (!on && externalBilingualCues.isNotEmpty()) {
+            clearExternalBilingualCues()
+        }
         refreshCurrentCues()
+    }
+
+    fun setExternalBilingualCues(cues: List<TimedDubCue>) {
+        externalBilingualCues = cues
+        lastExternalCueKey = ""
+        setTimeline(cues)
+        if (cues.isEmpty()) {
+            externalTickerJob?.cancel()
+            externalTickerJob = null
+            mainHandler.post { downstream.onCues(CueGroup(emptyList(), 0L)) }
+            return
+        }
+        if (enabled && playing) {
+            startExternalTicker()
+        }
+    }
+
+    fun clearExternalBilingualCues() {
+        val had = externalBilingualCues.isNotEmpty()
+        externalBilingualCues = emptyList()
+        lastExternalCueKey = ""
+        externalTickerJob?.cancel()
+        externalTickerJob = null
+        if (had) {
+            mainHandler.post { downstream.onCues(CueGroup(emptyList(), 0L)) }
+        }
+    }
+
+    private fun startExternalTicker() {
+        externalTickerJob?.cancel()
+        val posFn = positionProvider ?: return
+        externalTickerJob = scope.launch(Dispatchers.Main) {
+            while (enabled && externalBilingualCues.isNotEmpty()) {
+                val posMs = posFn.invoke()
+                if (posMs >= 0L) {
+                    val active = externalBilingualCues.filter { posMs >= it.startMs && posMs <= it.endMs }
+                    val joined = active.joinToString("\n") { it.text.trim() }.trim()
+                    if (joined != lastExternalCueKey) {
+                        lastExternalCueKey = joined
+                        if (joined.isEmpty()) {
+                            renderCueGroup(CueGroup(emptyList(), posMs * 1000L))
+                        } else {
+                            renderCueGroup(
+                                CueGroup(
+                                    listOf(Cue.Builder().setText(joined).build()),
+                                    posMs * 1000L
+                                )
+                            )
+                        }
+                    }
+                }
+                delay(120L)
+            }
+        }
     }
 
     fun setPreviewMode(active: Boolean, sampleTranslated: String = "", sampleOriginal: String = "") {
@@ -169,6 +240,9 @@ class LiveSubtitleTranslator(
 
     fun release() {
         enabled = false
+        externalBilingualCues = emptyList()
+        externalTickerJob?.cancel()
+        externalTickerJob = null
         batchPrefetchJob?.cancel()
         batchPrefetchJob = null
         activeJob?.cancel()
@@ -215,7 +289,7 @@ class LiveSubtitleTranslator(
 
             val results = withTimeoutOrNull(BATCH_TIMEOUT_MS) {
                 try {
-                    JustinCore.translateCueBatch(missing, targetLang)
+                    JustinCore.translateCueBatch(missing, targetLang, aiConfigProvider())
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
@@ -293,6 +367,13 @@ class LiveSubtitleTranslator(
     }
 
     override fun onCues(cueGroup: CueGroup) {
+        if (externalBilingualCues.isNotEmpty()) {
+            return
+        }
+        renderCueGroup(cueGroup)
+    }
+
+    private fun renderCueGroup(cueGroup: CueGroup) {
         lastOriginal = cueGroup
         val gen = generation.incrementAndGet()
         activeJob?.cancel()
@@ -502,9 +583,9 @@ class LiveSubtitleTranslator(
 
     companion object {
         private const val TAG = "dxbi-aisub"
-        private const val HOLD_BEFORE_ORIGINAL_MS = 850L
-        private const val CUE_TIMEOUT_MS = 2200L
-        private const val BATCH_TIMEOUT_MS = 4500L
+        private const val HOLD_BEFORE_ORIGINAL_MS = 700L
+        private const val CUE_TIMEOUT_MS = 3500L
+        private const val BATCH_TIMEOUT_MS = 6000L
         private val RE_ASS_INLINE = Regex("\\{\\\\[^}]*\\}")
         private val RE_HTML_INLINE = Regex("<[^>]+>")
 
