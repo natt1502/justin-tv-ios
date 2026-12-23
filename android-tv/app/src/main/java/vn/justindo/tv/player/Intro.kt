@@ -171,6 +171,7 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
         }
         canvasView?.stopShimmer()
         val box = overlay ?: return
+        box.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         fadeFrameCallback?.let { choreographer.removeFrameCallback(it) }
         val fadeStart = SystemClock.uptimeMillis()
         val cb = object : Choreographer.FrameCallback {
@@ -185,6 +186,7 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
                     choreographer.postFrameCallback(this)
                 } else {
                     fadeFrameCallback = null
+                    box.setLayerType(View.LAYER_TYPE_NONE, null)
                     releaseAudio()
                     runCatching { parent.removeView(box) }
                     overlay = null
@@ -211,11 +213,7 @@ class Intro(private val activity: Activity, private val parent: FrameLayout, pri
             }
         }
 
-        private val bebas: Typeface = try {
-            ResourcesCompat.getFont(context, R.font.bebas_neue) ?: Typeface.DEFAULT_BOLD
-        } catch (_: Exception) {
-            Typeface.DEFAULT_BOLD
-        }
+        private val bebas: Typeface = vn.justindo.tv.ui.UiStyles.bebasFont(context)
 
         private val accentBright = blend(accent, Color.WHITE, 0.28f)
         private val accentDeep = blend(accent, Color.BLACK, 0.45f)

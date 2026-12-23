@@ -82,7 +82,7 @@ object AppUpdater {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
-            .dns(DohOkHttpDns())
+            .dns(DohOkHttpDns.shared)
             .build()
     }
 
@@ -93,7 +93,7 @@ object AppUpdater {
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
-            .dns(DohOkHttpDns())
+            .dns(DohOkHttpDns.shared)
             .build()
     }
 

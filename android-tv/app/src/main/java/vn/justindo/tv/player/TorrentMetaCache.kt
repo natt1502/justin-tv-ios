@@ -23,7 +23,7 @@ object TorrentMetaCache {
             .readTimeout(1500L, TimeUnit.MILLISECONDS)
             .callTimeout(2500L, TimeUnit.MILLISECONDS)
             .followRedirects(true)
-            .dns(DohOkHttpDns())
+            .dns(DohOkHttpDns.shared)
             .build()
     }
 

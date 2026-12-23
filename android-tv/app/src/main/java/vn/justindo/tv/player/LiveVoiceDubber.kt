@@ -60,7 +60,7 @@ class LiveVoiceDubber(
         .connectTimeout(2000L, TimeUnit.MILLISECONDS)
         .readTimeout(4500L, TimeUnit.MILLISECONDS)
         .writeTimeout(2000L, TimeUnit.MILLISECONDS)
-        .dns(DohOkHttpDns())
+        .dns(DohOkHttpDns.shared)
         .build()
 
     @Volatile var enabled: Boolean = prefs.getBoolean(KEY_ENABLED, false)
@@ -505,6 +505,8 @@ class LiveVoiceDubber(
         }
         androidTts = null
         androidTtsReady = false
+        cloudMp3Cache.evictAll()
+        runCatching { client.connectionPool.evictAll() }
     }
 
     private fun stopCurrentSpeech() {

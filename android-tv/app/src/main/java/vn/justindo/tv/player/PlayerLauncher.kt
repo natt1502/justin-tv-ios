@@ -70,22 +70,26 @@ object PlayerLauncher {
         val effectiveSubLang = if (prefSubIso == "off") I18n.current.subIso else prefSubIso
         val curVid = videoId.ifBlank { detail.id }
 
-        val metaTimeoutMs = if (isTorrent) 350L else 12_000L
+        val metaTimeoutMs = if (isTorrent) 400L else 1_500L
         val fastMeta = withTimeoutOrNull(metaTimeoutMs) {
             coroutineScope {
                 val subsDeferred = async {
-                    runCatching {
-                        JustinCore.loadSubtitles(
-                            type = detail.type,
-                            videoId = curVid,
-                            imdbId = detail.imdbId,
-                            streamSubs = stream.streamSubs,
-                            filename = stream.filename ?: stream.title,
-                            videoSize = stream.videoSize,
-                            preferredSubLang = effectiveSubLang,
-                            suppressAutoSub = defaultSubOff
-                        )
-                    }.getOrDefault(emptyList())
+                    if (defaultSubOff) {
+                        emptyList()
+                    } else {
+                        runCatching {
+                            JustinCore.loadSubtitles(
+                                type = detail.type,
+                                videoId = curVid,
+                                imdbId = detail.imdbId,
+                                streamSubs = stream.streamSubs,
+                                filename = stream.filename ?: stream.title,
+                                videoSize = stream.videoSize,
+                                preferredSubLang = effectiveSubLang,
+                                suppressAutoSub = false
+                            )
+                        }.getOrDefault(emptyList())
+                    }
                 }
                 val skipsDeferred = async {
                     runCatching {
@@ -97,7 +101,7 @@ object PlayerLauncher {
         }
         val subs = fastMeta?.first ?: emptyList()
         val skipsArr = fastMeta?.second ?: JSONArray()
-        val deferSubLoad = fastMeta == null
+        val deferSubLoad = fastMeta == null && !defaultSubOff
 
         val subsArr = JSONArray()
         for (s in subs) {

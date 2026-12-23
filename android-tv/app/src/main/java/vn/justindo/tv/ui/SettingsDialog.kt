@@ -465,6 +465,62 @@ object SettingsDialog {
             }
         }
 
+        var aiSubProvider = justinPrefs.getString("aiSubProvider", "off")?.trim().orEmpty()
+        var aiSubApiKey = justinPrefs.getString("aiSubApiKey", "")?.trim().orEmpty()
+        fun aiSubLabel(): String = when (aiSubProvider) {
+            "gemini" -> "Gemini"
+            "groq" -> "Groq"
+            "openrouter" -> "OpenRouter"
+            else -> "Tắt (Google miễn phí)"
+        }
+        lateinit var aiSubBtn: TextView
+        aiSubBtn = UiStyles.createActionButton(context, "🧠 Dịch AI Ngữ Cảnh: ${aiSubLabel()}", primary = false) {
+            val opts = listOf(
+                "off" to "Tắt (Google miễn phí)",
+                "gemini" to "Gemini (Free Tier — xưng hô chuẩn)",
+                "groq" to "Groq (Llama 3.3 — siêu nhanh)",
+                "openrouter" to "OpenRouter"
+            )
+            showOptionPicker(context, "Dịch AI Ngữ Cảnh (xưng hô chuẩn phim)", opts, aiSubProvider) { chosen ->
+                aiSubProvider = chosen
+                justinPrefs.edit().putString("aiSubProvider", chosen).apply()
+                aiSubBtn.text = "🧠 Dịch AI Ngữ Cảnh: ${aiSubLabel()}"
+            }
+        }
+        lateinit var aiSubKeyBtn: TextView
+        aiSubKeyBtn = UiStyles.createActionButton(
+            context,
+            if (aiSubApiKey.isBlank()) "🔑 API Key Dịch AI: Chưa nhập" else "🔑 API Key Dịch AI: Đã lưu (${aiSubApiKey.take(6)}…)",
+            primary = false
+        ) {
+            val input = android.widget.EditText(context).apply {
+                setText(aiSubApiKey)
+                hint = "Dán API Key (Gemini / Groq / OpenRouter)"
+                setSingleLine(true)
+            }
+            android.app.AlertDialog.Builder(context)
+                .setTitle("API Key Dịch AI Ngữ Cảnh")
+                .setView(input)
+                .setPositiveButton("Lưu & Thử dịch") { _, _ ->
+                    val key = input.text?.toString()?.trim().orEmpty()
+                    aiSubApiKey = key
+                    justinPrefs.edit().putString("aiSubApiKey", key).apply()
+                    aiSubKeyBtn.text = if (key.isBlank()) "🔑 API Key Dịch AI: Chưa nhập" else "🔑 API Key Dịch AI: Đã lưu (${key.take(6)}…)"
+                    if (key.isNotBlank() && aiSubProvider != "off") {
+                        scope.launch {
+                            val res = runCatching { JustinCore.testAiSubtitle(aiSubProvider, key) }
+                            res.onSuccess { sample ->
+                                Toast.makeText(context, "OK: ${sample.take(80)}", Toast.LENGTH_LONG).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Lỗi kiểm tra API Key", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton("Đóng", null)
+                .show()
+        }
+
         // Nhóm Hệ thống & Add-on
         val sysHeading = TextView(context).apply {
             text = I18n.settingsSysSection
@@ -601,6 +657,8 @@ object SettingsDialog {
         root.addView(aiDubPreviewBtn, lp)
         root.addView(aiDubDuckBtn, lp)
         root.addView(aiDubServerBtn, lp)
+        root.addView(aiSubBtn, lp)
+        root.addView(aiSubKeyBtn, lp)
 
         root.addView(sysHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(10)

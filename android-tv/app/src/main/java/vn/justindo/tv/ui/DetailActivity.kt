@@ -203,7 +203,7 @@ class DetailActivity : AppCompatActivity() {
         }
         playBtn = UiStyles.createActionButton(this, I18n.quickPlay, primary = true) { triggerQuickPlay() }
         listBtn = UiStyles.createActionButton(this, I18n.addToList, primary = false) { toggleMyList() }
-        reloadBtn = UiStyles.createActionButton(this, I18n.reloadStreams, primary = false) { loadStreamsForSelected() }
+        reloadBtn = UiStyles.createActionButton(this, I18n.reloadStreams, primary = false) { loadStreamsForSelected(forceRefresh = true) }
         trailerBtn = UiStyles.createActionButton(this, I18n.trailerButton, primary = false) { openTrailer() }.apply {
             visibility = View.GONE
         }
@@ -380,8 +380,10 @@ class DetailActivity : AppCompatActivity() {
         castLine.visibility = if (d.cast.isEmpty()) View.GONE else View.VISIBLE
         descView.text = d.description
 
-        d.poster?.let { posterImage.load(it) }
-        (d.background ?: d.poster)?.let { bgImage.load(it) }
+        val (pw, ph) = if (vn.justindo.tv.core.GpuProfile.lowGpu) 220 to 330 else 320 to 480
+        val (bw, bh) = if (vn.justindo.tv.core.GpuProfile.lowGpu) 854 to 480 else 1280 to 720
+        d.poster?.let { posterImage.load(it) { size(pw, ph) } }
+        (d.background ?: d.poster)?.let { bgImage.load(it) { size(bw, bh) } }
 
         inLibrary = d.inLibrary
         listBtn.text = if (inLibrary) I18n.savedInList else I18n.addToList
@@ -661,7 +663,7 @@ class DetailActivity : AppCompatActivity() {
         return false
     }
 
-    private fun loadStreamsForSelected() {
+    private fun loadStreamsForSelected(forceRefresh: Boolean = false) {
         val d = detail ?: return
         val vid = selectedVideoId.ifBlank { d.id }
         streamJob?.cancel()
@@ -683,7 +685,8 @@ class DetailActivity : AppCompatActivity() {
                     videoId = vid,
                     title = d.name,
                     tmdbId = d.tmdbId,
-                    imdbId = d.imdbId
+                    imdbId = d.imdbId,
+                    forceRefresh = forceRefresh
                 )
             }
             if (isFinishing || isDestroyed || streamJob != myJob) return@launch

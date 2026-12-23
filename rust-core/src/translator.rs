@@ -149,14 +149,68 @@ fn looks_non_english_romance(s: &str) -> bool {
         .collect();
     let padded = format!(" {cleaned} ");
     const MARKERS: &[&str] = &[
-        " de ", " del ", " en ", " el ", " la ", " un ", " una ", " los ", " las ", " otro ",
-        " otra ", " para ", " por ", " con ", " que ", " nombre ", " pour ", " avec ", " dans ",
-        " une ", " des ", " les ", " le ", " sur ", " della ", " degli ", " nella ",
-        " está ", " estás ", " más ", " cómo ", " qué ", " sí ", " aquí ",
-        " allá ", " también ", " dónde ", " quién ", " rápido ", " muy ", " bien ", " déjà ",
-        " très ", " bientôt ", " être ", " voilà ", " aussi ", " mais ", " oui ", " c'est ",
-        " n'est ", " j'ai ", " d'accord ", " não ", " você ", " então ", " também ", " perché ",
-        " così ", " più ", " già ", " è ",
+        " de ",
+        " del ",
+        " en ",
+        " el ",
+        " la ",
+        " un ",
+        " una ",
+        " los ",
+        " las ",
+        " otro ",
+        " otra ",
+        " para ",
+        " por ",
+        " con ",
+        " que ",
+        " nombre ",
+        " pour ",
+        " avec ",
+        " dans ",
+        " une ",
+        " des ",
+        " les ",
+        " le ",
+        " sur ",
+        " della ",
+        " degli ",
+        " nella ",
+        " está ",
+        " estás ",
+        " más ",
+        " cómo ",
+        " qué ",
+        " sí ",
+        " aquí ",
+        " allá ",
+        " también ",
+        " dónde ",
+        " quién ",
+        " rápido ",
+        " muy ",
+        " bien ",
+        " déjà ",
+        " très ",
+        " bientôt ",
+        " être ",
+        " voilà ",
+        " aussi ",
+        " mais ",
+        " oui ",
+        " c'est ",
+        " n'est ",
+        " j'ai ",
+        " d'accord ",
+        " não ",
+        " você ",
+        " então ",
+        " também ",
+        " perché ",
+        " così ",
+        " più ",
+        " già ",
+        " è ",
     ];
     let hits = MARKERS.iter().filter(|m| padded.contains(**m)).count();
     hits >= 2 || (hits >= 1 && s.split_whitespace().count() <= 6)
@@ -169,23 +223,74 @@ fn looks_romanized_vietnamese_ascii(s: &str) -> bool {
 }
 
 fn has_vi_common_words(s: &str) -> bool {
-    let cleaned: String = s
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            '.' | ',' | '!' | '?' | ':' | ';' | '"' | '\'' | '(' | ')' | '-' | '–' | '—' | '…' => ' ',
-            _ => c,
-        })
-        .collect();
+    let cleaned: String =
+        s.to_lowercase()
+            .chars()
+            .map(|c| match c {
+                '.' | ',' | '!' | '?' | ':' | ';' | '"' | '\'' | '(' | ')' | '-' | '–' | '—'
+                | '…' => ' ',
+                _ => c,
+            })
+            .collect();
     let padded = format!(" {cleaned} ");
     const VI_COMMON_WORDS: &[&str] = &[
-        " chào ", " nhà ", " làm ", " vào ", " tối ", " sáng ", " chiều ", " nói ", " nghe ",
-        " biết ", " muốn ", " thích ", " lên ", " xuống ", " về ", " đi ", " ra ", " tới ",
-        " đến ", " nào ", " sao ", " gì ", " đâu ", " quá ", " lắm ", " rất ", " cũng ",
-        " vẫn ", " thôi ", " nhé ", " nha ", " không ", " của ", " này ", " đây ", " đó ",
-        " rồi ", " nhưng ", " một ", " người ", " được ", " tiếng ", " ngày ", " tôi ", " mình ",
-        " chúng ", " hãy ", " phải ", " đang ", " sẽ ", " đã ", " có ", " là ", " và ",
-        " vì ", " để ", " với ",
+        " chào ",
+        " nhà ",
+        " làm ",
+        " vào ",
+        " tối ",
+        " sáng ",
+        " chiều ",
+        " nói ",
+        " nghe ",
+        " biết ",
+        " muốn ",
+        " thích ",
+        " lên ",
+        " xuống ",
+        " về ",
+        " đi ",
+        " ra ",
+        " tới ",
+        " đến ",
+        " nào ",
+        " sao ",
+        " gì ",
+        " đâu ",
+        " quá ",
+        " lắm ",
+        " rất ",
+        " cũng ",
+        " vẫn ",
+        " thôi ",
+        " nhé ",
+        " nha ",
+        " không ",
+        " của ",
+        " này ",
+        " đây ",
+        " đó ",
+        " rồi ",
+        " nhưng ",
+        " một ",
+        " người ",
+        " được ",
+        " tiếng ",
+        " ngày ",
+        " tôi ",
+        " mình ",
+        " chúng ",
+        " hãy ",
+        " phải ",
+        " đang ",
+        " sẽ ",
+        " đã ",
+        " có ",
+        " là ",
+        " và ",
+        " vì ",
+        " để ",
+        " với ",
     ];
     VI_COMMON_WORDS.iter().any(|w| padded.contains(w))
 }
@@ -972,7 +1077,8 @@ async fn translate_live_cue_chunk_16(
         for item in pending_refs {
             let len = item.2.len();
             if !cur_batch.is_empty()
-                && (cur_batch.len() >= MAX_GTX_BATCH_LINES || cur_chars + len + 1 > MAX_GTX_BATCH_CHARS)
+                && (cur_batch.len() >= MAX_GTX_BATCH_LINES
+                    || cur_chars + len + 1 > MAX_GTX_BATCH_CHARS)
             {
                 sub_batches.push(cur_batch);
                 cur_batch = Vec::new();
@@ -1154,10 +1260,7 @@ impl AiTranslatorConfig {
 fn strip_markdown_code_fence(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
-            .split_once('\n')
-            .map(|(_, body)| body)
-            .unwrap_or(rest);
+        let after_lang = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
         if let Some(stripped) = after_lang.trim_end().strip_suffix("```") {
             return stripped.trim();
         }
@@ -1171,22 +1274,17 @@ pub fn parse_llm_batch_json(raw: &str) -> Option<HashMap<usize, String>> {
     let val: Value = serde_json::from_str(cleaned).ok()?;
     let arr = if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
         items
-    } else if let Some(top) = val.as_array() {
-        top
     } else {
-        return None;
+        val.as_array()?
     };
     let mut map = HashMap::with_capacity(arr.len());
     for entry in arr {
-        let id = entry
-            .get("id")
-            .and_then(|v| v.as_u64())
-            .or_else(|| {
-                entry
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<u64>().ok())
-            })? as usize;
+        let id = entry.get("id").and_then(|v| v.as_u64()).or_else(|| {
+            entry
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+        })? as usize;
         if let Some(text) = entry.get("text").and_then(|v| v.as_str()) {
             let norm = to_nfc(text.trim());
             if !norm.is_empty() {
@@ -1267,9 +1365,8 @@ async fn call_gemini_batch(
     user_prompt: &str,
 ) -> Result<String, (u16, String)> {
     let model = cfg.resolved_model();
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    );
+    let url =
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
     let body = serde_json::json!({
         "systemInstruction": {
             "parts": [{ "text": system_prompt }]
@@ -1350,8 +1447,12 @@ async fn call_openai_compat_batch(
     if !(200..=299).contains(&status) {
         return Err((status, format!("Máy chủ AI trả về HTTP {status}")));
     }
-    let val: Value = serde_json::from_str(&text)
-        .map_err(|_| (status, "Phản hồi JSON từ máy chủ AI không hợp lệ.".to_string()))?;
+    let val: Value = serde_json::from_str(&text).map_err(|_| {
+        (
+            status,
+            "Phản hồi JSON từ máy chủ AI không hợp lệ.".to_string(),
+        )
+    })?;
     let content = val
         .get("choices")
         .and_then(|v| v.as_array())
@@ -1359,7 +1460,12 @@ async fn call_openai_compat_batch(
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| (status, "Máy chủ AI không trả về nội dung phụ đề.".to_string()))?;
+        .ok_or_else(|| {
+            (
+                status,
+                "Máy chủ AI không trả về nội dung phụ đề.".to_string(),
+            )
+        })?;
     Ok(content.to_string())
 }
 
@@ -1383,7 +1489,9 @@ async fn call_llm_batch(
 
 fn friendly_ai_error(status: u16, msg: &str) -> String {
     match status {
-        401 | 403 => "API Key không hợp lệ hoặc không có quyền truy cập (HTTP 401/403).".to_string(),
+        401 | 403 => {
+            "API Key không hợp lệ hoặc không có quyền truy cập (HTTP 401/403).".to_string()
+        }
         429 => "Hết hạn mức tạm thời (HTTP 429). Vui lòng đợi vài giây rồi thử lại.".to_string(),
         404 => "Không tìm thấy model AI đã chọn (HTTP 404). Kiểm tra lại tên model.".to_string(),
         _ => msg.to_string(),
@@ -1411,7 +1519,11 @@ pub async fn test_ai_translator(
         let tr = map.get(id).cloned().unwrap_or_else(|| src.clone());
         lines.push(tr);
     }
-    Ok((cfg.resolved_provider(), cfg.resolved_model(), lines.join("\n")))
+    Ok((
+        cfg.resolved_provider(),
+        cfg.resolved_model(),
+        lines.join("\n"),
+    ))
 }
 
 pub async fn translate_subtitle_url_to_file(
@@ -1425,7 +1537,10 @@ pub async fn translate_subtitle_url_to_file(
     let cached_engine = if want_llm { "llm" } else { "gtx" };
     if let Ok(meta) = fs::metadata(out_path) {
         if meta.len() > 64 {
-            return Ok((out_path.to_string_lossy().to_string(), cached_engine.to_string()));
+            return Ok((
+                out_path.to_string_lossy().to_string(),
+                cached_engine.to_string(),
+            ));
         }
     }
 
@@ -1790,7 +1905,10 @@ mod tests {
             );
         }
         // NFD tiếng Việt vẫn phải nhận diện đúng là tiếng Việt
-        assert!(!needs_translation("Pho\u{0300}ng na\u{0300}y ra\u{0302}\u{0301}t \u{0111}e\u{0323}p", "vi"));
+        assert!(!needs_translation(
+            "Pho\u{0300}ng na\u{0300}y ra\u{0302}\u{0301}t \u{0111}e\u{0323}p",
+            "vi"
+        ));
 
         let no_blank_srt = "1\n00:00:01,000 --> 00:00:02,000\nLine one\n2\n00:00:03,000 --> 00:00:04,000\nLine two\n";
         let parsed = parse_sub_cues(no_blank_srt);
@@ -1859,7 +1977,10 @@ mod tests {
         };
         assert!(groq.is_llm_enabled());
         assert_eq!(groq.resolved_model(), "llama-3.3-70b-versatile");
-        assert_eq!(groq.resolved_openai_base_url(), "https://api.groq.com/openai/v1");
+        assert_eq!(
+            groq.resolved_openai_base_url(),
+            "https://api.groq.com/openai/v1"
+        );
 
         let custom = AiTranslatorConfig {
             provider: "custom".to_string(),

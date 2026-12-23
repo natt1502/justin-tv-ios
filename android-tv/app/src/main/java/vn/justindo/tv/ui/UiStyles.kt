@@ -124,9 +124,11 @@ object UiStyles {
     ) {
         view.isFocusable = true
         view.isFocusableInTouchMode = false
-        view.background = cardBackground(view.context, focused = false, radiusDp = radiusDp)
+        val unfocusedBg = cardBackground(view.context, focused = false, radiusDp = radiusDp)
+        val focusedBg = cardBackground(view.context, focused = true, radiusDp = radiusDp)
+        view.background = unfocusedBg
         view.setOnFocusChangeListener { v, hasFocus ->
-            v.background = cardBackground(v.context, focused = hasFocus, radiusDp = radiusDp)
+            v.background = if (hasFocus) focusedBg else unfocusedBg
             if (!GpuProfile.lowGpu) {
                 val target = if (hasFocus) 1.04f else 1.0f
                 v.animate().scaleX(target).scaleY(target).setDuration(120L).start()

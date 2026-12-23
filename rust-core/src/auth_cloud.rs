@@ -298,7 +298,9 @@ impl AuthCloud {
                 if !prev.is_empty() {
                     prev
                 } else {
-                    self.fetch_addons_internal(&auth_key).await.unwrap_or_default()
+                    self.fetch_addons_internal(&auth_key)
+                        .await
+                        .unwrap_or_default()
                 }
             }
         };
@@ -323,7 +325,10 @@ impl AuthCloud {
     pub fn logout(&self) -> AuthStatus {
         self.persist_session(None);
         *self.session.write().unwrap_or_else(|e| e.into_inner()) = None;
-        self.library.write().unwrap_or_else(|e| e.into_inner()).clear();
+        self.library
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let _ = fs::remove_file(Self::library_path(&self.data_dir));
         AuthStatus {
             logged_in: false,

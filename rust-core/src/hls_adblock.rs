@@ -510,23 +510,24 @@ pub async fn fetch_and_clean_hls_to_file(
         .await
         .map_err(|e| format!("Đọc playlist HLS lỗi: {e}"))?;
 
-    let (resolved_url, media_text) = if let Some(var_url) = pick_best_variant_url(&first_text, &first_url) {
-        let vresp = build_req(&var_url)
-            .send()
-            .await
-            .map_err(|e| format!("Không tải được variant HLS: {e}"))?;
-        if !vresp.status().is_success() {
-            return Err(format!("Variant HLS HTTP {}", vresp.status().as_u16()));
-        }
-        let v_final = vresp.url().to_string();
-        let v_text = vresp
-            .text()
-            .await
-            .map_err(|e| format!("Đọc variant HLS lỗi: {e}"))?;
-        (v_final, v_text)
-    } else {
-        (first_url, first_text)
-    };
+    let (resolved_url, media_text) =
+        if let Some(var_url) = pick_best_variant_url(&first_text, &first_url) {
+            let vresp = build_req(&var_url)
+                .send()
+                .await
+                .map_err(|e| format!("Không tải được variant HLS: {e}"))?;
+            if !vresp.status().is_success() {
+                return Err(format!("Variant HLS HTTP {}", vresp.status().as_u16()));
+            }
+            let v_final = vresp.url().to_string();
+            let v_text = vresp
+                .text()
+                .await
+                .map_err(|e| format!("Đọc variant HLS lỗi: {e}"))?;
+            (v_final, v_text)
+        } else {
+            (first_url, first_text)
+        };
 
     if !media_text.contains("#EXTINF:") {
         return Err("Nội dung không phải HLS media playlist".to_string());
@@ -662,7 +663,10 @@ mod tests {
             long_ad_path.push(format!("https://cdn.example.com/ad/movie_{i}.ts"));
         }
         long_ad_path.push("#EXT-X-ENDLIST".to_string());
-        let res3 = clean_playlist(&long_ad_path.join("\n"), "https://cdn.example.com/index.m3u8");
+        let res3 = clean_playlist(
+            &long_ad_path.join("\n"),
+            "https://cdn.example.com/index.m3u8",
+        );
         assert_eq!(res3.removed_segments, 0);
         assert!(res3.playlist.contains("movie_19.ts"));
     }
@@ -707,7 +711,10 @@ mod tests {
 
         let base = "https://a.kvp1202.com/20261223/NEuV4mPQ/3500kb/hls/index.m3u8";
         let res = clean_playlist(&lines.join("\n"), base);
-        assert_eq!(res.removed_segments, 15, "expected 6 + 9 ad segments removed");
+        assert_eq!(
+            res.removed_segments, 15,
+            "expected 6 + 9 ad segments removed"
+        );
         assert!(!res.playlist.contains("convertv9/"));
         assert!(!res.playlist.contains("d3b54219ece57fa7c8af6d2076384ce0"));
         assert!(!res.playlist.contains("METHOD=NONE"));
@@ -728,10 +735,8 @@ mod tests {
 3500kb/hls/index.m3u8\n\
 #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n\
 720p/index.m3u8\n";
-        let picked = pick_best_variant_url(
-            master,
-            "https://a.kvp1202.com/20261223/NEuV4mPQ/index.m3u8",
-        );
+        let picked =
+            pick_best_variant_url(master, "https://a.kvp1202.com/20261223/NEuV4mPQ/index.m3u8");
         assert_eq!(
             picked.as_deref(),
             Some("https://a.kvp1202.com/20261223/NEuV4mPQ/3500kb/hls/index.m3u8")

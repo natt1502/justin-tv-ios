@@ -212,6 +212,11 @@
                     android:layout_gravity="end|center_vertical"
                     android:orientation="horizontal">
                 <ImageButton
+                    android:id="@+id/ctl_sources"
+                    style="@style/PlayerButton"
+                    android:contentDescription="Sources"
+                    android:src="@drawable/ic_sources" />
+                <ImageButton
                     android:id="@+id/ctl_stats"
                     style="@style/PlayerButton"
                     android:contentDescription="Stream stats"

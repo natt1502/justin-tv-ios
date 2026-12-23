@@ -770,9 +770,9 @@ class JustinJsonContractTest {
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[1])
         assertEquals(org.libtorrent4j.Priority.SIX, boot[2])
         assertEquals(org.libtorrent4j.Priority.SIX, boot[4])
-        assertEquals(org.libtorrent4j.Priority.TWO, boot[5])
-        assertEquals(org.libtorrent4j.Priority.TWO, boot[15])
-        assertEquals(org.libtorrent4j.Priority.IGNORE, boot[50])
+        assertEquals(org.libtorrent4j.Priority.DEFAULT, boot[5])
+        assertEquals(org.libtorrent4j.Priority.DEFAULT, boot[15])
+        assertEquals(org.libtorrent4j.Priority.LOW, boot[50])
         assertEquals(org.libtorrent4j.Priority.SIX, boot[98])
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, boot[99])
 
@@ -788,7 +788,7 @@ class JustinJsonContractTest {
         assertEquals(org.libtorrent4j.Priority.TOP_PRIORITY, slide[40])
         assertEquals(org.libtorrent4j.Priority.SIX, slide[41])
         assertEquals(org.libtorrent4j.Priority.DEFAULT, slide[48])
-        assertEquals(org.libtorrent4j.Priority.IGNORE, slide[60])
+        assertEquals(org.libtorrent4j.Priority.LOW, slide[60])
         assertEquals(org.libtorrent4j.Priority.SIX, slide[99])
     }
 
@@ -834,8 +834,9 @@ class JustinJsonContractTest {
         assertEquals(org.libtorrent4j.Priority.SIX, focus[52])
         assertEquals(org.libtorrent4j.Priority.SIX, focus[53])
         assertEquals(org.libtorrent4j.Priority.SIX, focus[54])
-        assertEquals(org.libtorrent4j.Priority.TWO, focus[60])
-        assertEquals(org.libtorrent4j.Priority.IGNORE, focus[75])
+        assertEquals(org.libtorrent4j.Priority.SIX, focus[55])
+        assertEquals(org.libtorrent4j.Priority.DEFAULT, focus[60])
+        assertEquals(org.libtorrent4j.Priority.LOW, focus[75])
         assertEquals(org.libtorrent4j.Priority.SIX, focus[98])
         assertEquals(org.libtorrent4j.Priority.SIX, focus[99])
 

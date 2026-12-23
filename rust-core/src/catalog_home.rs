@@ -154,6 +154,12 @@ fn parse_meta_card(
     })
 }
 
+struct CatalogFetchOpts<'a> {
+    is_low_gpu: bool,
+    app_lang: &'a str,
+    timeout_ms: u64,
+}
+
 async fn fetch_catalog_json(
     client: &reqwest::Client,
     base_url: &str,
@@ -169,9 +175,11 @@ async fn fetch_catalog_json(
         media_type,
         cat_id,
         extra_seg,
-        is_low_gpu,
-        app_lang,
-        6000,
+        CatalogFetchOpts {
+            is_low_gpu,
+            app_lang,
+            timeout_ms: 6000,
+        },
     )
     .await
 }
@@ -182,10 +190,13 @@ async fn fetch_catalog_json_timeout(
     media_type: &str,
     cat_id: &str,
     extra_seg: Option<&str>,
-    is_low_gpu: bool,
-    app_lang: &str,
-    timeout_ms: u64,
+    opts: CatalogFetchOpts<'_>,
 ) -> Vec<MetaCard> {
+    let CatalogFetchOpts {
+        is_low_gpu,
+        app_lang,
+        timeout_ms,
+    } = opts;
     let base = base_url
         .trim_end_matches("/manifest.json")
         .trim_end_matches('/');
@@ -441,9 +452,11 @@ pub async fn load_home(
                 &mtype,
                 &cat_id,
                 None,
-                is_low_gpu,
-                &lang_owned,
-                3500,
+                CatalogFetchOpts {
+                    is_low_gpu,
+                    app_lang: &lang_owned,
+                    timeout_ms: 3500,
+                },
             )
             .await;
             (idx, addon, mtype, cat_id, cat_name, items)
@@ -670,8 +683,10 @@ pub async fn load_home(
                         {
                             card.description = Some(desc);
                         }
-                        let gs =
-                            parse_genres(meta.get("genres").or_else(|| meta.get("genre")), app_lang);
+                        let gs = parse_genres(
+                            meta.get("genres").or_else(|| meta.get("genre")),
+                            app_lang,
+                        );
                         if !gs.is_empty() {
                             card.genres = gs;
                         }
@@ -751,8 +766,7 @@ pub async fn load_home(
                     if !cached.is_empty() {
                         card.name = cached;
                     }
-                } else if needs_translation(&card.name, app_lang)
-                    && seen.insert(card.name.clone())
+                } else if needs_translation(&card.name, app_lang) && seen.insert(card.name.clone())
                 {
                     uncached.push(card.name.clone());
                 }
@@ -822,12 +836,7 @@ pub async fn load_detail(
         let c = client.clone();
         let url = format!("{base}/meta/{media_type}/{id}.json");
         meta_set.spawn(async move {
-            let Ok(resp) = c
-                .get(&url)
-                .timeout(Duration::from_secs(4))
-                .send()
-                .await
-            else {
+            let Ok(resp) = c.get(&url).timeout(Duration::from_secs(4)).send().await else {
                 return None;
             };
             let Ok(json) = resp.json::<Value>().await else {

@@ -49,14 +49,21 @@ class DohOkHttpDns : Dns {
         val host = hostname.trim()
         if (host.isEmpty()) throw UnknownHostException("Empty host")
 
+        val now = System.currentTimeMillis()
+        negativeCache[host]?.let { exp ->
+            if (exp > now) throw UnknownHostException("DNS & DoH negative cache for $host")
+            else negativeCache.remove(host)
+        }
+        cache[host]?.takeIf { it.expiresAtMs > now && it.ips.isNotEmpty() }?.let {
+            return it.ips
+        }
+
         val systemIps = runCatching {
             Dns.SYSTEM.lookup(host).sortedBy { if (it is Inet4Address) 0 else 1 }
         }.getOrNull()?.takeIf { it.isNotEmpty() }
-        if (systemIps != null) return systemIps
-
-        val now = System.currentTimeMillis()
-        cache[host]?.takeIf { it.expiresAtMs > now && it.ips.isNotEmpty() }?.let {
-            return it.ips
+        if (systemIps != null) {
+            cache[host] = CachedEntry(systemIps, now + CACHE_TTL_MS)
+            return systemIps
         }
 
         val dohIps = queryDoh(host)
@@ -65,6 +72,7 @@ class DohOkHttpDns : Dns {
             return dohIps
         }
 
+        negativeCache[host] = now + NEGATIVE_CACHE_TTL_MS
         throw UnknownHostException("DNS & DoH failed for $host")
     }
 
@@ -98,6 +106,7 @@ class DohOkHttpDns : Dns {
     }
 
     companion object {
+        val shared: DohOkHttpDns = DohOkHttpDns()
         private const val CACHE_TTL_MS = 10 * 60 * 1_000L
         private const val NEGATIVE_CACHE_TTL_MS = 30_000L
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")

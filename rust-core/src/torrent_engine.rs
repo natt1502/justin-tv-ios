@@ -71,10 +71,16 @@ async fn fetch_torrent_bytes_fast(
             return Some(cached);
         }
     }
-    let url = format!("https://itorrents.org/torrent/{}.torrent", ih_trim.to_ascii_uppercase());
+    let url = format!(
+        "https://itorrents.org/torrent/{}.torrent",
+        ih_trim.to_ascii_uppercase()
+    );
     let resp = client
         .get(&url)
-        .header("Accept", "application/x-bittorrent, application/octet-stream, */*")
+        .header(
+            "Accept",
+            "application/x-bittorrent, application/octet-stream, */*",
+        )
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -244,7 +250,11 @@ pub async fn get_or_init_manager(data_dir: &Path) -> Result<Arc<TorrentManager>,
     Ok(MANAGER.get().cloned().unwrap_or(mgr))
 }
 
-fn build_magnet(info_hash: &str, magnet: Option<&str>, trackers: &[String]) -> Result<String, String> {
+fn build_magnet(
+    info_hash: &str,
+    magnet: Option<&str>,
+    trackers: &[String],
+) -> Result<String, String> {
     let base = if let Some(m) = magnet.map(str::trim).filter(|s| s.starts_with("magnet:")) {
         m.to_string()
     } else {
@@ -331,18 +341,21 @@ pub async fn start_torrent(
     let resp = if let Some(bytes) = fast_bytes {
         match mgr
             .session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
-                overwrite: true,
-                only_files: requested_file_idx.map(|fi| vec![fi]),
-                peer_opts: Some(PeerConnectionOptions {
-                    connect_timeout: Some(Duration::from_secs(3)),
-                    read_write_timeout: Some(Duration::from_secs(6)),
+            .add_torrent(
+                AddTorrent::from_bytes(bytes),
+                Some(AddTorrentOptions {
+                    overwrite: true,
+                    only_files: requested_file_idx.map(|fi| vec![fi]),
+                    peer_opts: Some(PeerConnectionOptions {
+                        connect_timeout: Some(Duration::from_secs(3)),
+                        read_write_timeout: Some(Duration::from_secs(6)),
+                        ..Default::default()
+                    }),
+                    peer_limit: Some(150),
+                    trackers: Some(merged_trackers.clone()),
                     ..Default::default()
                 }),
-                peer_limit: Some(150),
-                trackers: Some(merged_trackers.clone()),
-                ..Default::default()
-            }))
+            )
             .await
         {
             Ok(r) => r,
@@ -591,19 +604,22 @@ pub async fn start_download(
     let resp = if let Some(bytes) = fast_bytes {
         match mgr
             .session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
-                overwrite: true,
-                output_folder: Some(dest_dir.to_string_lossy().to_string()),
-                only_files: requested_file_idx.map(|fi| vec![fi]),
-                peer_opts: Some(PeerConnectionOptions {
-                    connect_timeout: Some(Duration::from_secs(3)),
-                    read_write_timeout: Some(Duration::from_secs(6)),
+            .add_torrent(
+                AddTorrent::from_bytes(bytes),
+                Some(AddTorrentOptions {
+                    overwrite: true,
+                    output_folder: Some(dest_dir.to_string_lossy().to_string()),
+                    only_files: requested_file_idx.map(|fi| vec![fi]),
+                    peer_opts: Some(PeerConnectionOptions {
+                        connect_timeout: Some(Duration::from_secs(3)),
+                        read_write_timeout: Some(Duration::from_secs(6)),
+                        ..Default::default()
+                    }),
+                    peer_limit: Some(150),
+                    trackers: Some(merged_trackers.clone()),
                     ..Default::default()
                 }),
-                peer_limit: Some(150),
-                trackers: Some(merged_trackers.clone()),
-                ..Default::default()
-            }))
+            )
             .await
         {
             Ok(r) => r,
@@ -742,15 +758,16 @@ pub async fn get_download_stats(download_id: &str) -> TorrentDownloadStatsResult
 
     if finished {
         mgr.downloads.lock().await.remove(&safe_id);
-        let _ = mgr
-            .session
-            .delete(TorrentIdOrHash::Id(tid), false)
-            .await;
+        let _ = mgr.session.delete(TorrentIdOrHash::Id(tid), false).await;
     }
 
     TorrentDownloadStatsResult {
         active: !finished,
-        state: if finished { "finished".to_string() } else { state },
+        state: if finished {
+            "finished".to_string()
+        } else {
+            state
+        },
         progress_bytes: stats.progress_bytes,
         total_bytes,
         down_bytes_per_sec: down_bps,
@@ -852,7 +869,8 @@ async fn handle_http_conn(
     };
 
     let Ok(mut stream) = handle.stream(file_idx).await else {
-        let hdr = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let hdr =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         writer.write_all(hdr.as_bytes()).await?;
         return Ok(());
     };
@@ -879,12 +897,7 @@ async fn handle_http_conn(
             return Ok(());
         }
     } else {
-        (
-            "HTTP/1.1 200 OK",
-            0,
-            stream_len.saturating_sub(1),
-            None,
-        )
+        ("HTTP/1.1 200 OK", 0, stream_len.saturating_sub(1), None)
     };
 
     let content_len = if stream_len == 0 {
@@ -933,14 +946,22 @@ mod tests {
     fn test_parse_range_header_valid_and_invalid() {
         assert_eq!(parse_range_header("bytes=0-1023", 5000), Some((0, 1023)));
         assert_eq!(parse_range_header("bytes=100-", 5000), Some((100, 4999)));
-        assert_eq!(parse_range_header("bytes=4999-9999", 5000), Some((4999, 4999)));
+        assert_eq!(
+            parse_range_header("bytes=4999-9999", 5000),
+            Some((4999, 4999))
+        );
         assert_eq!(parse_range_header("bytes=5000-", 5000), None);
         assert_eq!(parse_range_header("invalid", 5000), None);
     }
 
     #[test]
     fn test_build_magnet_appends_open_trackers() {
-        let m = build_magnet("abcdef1234567890", None, &["udp://custom.tracker:1337/announce".to_string()]).unwrap();
+        let m = build_magnet(
+            "abcdef1234567890",
+            None,
+            &["udp://custom.tracker:1337/announce".to_string()],
+        )
+        .unwrap();
         assert!(m.starts_with("magnet:?xt=urn:btih:abcdef1234567890"));
         assert!(m.contains("custom.tracker"));
         assert!(m.contains("opentrackr.org"));

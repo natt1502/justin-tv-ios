@@ -27,22 +27,20 @@ object HlsAdFilter {
 
         val raw = body.string()
         val cleaned = JustinCore.cleanHlsSync(raw, urlStr)
+        val mediaType = res.header("Content-Type")?.toMediaTypeOrNull()
+            ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull()
         if (cleaned.removedSegments > 0) {
             Log.i(
                 "justin-hls",
                 "Rust stripped ${cleaned.removedSegments} ad segments (${String.format("%.1f", cleaned.removedSeconds)}s) from $urlStr"
             )
-            val mediaType = res.header("Content-Type")?.toMediaTypeOrNull()
-                ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull()
             return@Interceptor res.newBuilder()
                 .body(cleaned.playlist.toResponseBody(mediaType))
                 .removeHeader("Content-Length")
                 .build()
         }
-        val mediaType = res.header("Content-Type")?.toMediaTypeOrNull()
         res.newBuilder()
             .body(raw.toResponseBody(mediaType))
-            .removeHeader("Content-Length")
             .build()
     }
 }

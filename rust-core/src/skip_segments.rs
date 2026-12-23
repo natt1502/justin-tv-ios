@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const SKIP_TIMEOUT: Duration = Duration::from_millis(2500);
-const SKIP_UA: &str = concat!("Mozilla/5.0 (Linux; Android TV) JustinTV/", env!("CARGO_PKG_VERSION"));
+const SKIP_UA: &str = concat!(
+    "Mozilla/5.0 (Linux; Android TV) JustinTV/",
+    env!("CARGO_PKG_VERSION")
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

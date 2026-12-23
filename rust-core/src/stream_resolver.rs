@@ -1358,7 +1358,9 @@ mod tests {
                 "udp://tracker.a:1337/announce".to_string(),
                 "udp://tracker.b:6969/announce".to_string(),
             ],
-            filename: Some("Can.This.Love.Be.Translated.S01E10.1080p.WEB.h264-EDITH.mkv".to_string()),
+            filename: Some(
+                "Can.This.Love.Be.Translated.S01E10.1080p.WEB.h264-EDITH.mkv".to_string(),
+            ),
             is_torrent: true,
             seeds: 72,
             ..Default::default()
@@ -1371,8 +1373,12 @@ mod tests {
         assert_eq!(m.provider, "TorrentsDB");
         assert_eq!(m.subtitle, "TorrentsDB · 72 seeders");
         assert_eq!(m.trackers.len(), 2);
-        assert!(m.trackers.contains(&"udp://tracker.a:1337/announce".to_string()));
-        assert!(m.trackers.contains(&"udp://tracker.b:6969/announce".to_string()));
+        assert!(m
+            .trackers
+            .contains(&"udp://tracker.a:1337/announce".to_string()));
+        assert!(m
+            .trackers
+            .contains(&"udp://tracker.b:6969/announce".to_string()));
         assert!(m.filename.is_some());
         assert!(m.score > base_score);
     }

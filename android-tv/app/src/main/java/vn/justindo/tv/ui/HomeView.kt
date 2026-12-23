@@ -24,6 +24,7 @@ import coil.dispose
 import coil.load
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vn.justindo.tv.core.GpuProfile
 import vn.justindo.tv.core.HomeData
@@ -31,6 +32,7 @@ import vn.justindo.tv.core.I18n
 import vn.justindo.tv.core.JustinCore
 import vn.justindo.tv.core.MetaCard
 import vn.justindo.tv.core.runCatchingCancellable
+import vn.justindo.tv.player.TorrentEngine
 import vn.justindo.tv.player.TvChannelSync
 import vn.justindo.tv.player.WatchNext
 
@@ -51,7 +53,12 @@ class HomeView(
 
     private val sharedPool = RecyclerView.RecycledViewPool().apply {
         setMaxRecycledViews(0, 24)
+        setMaxRecycledViews(1, 12)
+        setMaxRecycledViews(2, 18)
+        setMaxRecycledViews(3, 24)
     }
+    private val sectionAdapter = SectionAdapter()
+    private var torrentWarmupScheduled = false
 
     private val layoutMgr = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
 
@@ -121,6 +128,7 @@ class HomeView(
         })
 
         addView(recycler, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        recycler.adapter = sectionAdapter
         addView(loadingBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(errorBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
@@ -137,6 +145,39 @@ class HomeView(
                 }
             }
         })
+    }
+
+    private fun scheduleTorrentWarmup() {
+        if (torrentWarmupScheduled) return
+        torrentWarmupScheduled = true
+        scope.launch {
+            delay(3_000L)
+            TorrentEngine.warmup(context.applicationContext)
+        }
+    }
+
+    fun applyBootstrapAndLoad(cached: Pair<HomeData, Boolean>?) {
+        if (cached != null) {
+            loadingBox.visibility = View.GONE
+            applyHomeData(cached.first, preserveScroll = false)
+            scheduleTorrentWarmup()
+            if (!cached.second) return
+        }
+        load(force = cached != null, quiet = cached != null)
+    }
+
+    fun refreshFromCacheOrStale() {
+        if (!loadedOnce || isFetching) return
+        scope.launch {
+            val cached = runCatchingCancellable { JustinCore.loadHomeCached() }.getOrNull()
+            if (cached != null) {
+                applyHomeData(cached.first, preserveScroll = true)
+                if (!cached.second) return@launch
+            }
+            if (!isFetching) {
+                load(force = true, quiet = true)
+            }
+        }
     }
 
     fun load(force: Boolean = false, quiet: Boolean = false) {
@@ -163,12 +204,15 @@ class HomeView(
                     if (cached != null && fetchJob == myJob) {
                         loadingBox.visibility = View.GONE
                         applyHomeData(cached.first, preserveScroll = false)
+                        scheduleTorrentWarmup()
+                        if (!cached.second) return@launch
                     }
                 }
                 val res = runCatchingCancellable { JustinCore.loadHome() }
                 if (fetchJob != myJob) return@launch
                 res.onSuccess { data ->
                     applyHomeData(data, preserveScroll = loadedOnce && (!force || quiet))
+                    scheduleTorrentWarmup()
                     TvChannelSync.syncTop10(context, data.top10Movies.ifEmpty { data.spotlight })
                 }.onFailure { err ->
                     if (!loadedOnce) {
@@ -279,7 +323,7 @@ class HomeView(
         val firstLoad = !loadedOnce
         loadedOnce = true
         errorBox.visibility = View.GONE
-        recycler.adapter = SectionAdapter()
+        sectionAdapter.notifyDataSetChanged()
         val curFocus = (context as? android.app.Activity)?.currentFocus
         if (preserveScroll && curSectionPos > 0 && curSectionPos < sections.size) {
             focusRowAt(curSectionPos)
@@ -520,7 +564,8 @@ class HomeView(
 
             val art = item.background ?: item.poster
             if (!art.isNullOrBlank()) {
-                bgImage.load(art)
+                val (w, h) = if (GpuProfile.lowGpu) 854 to 480 else 1280 to 720
+                bgImage.load(art) { size(w, h) }
             } else {
                 bgImage.setImageDrawable(null)
             }
@@ -540,7 +585,7 @@ class HomeView(
             itemAnimator = null
             clipToPadding = false
             setPadding(ctx.dp(48), ctx.dp(4), ctx.dp(48), ctx.dp(8))
-            if (viewType == 3) setRecycledViewPool(sharedPool)
+            if (viewType == 2 || viewType == 3) setRecycledViewPool(sharedPool)
         }
 
         init {
@@ -757,7 +802,13 @@ class HomeView(
             }
             val url = if (kind == 1) (card.background ?: card.poster) else (card.poster ?: card.background)
             if (!url.isNullOrBlank()) {
-                img.load(url)
+                val (w, h) = when {
+                    kind == 1 && GpuProfile.lowGpu -> 320 to 180
+                    kind == 1 -> 460 to 260
+                    GpuProfile.lowGpu -> 220 to 330
+                    else -> 300 to 450
+                }
+                img.load(url) { size(w, h) }
             } else {
                 img.dispose()
                 img.setImageDrawable(null)

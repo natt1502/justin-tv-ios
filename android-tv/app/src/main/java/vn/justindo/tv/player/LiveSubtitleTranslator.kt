@@ -176,6 +176,7 @@ class LiveSubtitleTranslator(
         generation.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         offlineTranslator?.close()
+        memCache.evictAll()
     }
 
     suspend fun prefetchBatchForCues(

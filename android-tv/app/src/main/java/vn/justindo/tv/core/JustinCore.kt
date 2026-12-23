@@ -133,6 +133,29 @@ object JustinCore {
         }
     }
 
+    data class BootstrapData(
+        val auth: AuthStatus,
+        val homeCached: Pair<HomeData, Boolean>?,
+        val addonsCount: Int
+    )
+
+    suspend fun appBootstrap(langCode: String): BootstrapData {
+        val d = call("app_bootstrap", JSONObject().put("lang", langCode))
+        val authObj = d.optJSONObject("auth") ?: JSONObject()
+        val auth = AuthStatus(
+            loggedIn = authObj.optBoolean("loggedIn", false),
+            email = authObj.optNullableString("email"),
+            avatar = authObj.optNullableString("avatar")
+        )
+        val cachedHome = if (d.optBoolean("cached", false)) {
+            d.optJSONObject("home")?.let { HomeData.fromJson(it) to d.optBoolean("stale", true) }
+        } else {
+            null
+        }
+        val addonsCount = d.optJSONArray("addons")?.length() ?: 0
+        return BootstrapData(auth = auth, homeCached = cachedHome, addonsCount = addonsCount)
+    }
+
     suspend fun loadHomeCached(): Pair<HomeData, Boolean>? {
         val d = call("home_cached")
         if (!d.optBoolean("cached", false)) return null
@@ -165,7 +188,8 @@ object JustinCore {
         title: String,
         tmdbId: String? = null,
         imdbId: String? = null,
-        preferredGroup: String? = null
+        preferredGroup: String? = null,
+        forceRefresh: Boolean = false
     ): StreamsResult {
         val p = JSONObject()
             .put("type", type)
@@ -175,6 +199,7 @@ object JustinCore {
         if (!tmdbId.isNullOrBlank()) p.put("tmdbId", tmdbId)
         if (!imdbId.isNullOrBlank()) p.put("imdbId", imdbId)
         if (!preferredGroup.isNullOrBlank()) p.put("preferredGroup", preferredGroup)
+        if (forceRefresh) p.put("forceRefresh", true)
         return StreamsResult.fromJson(call("streams_load", p))
     }
 
@@ -221,13 +246,56 @@ object JustinCore {
         return SubtitleItem.listFrom(d.optJSONArray("subtitles"))
     }
 
-    suspend fun translateSubtitle(url: String, targetLang: String, outPath: String): String {
+    data class AiSubConfig(
+        val provider: String = "off",
+        val apiKey: String = "",
+        val model: String = "",
+        val baseUrl: String = "",
+        val mediaTitle: String = "",
+        val mediaType: String = "movie",
+        val styleHint: String = "natural"
+    )
+
+    suspend fun translateSubtitle(
+        url: String,
+        targetLang: String,
+        outPath: String,
+        aiConfig: AiSubConfig? = null
+    ): String {
         val payload = JSONObject()
             .put("url", url)
             .put("targetLang", targetLang)
             .put("outPath", outPath)
+        if (aiConfig != null && aiConfig.provider != "off" && aiConfig.apiKey.isNotBlank()) {
+            payload.put("aiProvider", aiConfig.provider)
+            payload.put("aiApiKey", aiConfig.apiKey)
+            if (aiConfig.model.isNotBlank()) payload.put("aiModel", aiConfig.model)
+            if (aiConfig.baseUrl.isNotBlank()) payload.put("aiBaseUrl", aiConfig.baseUrl)
+            if (aiConfig.mediaTitle.isNotBlank()) payload.put("mediaTitle", aiConfig.mediaTitle)
+            if (aiConfig.mediaType.isNotBlank()) payload.put("mediaType", aiConfig.mediaType)
+            if (aiConfig.styleHint.isNotBlank()) payload.put("styleHint", aiConfig.styleHint)
+        }
         val d = call("sub_translate", payload)
         return d.optSafeString("path", outPath)
+    }
+
+    suspend fun testAiSubtitle(
+        provider: String,
+        apiKey: String,
+        model: String = "",
+        baseUrl: String = "",
+        targetLang: String = "vi",
+        styleHint: String = "natural"
+    ): String {
+        val payload = JSONObject()
+            .put("aiProvider", provider)
+            .put("aiApiKey", apiKey)
+            .put("targetLang", targetLang)
+            .put("styleHint", styleHint)
+        if (model.isNotBlank()) payload.put("aiModel", model)
+        if (baseUrl.isNotBlank()) payload.put("aiBaseUrl", baseUrl)
+        val d = call("ai_sub_test", payload)
+        return d.optSafeString("sample", d.optSafeString("translated", "OK"))
     }
 
     suspend fun translateCue(text: String, targetLang: String): Pair<String, Boolean> {

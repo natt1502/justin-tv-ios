@@ -103,15 +103,24 @@ mod tests {
 
         let status_req = CString::new(r#"{"cmd":"auth_status","payload":{}}"#).unwrap();
         let status_res = unsafe { take_string(jt_call(status_req.as_ptr())) };
-        assert!(status_res.contains(r#""ok":true"#), "status failed: {status_res}");
+        assert!(
+            status_res.contains(r#""ok":true"#),
+            "status failed: {status_res}"
+        );
 
         let cached_req = CString::new(r#"{"cmd":"home_cached","payload":{}}"#).unwrap();
         let cached_res = unsafe { take_string(jt_call(cached_req.as_ptr())) };
-        assert!(cached_res.contains(r#""ok":true"#), "cached failed: {cached_res}");
+        assert!(
+            cached_res.contains(r#""ok":true"#),
+            "cached failed: {cached_res}"
+        );
 
         let bad_req = CString::new("{invalid-json").unwrap();
         let bad_res = unsafe { take_string(jt_call(bad_req.as_ptr())) };
-        assert!(bad_res.contains("BAD_REQUEST"), "bad json unexpected: {bad_res}");
+        assert!(
+            bad_res.contains("BAD_REQUEST"),
+            "bad json unexpected: {bad_res}"
+        );
 
         unsafe {
             jt_free_string(std::ptr::null_mut());

@@ -77,6 +77,10 @@ class PlayerControls(
     private val subStyleProvider: (() -> SubtitleStylePrefs) = { SubtitleStylePrefs.DEFAULT },
     private val onUpdateSubStyle: ((SubtitleStylePrefs) -> Unit)? = null,
     private val onSubStylePreviewMode: ((Boolean) -> Unit)? = null,
+    private val onOpenSources: (((List<vn.justindo.tv.core.StreamItem>, String?) -> Unit) -> Unit)? = null,
+    private val onRefreshSources: (((List<vn.justindo.tv.core.StreamItem>, String?) -> Unit) -> Unit)? = null,
+    private val onSwitchSource: ((vn.justindo.tv.core.StreamItem) -> Unit)? = null,
+    private val currentSourceLabel: (() -> String) = { sourceLabel },
     private val leave: (Boolean) -> Unit,
 ) : Controls {
     private val root: View = activity.findViewById(R.id.controls)
@@ -108,7 +112,7 @@ class PlayerControls(
         }
     }
 
-    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_episodes, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_party)
+    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_episodes, R.id.ctl_sources, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_party)
         .map { activity.findViewById<View>(it) }
 
     override val visible get() = showing
@@ -124,6 +128,7 @@ class PlayerControls(
         activity.findViewById<View>(R.id.ctl_next).visibility = if (hasNext) View.VISIBLE else View.GONE
         click(R.id.ctl_episodes) { showEpisodes(it) }
         activity.findViewById<View>(R.id.ctl_episodes).visibility = if (episodes.size > 1) View.VISIBLE else View.GONE
+        click(R.id.ctl_sources) { showSources(it) }
         click(R.id.ctl_stats) { showStats(it) }
         click(R.id.ctl_picture) { showPicture(it) }
         click(R.id.ctl_speed) { showSpeed(it) }
@@ -714,6 +719,57 @@ class PlayerControls(
         6 -> "5.1"
         8 -> "7.1"
         else -> "$count channels"
+    }
+
+    private fun showSources(from: View) {
+        val loader = onOpenSources ?: return
+        openPanel(from, "Nguồn phát")
+        val render: (List<vn.justindo.tv.core.StreamItem>, String?) -> Unit = { items, err ->
+            if (panelOpen && opener === from) {
+                renderSourcesList(from, items, err)
+            }
+        }
+        row("Đang tìm nguồn phát…", false, keepOpen = true) {}
+        loader(render)
+    }
+
+    private fun renderSourcesList(from: View, items: List<vn.justindo.tv.core.StreamItem>, err: String?) {
+        if (!panelOpen || opener !== from) return
+        panelRows.removeAllViews()
+        if (onRefreshSources != null) {
+            row("🔄 Làm mới danh sách nguồn", false, keepOpen = true) {
+                panelRows.removeAllViews()
+                row("Đang tải lại nguồn…", false, keepOpen = true) {}
+                onRefreshSources.invoke { refreshed, rErr ->
+                    renderSourcesList(from, refreshed, rErr)
+                }
+            }
+        }
+        renderSourcesRows(items, err)
+        focusFirst()
+    }
+
+    private fun renderSourcesRows(items: List<vn.justindo.tv.core.StreamItem>, err: String?) {
+        if (!err.isNullOrBlank()) {
+            heading(err)
+            return
+        }
+        if (items.isEmpty()) {
+            heading("Không tìm thấy nguồn phát khác")
+            return
+        }
+        val activeLabel = currentSourceLabel()
+        items.take(18).forEach { st ->
+            val label = buildString {
+                append(st.provider).append(" · ").append(st.quality)
+                if (st.isTorrent && (st.seeds ?: 0) > 0) append(" · ").append(st.seeds).append(" peer")
+                else if (!st.url.isNullOrBlank()) append(" · Direct")
+            }
+            val isCur = activeLabel == "${st.provider} · ${st.quality}"
+            row(label, isCur) {
+                onSwitchSource?.invoke(st)
+            }
+        }
     }
 
     private fun showStats(from: View) {

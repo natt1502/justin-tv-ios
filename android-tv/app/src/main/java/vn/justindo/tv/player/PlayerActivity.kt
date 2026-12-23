@@ -224,6 +224,10 @@ class PlayerActivity : AppCompatActivity() {
     private var defaultSubtitlesOff = false
     private var hashLookupStarted = false
     private var streamMediaUrl = ""
+    private var hlsAdBlockEnabled = true
+    private var activeSourceLabel = ""
+    private var torrentStatusText: String? = null
+    @Volatile private var torrentStatusFetching = false
     private val loadedSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
     private val subtitleSourcesMeta = mutableListOf<Triple<String, String, String>>() // url, lang, label
 
@@ -249,7 +253,17 @@ class PlayerActivity : AppCompatActivity() {
         override fun run() {
             val exo = player
             val waiting = exo == null || exo.playbackState == Player.STATE_BUFFERING || exo.playbackState == Player.STATE_IDLE
-            val text = if (torrent && waiting) TorrentEngine.status() else null
+            if (torrent && waiting && !torrentStatusFetching) {
+                torrentStatusFetching = true
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val status = runCatching { TorrentEngine.status() }.getOrNull()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        torrentStatusText = status
+                        torrentStatusFetching = false
+                    }
+                }
+            }
+            val text = if (torrent && waiting) torrentStatusText else null
             if (::loadingSplash.isInitialized && loadingSplash.isVisible) {
                 loadingSplash.updateStatus(text)
                 if (torrentBannerVisible) {
@@ -349,6 +363,8 @@ class PlayerActivity : AppCompatActivity() {
         val headers = mutableMapOf<String, String>()
         stream.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
         val hlsAdBlock = stream.optBoolean("hlsAdBlock", true)
+        hlsAdBlockEnabled = hlsAdBlock
+        activeSourceLabel = stream.optSafeString("sourceLabel")
         val http = sharedHttpClient.newBuilder()
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
@@ -367,7 +383,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 adjusted.proceed(req)
             }
-            .addInterceptor(HlsAdFilter.interceptor { hlsAdBlock })
+            .addInterceptor(HlsAdFilter.interceptor { hlsAdBlockEnabled })
             .addInterceptor(
                 SubtitleSanitizer.interceptor { url, payload ->
                     val cues = DubSubtitleTimeline.parseSrtOrVtt(payload)
@@ -391,9 +407,11 @@ class PlayerActivity : AppCompatActivity() {
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
+        val targetBufferBytes = if (vn.justindo.tv.core.GpuProfile.lowGpu) 28 * 1024 * 1024 else 48 * 1024 * 1024
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, if (torrent) 45_000 else 30_000, if (torrent) 800 else 1_000, if (torrent) 1_500 else 2_000)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBufferDurationsMs(12_000, 30_000, 800, 1_500)
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val exo = ExoPlayer.Builder(this, renderers)
@@ -478,6 +496,10 @@ class PlayerActivity : AppCompatActivity() {
             onSubStylePreviewMode = { open ->
                 liveTranslator?.setPreviewMode(open, I18n.subGhostPreviewVi, I18n.subGhostPreviewOrig)
             },
+            onOpenSources = { cb -> loadSourcesForPanel(forceRefresh = false, cb = cb) },
+            onRefreshSources = { cb -> loadSourcesForPanel(forceRefresh = true, cb = cb) },
+            onSwitchSource = { picked -> switchStreamInPlace(picked) },
+            currentSourceLabel = { activeSourceLabel },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
         fitControls()
@@ -1036,7 +1058,7 @@ class PlayerActivity : AppCompatActivity() {
         if (!error.isNullOrBlank()) handler.post { Toast.makeText(applicationContext, error, Toast.LENGTH_LONG).show() }
         val targetEp = pickVideoId ?: if (next) findNextEpisodeId() else null
         WatchNext.update(this, watchMetaType, watchMetaId, watchVideoId, watchTitle, watchSubtitle, watchArt, position, duration, ended)
-        if (torrent) TorrentEngine.close()
+        if (torrent) TorrentEngine.closeAsync()
         if (!targetEp.isNullOrBlank() && watchMetaId.isNotBlank() && ::streamPayload.isInitialized) {
             val appCtx = applicationContext
             val prefGroup = streamPayload.optNullableString("preferredGroup")
@@ -1144,7 +1166,7 @@ class PlayerActivity : AppCompatActivity() {
             lastAnchor = ""
             syncViewport()
         }
-        playerView.viewTreeObserver.addOnPreDrawListener { syncViewport() }
+        playerView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncViewport() }
     }
 
     override fun onDestroy() {
@@ -1429,9 +1451,23 @@ class PlayerActivity : AppCompatActivity() {
     private fun startFullSubtitleBackgroundTranslate(subUrl: String, targetLang: String, sourceTrackId: String) {
         lifecycleScope.launch {
             val dir = java.io.File(cacheDir, "translated_subs").apply { mkdirs() }
-            val outFile = java.io.File(dir, "${subUrl.hashCode()}_$targetLang.srt")
+            val prefs = getSharedPreferences("justin_prefs", MODE_PRIVATE)
+            val aiProvider = prefs.getString("aiSubProvider", "off")?.trim().orEmpty()
+            val aiApiKey = prefs.getString("aiSubApiKey", "")?.trim().orEmpty()
+            val aiCfg = if (aiProvider != "off" && aiApiKey.isNotBlank()) {
+                JustinCore.AiSubConfig(
+                    provider = aiProvider,
+                    apiKey = aiApiKey,
+                    mediaTitle = watchTitle,
+                    mediaType = watchMetaType
+                )
+            } else {
+                null
+            }
+            val cacheTag = if (aiCfg != null) "llm" else "gtx"
+            val outFile = java.io.File(dir, "${subUrl.hashCode()}_${targetLang}_$cacheTag.srt")
             val path = runCatching {
-                JustinCore.translateSubtitle(subUrl, targetLang, outFile.absolutePath)
+                JustinCore.translateSubtitle(subUrl, targetLang, outFile.absolutePath, aiCfg)
             }.getOrNull() ?: return@launch
             runCatching {
                 val parsed = DubSubtitleTimeline.parseSrtOrVtt(java.io.File(path).readText())
@@ -1613,7 +1649,7 @@ class PlayerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val (deferredSubs, deferredSkips) = coroutineScope {
                 val subsTask = async {
-                    if (loadedSubConfigs.isNotEmpty()) emptyList()
+                    if (loadedSubConfigs.isNotEmpty() || defaultSubtitlesOff) emptyList()
                     else runCatching {
                         JustinCore.loadSubtitles(
                             type = watchMetaType,
@@ -1622,7 +1658,7 @@ class PlayerActivity : AppCompatActivity() {
                             filename = filename,
                             videoSize = videoSize,
                             preferredSubLang = effectiveSubLang,
-                            suppressAutoSub = defaultSubtitlesOff
+                            suppressAutoSub = false
                         )
                     }.getOrDefault(emptyList())
                 }
@@ -1889,8 +1925,116 @@ class PlayerActivity : AppCompatActivity() {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .followRedirects(true)
-                .dns(DohOkHttpDns())
+                .dns(DohOkHttpDns.shared)
                 .build()
+        }
+    }
+
+    private fun loadSourcesForPanel(
+        forceRefresh: Boolean,
+        cb: (List<vn.justindo.tv.core.StreamItem>, String?) -> Unit
+    ) {
+        if (!::streamPayload.isInitialized || watchMetaId.isBlank()) {
+            cb(emptyList(), "Không có thông tin phim")
+            return
+        }
+        val curVid = watchVideoId.ifBlank { watchMetaId }
+        val tmdbId = streamPayload.optNullableString("tmdbId")
+        val imdbId = streamPayload.optNullableString("imdbId")
+        lifecycleScope.launch {
+            val res = runCatching {
+                JustinCore.loadStreams(
+                    type = watchMetaType,
+                    id = watchMetaId,
+                    videoId = curVid,
+                    title = watchTitle,
+                    tmdbId = tmdbId,
+                    imdbId = imdbId,
+                    forceRefresh = forceRefresh
+                )
+            }
+            if (closed || isFinishing || isDestroyed) return@launch
+            res.onSuccess { sr -> cb(sr.streams, null) }
+                .onFailure { err -> cb(emptyList(), err.message ?: "Lỗi tải nguồn phát") }
+        }
+    }
+
+    private fun switchStreamInPlace(newStream: vn.justindo.tv.core.StreamItem) {
+        val exo = player ?: return
+        val resumePos = exo.currentPosition.coerceAtLeast(0L)
+        showFlashBanner("Đang đổi sang ${newStream.provider} · ${newStream.quality}…", 4000L)
+        lifecycleScope.launch {
+            val wasTorrent = torrent
+            val nextUrlPair = runCatching {
+                if (wasTorrent) TorrentEngine.closeAsync()
+                if (newStream.isTorrent && newStream.url.isNullOrBlank()) {
+                    val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        TorrentEngine.open(
+                            this@PlayerActivity,
+                            newStream.infoHash.orEmpty(),
+                            newStream.fileIdx ?: -1,
+                            newStream.trackers,
+                            newStream.filename.orEmpty()
+                        )
+                    }
+                    if (local.isBlank()) error(I18n.torrentInitError)
+                    local to true
+                } else {
+                    val u = newStream.url.orEmpty()
+                    if (u.isBlank()) error(I18n.streamNoUrl)
+                    u to false
+                }
+            }.getOrElse { err ->
+                showFlashBanner(err.message ?: "Không thể mở nguồn này", 3000L)
+                return@launch
+            }
+            if (closed || isFinishing || isDestroyed) return@launch
+
+            streamMediaUrl = nextUrlPair.first
+            torrent = nextUrlPair.second
+            torrentStatusText = null
+            activeSourceLabel = "${newStream.provider} · ${newStream.quality}"
+            hlsAdBlockEnabled = getSharedPreferences("justin_prefs", MODE_PRIVATE).getBoolean("hlsAdBlock", true)
+
+            val prefSubIso = I18n.effectiveSubIso(this@PlayerActivity)
+            val turnOffSubs = newStream.suppressAutoSub || prefSubIso == "off"
+            defaultSubtitlesOff = turnOffSubs
+            userPickedTextTrack = false
+            appliedAutoSubTier = 0
+            fullSubTranslationStarted = false
+            liveTranslator?.setEnabled(false)
+            if (turnOffSubs) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+                loadedSubConfigs.clear()
+                subtitleSourcesMeta.clear()
+                externalSubIds.clear()
+                externalSubMeta.clear()
+            } else {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .build()
+            }
+
+            val item = MediaItem.Builder()
+                .setUri(streamMediaUrl)
+                .apply {
+                    if (!turnOffSubs && loadedSubConfigs.isNotEmpty()) {
+                        setSubtitleConfigurations(loadedSubConfigs)
+                    }
+                }
+                .build()
+            handler.removeCallbacks(torrentStatus)
+            if (torrent) handler.post(torrentStatus)
+            exo.setMediaItem(item, resumePos)
+            exo.prepare()
+            exo.playWhenReady = true
+            showFlashBanner("Đã chuyển sang $activeSourceLabel", 2500L)
+            if (!turnOffSubs && loadedSubConfigs.isEmpty() && ::streamPayload.isInitialized) {
+                loadDeferredMetadataForPlayer(streamPayload, prefSubIso)
+            }
         }
     }
 }

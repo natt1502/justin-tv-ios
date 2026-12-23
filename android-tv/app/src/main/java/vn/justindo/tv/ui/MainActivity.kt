@@ -39,10 +39,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var homeView: HomeView
-    private lateinit var discoverView: DiscoverView
-    private lateinit var libraryView: LibraryView
-    private lateinit var searchView: SearchView
-    private lateinit var loginView: LoginView
+    private var discoverView: DiscoverView? = null
+    private var libraryView: LibraryView? = null
+    private var searchView: SearchView? = null
+    private var loginView: LoginView? = null
 
     private val tabButtons = mutableMapOf<Tab, TextView>()
     private var activeTab = Tab.HOME
@@ -61,9 +61,43 @@ class MainActivity : AppCompatActivity() {
             val query = matches?.firstOrNull()?.trim().orEmpty()
             if (query.isNotEmpty() && loggedIn) {
                 switchTab(Tab.SEARCH)
-                searchView.setVoiceQuery(query)
+                ensureSearchView().setVoiceQuery(query)
             }
         }
+    }
+
+    private fun ensureDiscoverView(): DiscoverView {
+        discoverView?.let { return it }
+        return DiscoverView(this, lifecycleScope).apply {
+            onFocusTopBar = { focusActiveTopTab() }
+            visibility = View.GONE
+            contentContainer.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }.also { discoverView = it }
+    }
+
+    private fun ensureLibraryView(): LibraryView {
+        libraryView?.let { return it }
+        return LibraryView(this, lifecycleScope).apply {
+            onFocusTopBar = { focusActiveTopTab() }
+            visibility = View.GONE
+            contentContainer.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }.also { libraryView = it }
+    }
+
+    private fun ensureSearchView(): SearchView {
+        searchView?.let { return it }
+        return SearchView(this, lifecycleScope, onVoiceClick = { startVoiceSearch() }, onFocusTopBar = { focusActiveTopTab() }).apply {
+            visibility = View.GONE
+            contentContainer.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }.also { searchView = it }
+    }
+
+    private fun ensureLoginView(): LoginView {
+        loginView?.let { return it }
+        return LoginView(this, lifecycleScope) { onAuthenticated() }.apply {
+            visibility = View.GONE
+            contentContainer.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }.also { loginView = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,20 +111,7 @@ class MainActivity : AppCompatActivity() {
             onFocusTopBar = { focusActiveTopTab() }
             onTopBarTranslucentChanged = { translucent -> updateTopBarStyle(translucent) }
         }
-        discoverView = DiscoverView(this, lifecycleScope).apply {
-            onFocusTopBar = { focusActiveTopTab() }
-        }
-        libraryView = LibraryView(this, lifecycleScope).apply {
-            onFocusTopBar = { focusActiveTopTab() }
-        }
-        searchView = SearchView(this, lifecycleScope, onVoiceClick = { startVoiceSearch() }, onFocusTopBar = { focusActiveTopTab() })
-        loginView = LoginView(this, lifecycleScope) { onAuthenticated() }
-
         contentContainer.addView(homeView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        contentContainer.addView(discoverView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        contentContainer.addView(libraryView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        contentContainer.addView(searchView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        contentContainer.addView(loginView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         rootFrame.addView(contentContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         rootFrame.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)))
@@ -130,20 +151,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            JustinCore.setLanguage(I18n.current.code)
-            val st = runCatching { JustinCore.authStatus() }.getOrNull()
-            loggedIn = st?.loggedIn == true
-            currentEmail = st?.email
+            val boot = runCatching { JustinCore.appBootstrap(I18n.current.code) }.getOrNull()
+            loggedIn = boot?.auth?.loggedIn == true
+            currentEmail = boot?.auth?.email
             bootstrapDone = true
             if (loggedIn) {
                 topBar.visibility = View.VISIBLE
                 switchTab(Tab.HOME)
-                homeView.load(force = false)
+                homeView.applyBootstrapAndLoad(boot?.homeCached)
                 pendingDeepLinkQuery?.let { q ->
                     pendingDeepLinkQuery = null
                     openRemoteSearch(q)
                 }
-                checkOtaQuietly(delayForIntro = true, force = true)
+                checkOtaQuietly(delayForIntro = true, force = false)
             } else {
                 showLogin()
             }
@@ -174,7 +194,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         switchTab(Tab.SEARCH)
-        searchView.setVoiceQuery(query)
+        ensureSearchView().setVoiceQuery(query)
     }
 
     override fun onPause() {
@@ -191,10 +211,10 @@ class MainActivity : AppCompatActivity() {
         when (activeTab) {
             Tab.HOME -> {
                 homeView.setAnimationsActive(true)
-                homeView.refreshQuietly()
+                homeView.refreshFromCacheOrStale()
                 homeNeedsRefresh = false
             }
-            Tab.LIBRARY -> libraryView.load()
+            Tab.LIBRARY -> libraryView?.load()
             else -> {}
         }
     }
@@ -243,9 +263,9 @@ class MainActivity : AppCompatActivity() {
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 return@OnKeyListener when (activeTab) {
                     Tab.HOME -> homeView.focusSpotlight()
-                    Tab.DISCOVER -> discoverView.focusFirstControl()
-                    Tab.LIBRARY -> libraryView.focusFirstControl()
-                    Tab.SEARCH -> searchView.focusDefault()
+                    Tab.DISCOVER -> ensureDiscoverView().focusFirstControl()
+                    Tab.LIBRARY -> ensureLibraryView().focusFirstControl()
+                    Tab.SEARCH -> ensureSearchView().focusDefault()
                 }
             }
             false
@@ -356,25 +376,25 @@ class MainActivity : AppCompatActivity() {
             )
             btn.setTextColor(if (btn.hasFocus()) Color.BLACK else UiColors.TEXT_PRIMARY)
         }
-        loginView.visibility = View.GONE
+        loginView?.visibility = View.GONE
         homeView.visibility = if (tab == Tab.HOME) View.VISIBLE else View.GONE
-        discoverView.visibility = if (tab == Tab.DISCOVER) View.VISIBLE else View.GONE
-        libraryView.visibility = if (tab == Tab.LIBRARY) View.VISIBLE else View.GONE
-        searchView.visibility = if (tab == Tab.SEARCH) View.VISIBLE else View.GONE
+        if (tab == Tab.DISCOVER) ensureDiscoverView().visibility = View.VISIBLE else discoverView?.visibility = View.GONE
+        if (tab == Tab.LIBRARY) ensureLibraryView().visibility = View.VISIBLE else libraryView?.visibility = View.GONE
+        if (tab == Tab.SEARCH) ensureSearchView().visibility = View.VISIBLE else searchView?.visibility = View.GONE
 
         homeView.setAnimationsActive(tab == Tab.HOME)
         when (tab) {
             Tab.HOME -> {
                 if (homeNeedsRefresh) {
                     homeNeedsRefresh = false
-                    homeView.refreshQuietly()
+                    homeView.refreshFromCacheOrStale()
                 } else {
                     homeView.load(force = false)
                 }
             }
-            Tab.DISCOVER -> discoverView.ensureLoaded()
-            Tab.LIBRARY -> libraryView.load()
-            Tab.SEARCH -> searchView.focusDefault()
+            Tab.DISCOVER -> ensureDiscoverView().ensureLoaded()
+            Tab.LIBRARY -> ensureLibraryView().load()
+            Tab.SEARCH -> ensureSearchView().focusDefault()
         }
     }
 
@@ -383,16 +403,17 @@ class MainActivity : AppCompatActivity() {
         currentEmail = null
         homeNeedsRefresh = false
         homeView.setAnimationsActive(false)
-        discoverView.reset()
-        searchView.reset()
-        loginView.reset()
+        discoverView?.reset()
+        searchView?.reset()
+        val lv = ensureLoginView()
+        lv.reset()
         topBar.visibility = View.GONE
         homeView.visibility = View.GONE
-        discoverView.visibility = View.GONE
-        libraryView.visibility = View.GONE
-        searchView.visibility = View.GONE
-        loginView.visibility = View.VISIBLE
-        loginView.focusDefault()
+        discoverView?.visibility = View.GONE
+        libraryView?.visibility = View.GONE
+        searchView?.visibility = View.GONE
+        lv.visibility = View.VISIBLE
+        lv.focusDefault()
     }
 
     private fun onAuthenticated() {
@@ -413,7 +434,7 @@ class MainActivity : AppCompatActivity() {
             email = currentEmail,
             onAddonsRefreshed = {
                 homeView.load(force = true)
-                discoverView.resetAndReload()
+                discoverView?.resetAndReload()
             },
             onLanguageChanged = {
                 intent.putExtra("skipIntro", true)

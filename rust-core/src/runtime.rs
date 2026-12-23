@@ -274,7 +274,12 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             let addons = core.auth.addon_summaries();
             match core.cache.get_home(&effective_lang) {
                 Some(mut c) => {
-                    refresh_home_user_sections(&mut c.data, &core.auth, is_low_gpu, &effective_lang);
+                    refresh_home_user_sections(
+                        &mut c.data,
+                        &core.auth,
+                        is_low_gpu,
+                        &effective_lang,
+                    );
                     ok_json(json!({
                         "lang": effective_lang,
                         "auth": auth,
@@ -531,14 +536,14 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .get("targetLang")
                 .and_then(|v| v.as_str())
                 .unwrap_or(&app_lang);
-            let results = core.rt.block_on(translate_live_cue_batch(
-                &core.client,
-                &texts,
-                target_lang,
-            ));
+            let results =
+                core.rt
+                    .block_on(translate_live_cue_batch(&core.client, &texts, target_lang));
             let items: Vec<Value> = results
                 .into_iter()
-                .map(|(translated, changed)| json!({ "translated": translated, "changed": changed }))
+                .map(
+                    |(translated, changed)| json!({ "translated": translated, "changed": changed }),
+                )
                 .collect();
             ok_json(json!({ "items": items }))
         }
@@ -553,13 +558,41 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 return err_json("BAD_REQUEST", "Thiếu url hoặc outPath");
             }
             let ai_cfg = AiTranslatorConfig {
-                provider: p.get("aiProvider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                api_key: p.get("aiApiKey").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                model: p.get("aiModel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                base_url: p.get("aiBaseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                media_title: p.get("mediaTitle").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                media_type: p.get("mediaType").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                style_hint: p.get("styleHint").and_then(|v| v.as_str()).unwrap_or("natural").to_string(),
+                provider: p
+                    .get("aiProvider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                api_key: p
+                    .get("aiApiKey")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                model: p
+                    .get("aiModel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                base_url: p
+                    .get("aiBaseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                media_title: p
+                    .get("mediaTitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                media_type: p
+                    .get("mediaType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                style_hint: p
+                    .get("styleHint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("natural")
+                    .to_string(),
             };
             match core.rt.block_on(translate_subtitle_url_to_file(
                 &core.client,
@@ -573,20 +606,40 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             }
         }
         "ai_sub_test" => {
-            let target_lang = p
-                .get("targetLang")
-                .and_then(|v| v.as_str())
-                .unwrap_or("vi");
+            let target_lang = p.get("targetLang").and_then(|v| v.as_str()).unwrap_or("vi");
             let ai_cfg = AiTranslatorConfig {
-                provider: p.get("aiProvider").and_then(|v| v.as_str()).unwrap_or("gemini").to_string(),
-                api_key: p.get("aiApiKey").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                model: p.get("aiModel").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                base_url: p.get("aiBaseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                provider: p
+                    .get("aiProvider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("gemini")
+                    .to_string(),
+                api_key: p
+                    .get("aiApiKey")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                model: p
+                    .get("aiModel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                base_url: p
+                    .get("aiBaseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 media_title: "Test Dialogue".to_string(),
                 media_type: "movie".to_string(),
-                style_hint: p.get("styleHint").and_then(|v| v.as_str()).unwrap_or("natural").to_string(),
+                style_hint: p
+                    .get("styleHint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("natural")
+                    .to_string(),
             };
-            match core.rt.block_on(test_ai_translator(&core.client, &ai_cfg, target_lang)) {
+            match core
+                .rt
+                .block_on(test_ai_translator(&core.client, &ai_cfg, target_lang))
+            {
                 Ok((provider, model, sample)) => ok_json(json!({
                     "ok": true,
                     "provider": provider,
@@ -666,7 +719,9 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             };
             match core.rt.block_on(core.auth.save_progress(upd)) {
                 Ok(synced) => ok_json(json!({ "synced": synced, "timeOffset": time_offset })),
-                Err(msg) => ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg })),
+                Err(msg) => {
+                    ok_json(json!({ "synced": false, "timeOffset": time_offset, "warning": msg }))
+                }
             }
         }
         #[cfg(feature = "android-remote-hub")]
@@ -712,10 +767,13 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
         "torrent_start" => {
             let magnet = p.get("magnet").and_then(|v| v.as_str());
             let info_hash = p.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
-            let file_idx = p
-                .get("fileIdx")
-                .and_then(|v| v.as_i64())
-                .and_then(|i| if i >= 0 { Some(i as usize) } else { None });
+            let file_idx = p.get("fileIdx").and_then(|v| v.as_i64()).and_then(|i| {
+                if i >= 0 {
+                    Some(i as usize)
+                } else {
+                    None
+                }
+            });
             let trackers: Vec<String> = p
                 .get("trackers")
                 .and_then(|v| v.as_array())
@@ -760,10 +818,13 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             }
             let magnet = p.get("magnet").and_then(|v| v.as_str());
             let info_hash = p.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
-            let file_idx = p
-                .get("fileIdx")
-                .and_then(|v| v.as_i64())
-                .and_then(|i| if i >= 0 { Some(i as usize) } else { None });
+            let file_idx = p.get("fileIdx").and_then(|v| v.as_i64()).and_then(|i| {
+                if i >= 0 {
+                    Some(i as usize)
+                } else {
+                    None
+                }
+            });
             let trackers: Vec<String> = p
                 .get("trackers")
                 .and_then(|v| v.as_array())
@@ -789,13 +850,22 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
         #[cfg(feature = "ios-torrent")]
         "torrent_download_stats" => {
             let download_id = p.get("downloadId").and_then(|v| v.as_str()).unwrap_or("");
-            ok_json(core.rt.block_on(crate::torrent_engine::get_download_stats(download_id)))
+            ok_json(
+                core.rt
+                    .block_on(crate::torrent_engine::get_download_stats(download_id)),
+            )
         }
         #[cfg(feature = "ios-torrent")]
         "torrent_download_cancel" => {
             let download_id = p.get("downloadId").and_then(|v| v.as_str()).unwrap_or("");
-            let delete_files = p.get("deleteFiles").and_then(|v| v.as_bool()).unwrap_or(true);
-            core.rt.block_on(crate::torrent_engine::cancel_download(download_id, delete_files));
+            let delete_files = p
+                .get("deleteFiles")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            core.rt.block_on(crate::torrent_engine::cancel_download(
+                download_id,
+                delete_files,
+            ));
             ok_json(json!({ "cancelled": true }))
         }
         #[cfg(not(feature = "ios-torrent"))]
@@ -903,7 +973,8 @@ mod tests {
             .as_array()
             .expect("continueWatching");
         assert!(
-            cw.iter().any(|c| c.get("id").and_then(|v| v.as_str()) == Some("tt0133093")),
+            cw.iter()
+                .any(|c| c.get("id").and_then(|v| v.as_str()) == Some("tt0133093")),
             "continueWatching should reflect newly saved progress"
         );
         let my_list = data["home"]["myList"].as_array().expect("myList");
@@ -1162,12 +1233,16 @@ mod tests {
         let t1 = Instant::now();
         let resp1 = dispatch_json(&core, req);
         let elapsed1 = t1.elapsed();
-        println!("streams_load first (10s hung addon) elapsed: {:?}", elapsed1);
+        println!(
+            "streams_load first (10s hung addon) elapsed: {:?}",
+            elapsed1
+        );
 
         let v1: Value = serde_json::from_str(&resp1).expect("valid json 1");
         let arr1 = v1["data"]["streams"].as_array().expect("streams array");
         assert!(
-            arr1.iter().any(|s| s["provider"].as_str() == Some("FastStream")),
+            arr1.iter()
+                .any(|s| s["provider"].as_str() == Some("FastStream")),
             "expected FastStream in results: {resp1}"
         );
         assert!(
