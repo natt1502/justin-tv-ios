@@ -468,8 +468,8 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
                 "hls_clean",
                 payload: ["playlist": playlistText, "url": resolvedURL.absoluteString],
                 as: HlsCleanResponse.self
-            ), !cleanRes.cleaned.isEmpty {
-                cleanedText = cleanRes.cleaned
+            ), !cleanRes.playlist.isEmpty {
+                cleanedText = cleanRes.playlist
             } else {
                 cleanedText = playlistText
             }

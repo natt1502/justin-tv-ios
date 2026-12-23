@@ -1282,6 +1282,14 @@ struct PlayerView: View {
         }
         torrentError = nil
         mpvHost.playbackError = nil
+        primaryCues = []
+        secondaryCues = []
+        translatedCues = []
+        selectedSubtitle = nil
+        secondarySubtitle = nil
+        selectedEmbeddedSubId = nil
+        mpvHost.selectEmbeddedSubtitle(nil)
+        subtitleStatusMessage = "Đang kiểm tra phụ đề cho nguồn mới..."
         currentStream = newStream
         currentStartPos = keepPos
         launchCurrentPlayback(stopPreviousTorrent: shouldStopTorrent)
@@ -1365,14 +1373,56 @@ struct PlayerView: View {
 
     // MARK: - Playback & Rust core integration
 
+    private var currentStreamHasBuiltInVietsub: Bool {
+        if currentStream.suppressAutoSub {
+            return true
+        }
+        guard currentStream.isDirectCdn, currentStream.streamSubs.isEmpty else {
+            return false
+        }
+        let low = "\(currentStream.provider) \(currentStream.title)".lowercased()
+        return low.contains("kkphim")
+            || low.contains("phimapi")
+            || low.contains("vietsub")
+            || low.contains("thuyết minh")
+            || low.contains("thuyet minh")
+            || low.contains("lồng tiếng")
+            || low.contains("long tieng")
+    }
+
     private func startPlaybackFlow(generation gen: Int) async {
         guard !Task.isCancelled, gen == playbackGeneration else { return }
         resolvedFilename = currentStream.filename
-        if currentStream.isDirectPlayable, let raw = currentStream.url, let url = URL(string: raw) {
+        if currentStream.isDirectPlayable, let raw = currentStream.url, let origURL = URL(string: raw) {
             isTorrentSession = false
             isBufferingTorrent = false
-            resolvedURL = url
-            mpvHost.load(url: url, headers: currentStream.headers, startSeconds: currentStartPos)
+
+            var targetURL = origURL
+            let lowerRaw = raw.lowercased()
+            let isRemoteHLS = (lowerRaw.hasPrefix("http://") || lowerRaw.hasPrefix("https://"))
+                && (lowerRaw.contains(".m3u8") || currentStream.isDirectCdn)
+
+            if isRemoteHLS {
+                var cleanPayload: [String: Any] = ["url": raw]
+                if !currentStream.headers.isEmpty {
+                    cleanPayload["headers"] = currentStream.headers
+                }
+                if let cleaned = try? await JustinCoreBridge.shared.call(
+                    "hls_prepare_clean",
+                    payload: cleanPayload,
+                    as: HlsPrepareCleanResponse.self
+                ), !Task.isCancelled, gen == playbackGeneration,
+                   let cleanURL = URL(string: cleaned.localUrl) {
+                    targetURL = cleanURL
+                    if cleaned.removedSegments > 0 {
+                        showToast("Đã chặn \(cleaned.removedSegments) đoạn quảng cáo")
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, gen == playbackGeneration else { return }
+            resolvedURL = targetURL
+            mpvHost.load(url: targetURL, headers: currentStream.headers, startSeconds: currentStartPos)
             await loadMetadataAndSubtitles()
             return
         }
@@ -1546,6 +1596,19 @@ struct PlayerView: View {
 
         if let subRes = try? await JustinCoreBridge.shared.call("subtitles_load", payload: subPayload, as: SubtitlesResponse.self) {
             subtitles = offlineSubs + subRes.subtitles
+
+            if currentStreamHasBuiltInVietsub {
+                primaryCues = []
+                secondaryCues = []
+                translatedCues = []
+                selectedSubtitle = nil
+                secondarySubtitle = nil
+                selectedEmbeddedSubId = nil
+                mpvHost.selectEmbeddedSubtitle(nil)
+                subtitleStatusMessage = "Nguồn đã có sẵn Vietsub/Lồng tiếng — đã tự tắt phụ đề"
+                return
+            }
+
             let candidates: [SubtitleItem] = {
                 var list: [SubtitleItem] = []
                 func appendUnique(_ item: SubtitleItem) {
@@ -1606,6 +1669,17 @@ struct PlayerView: View {
                 }
             }
         } else {
+            if currentStreamHasBuiltInVietsub {
+                primaryCues = []
+                secondaryCues = []
+                translatedCues = []
+                selectedSubtitle = nil
+                secondarySubtitle = nil
+                selectedEmbeddedSubId = nil
+                mpvHost.selectEmbeddedSubtitle(nil)
+                subtitleStatusMessage = "Nguồn đã có sẵn Vietsub/Lồng tiếng — đã tự tắt phụ đề"
+                return
+            }
             subtitleStatusMessage = "Không tải được danh sách phụ đề"
             if !mpvHost.embeddedSubTracks.isEmpty {
                 autoSelectEmbeddedFallback(mpvHost.embeddedSubTracks)
@@ -2087,6 +2161,7 @@ private struct InPlayerStreamSwitcherSheet: View {
 
     @State private var streams: [StreamItem] = []
     @State private var isLoading = true
+    @State private var errorMessage: String?
 
     var body: some View {
         let palette = settings.palette
@@ -2094,11 +2169,30 @@ private struct InPlayerStreamSwitcherSheet: View {
         NavigationStack {
             Group {
                 if isLoading {
-                    ProgressView().tint(palette.accent)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 12) {
+                        ProgressView().tint(palette.accent)
+                        Text("Đang tải danh sách nguồn...")
+                            .font(.caption)
+                            .foregroundColor(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if streams.isEmpty {
-                    Text("Không tìm thấy nguồn khác.")
-                        .foregroundColor(palette.textSecondary)
+                    VStack(spacing: 12) {
+                        Image(systemName: "film.stack")
+                            .font(.largeTitle)
+                            .foregroundColor(.gray)
+                        Text(errorMessage ?? "Không tìm thấy nguồn khác.")
+                            .font(.callout)
+                            .foregroundColor(palette.textSecondary)
+                            .multilineTextAlignment(.center)
+                        Button("Thử lại") {
+                            Task { await loadStreams(forceRefresh: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding()
                 } else {
                     List {
                         ForEach(streams) { s in
@@ -2129,6 +2223,14 @@ private struct InPlayerStreamSwitcherSheet: View {
             .navigationTitle("Đổi nguồn phát")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        Task { await loadStreams(forceRefresh: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(isLoading)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Đóng") { dismiss() }
                 }
@@ -2136,23 +2238,33 @@ private struct InPlayerStreamSwitcherSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task {
-            var payload: [String: Any] = [
-                "type": meta.type,
-                "id": meta.id,
-                "videoId": videoId,
-                "title": meta.name
-            ]
-            if let tmdb = meta.tmdbId { payload["tmdbId"] = tmdb }
-            if let imdb = meta.imdbId { payload["imdbId"] = imdb }
-            if let res = try? await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self) {
-                streams = StreamBestMatch.rank(
-                    res.streams,
-                    preferredQuality: settings.preferredMaxQuality,
-                    preferDirect: settings.preferDirectStreams,
-                    hideLowSeed: settings.hideLowSeedTorrents
-                )
-            }
-            isLoading = false
+            await loadStreams(forceRefresh: false)
+        }
+    }
+
+    private func loadStreams(forceRefresh: Bool) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        var payload: [String: Any] = [
+            "type": meta.type,
+            "id": meta.id,
+            "videoId": videoId,
+            "title": meta.name
+        ]
+        if let tmdb = meta.tmdbId { payload["tmdbId"] = tmdb }
+        if let imdb = meta.imdbId { payload["imdbId"] = imdb }
+        if forceRefresh { payload["forceRefresh"] = true }
+        do {
+            let res = try await JustinCoreBridge.shared.call("streams_load", payload: payload, as: StreamsResult.self)
+            streams = StreamBestMatch.rank(
+                res.streams,
+                preferredQuality: settings.preferredMaxQuality,
+                preferDirect: settings.preferDirectStreams,
+                hideLowSeed: settings.hideLowSeedTorrents
+            )
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

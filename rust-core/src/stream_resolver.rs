@@ -462,7 +462,7 @@ async fn resolve_phimapi_direct(
         let url = format!("{PHIMAPI_BASE}/tmdb/{kind}/{tid}");
         if let Ok(resp) = client
             .get(&url)
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(3))
             .send()
             .await
         {
@@ -481,7 +481,7 @@ async fn resolve_phimapi_direct(
         let search_url = format!("{PHIMAPI_BASE}/v1/api/tim-kiem?keyword={q}&limit=6");
         if let Ok(resp) = client
             .get(&search_url)
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(3))
             .send()
             .await
         {
@@ -524,7 +524,7 @@ async fn resolve_phimapi_direct(
                         let durl = format!("{PHIMAPI_BASE}/phim/{slug}");
                         if let Ok(dresp) = client
                             .get(&durl)
-                            .timeout(Duration::from_secs(4))
+                            .timeout(Duration::from_secs(3))
                             .send()
                             .await
                         {
@@ -871,18 +871,56 @@ pub async fn resolve_streams(
     } else {
         q.video_id
     };
+
+    let mut join_set: tokio::task::JoinSet<Vec<StreamItem>> = tokio::task::JoinSet::new();
+
+    // 1) Launch KKPhim / PhimAPI immediately in parallel (never blocked by Cinemeta lookup)
+    {
+        let c = client.clone();
+        let media_type = q.media_type.to_string();
+        let meta_id = q.meta_id.to_string();
+        let vid_owned = stream_vid.to_string();
+        let title_hint = q.title_hint.to_string();
+        let tmdb_id = q.tmdb_id.map(str::to_string);
+        let imdb_id = q.imdb_id.map(str::to_string);
+        let pref = q.preferred_group.map(str::to_string);
+        let low = q.is_low_gpu;
+        let lang_owned = q.app_lang.to_string();
+        join_set.spawn(async move {
+            let owned_q = StreamQuery {
+                media_type: &media_type,
+                meta_id: &meta_id,
+                video_id: &vid_owned,
+                title_hint: &title_hint,
+                tmdb_id: tmdb_id.as_deref(),
+                imdb_id: imdb_id.as_deref(),
+                preferred_group: pref.as_deref(),
+                is_low_gpu: low,
+                app_lang: &lang_owned,
+            };
+            resolve_phimapi_direct(&c, &owned_q, &vid_owned).await
+        });
+    }
+
+    // 2) Lookup IMDb ID with tight timeout (2.0s) only if missing
     let mut imdb_vid = build_imdb_video_id(stream_vid, q.imdb_id);
     if imdb_vid.is_none() && !stream_vid.starts_with("tt") && !q.title_hint.trim().is_empty() {
-        if let Some(found_tt) = lookup_cinemeta_imdb_id(client, q.media_type, q.title_hint).await {
+        if let Ok(Some(found_tt)) = tokio::time::timeout(
+            Duration::from_millis(2000),
+            lookup_cinemeta_imdb_id(client, q.media_type, q.title_hint),
+        )
+        .await
+        {
             imdb_vid = build_imdb_video_id(stream_vid, Some(&found_tt));
         }
     }
+
+    // 3) Spawn all addon stream queries concurrently inside the same JoinSet
     let extra_addons = builtin_extra_stream_addons(addons);
-    let mut handles = Vec::new();
     for (addon, timeout_s) in addons
         .iter()
-        .map(|a| (a, 14u64))
-        .chain(extra_addons.iter().map(|a| (a, 8u64)))
+        .map(|a| (a, 6u64))
+        .chain(extra_addons.iter().map(|a| (a, 5u64)))
     {
         let Some(prefixes_opt) = stream_resource_info(addon, q.media_type) else {
             continue;
@@ -905,7 +943,7 @@ pub async fn resolve_streams(
         let c = client.clone();
         let low = q.is_low_gpu;
         let lang_owned = q.app_lang.to_string();
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let mut items = Vec::new();
             let Ok(resp) = c
                 .get(&url)
@@ -926,17 +964,35 @@ pub async fn resolve_streams(
                 }
             }
             items
-        }));
+        });
     }
 
-    let direct_fut = resolve_phimapi_direct(client, q, stream_vid);
+    // 4) Collect with global soft deadline (2.8s if >=1 stream arrived) & hard deadline (4.5s)
+    let started = tokio::time::Instant::now();
+    let soft_deadline = started + Duration::from_millis(2800);
+    let hard_deadline = started + Duration::from_millis(4500);
+    let mut all: Vec<StreamItem> = Vec::new();
 
-    let mut all = direct_fut.await;
-    for h in handles {
-        if let Ok(mut list) = h.await {
-            all.append(&mut list);
+    while !join_set.is_empty() {
+        let now = tokio::time::Instant::now();
+        let deadline = if !all.is_empty() {
+            soft_deadline
+        } else {
+            hard_deadline
+        };
+        if now >= deadline {
+            break;
+        }
+        match tokio::time::timeout_at(deadline, join_set.join_next()).await {
+            Ok(Some(Ok(mut list))) => {
+                all.append(&mut list);
+            }
+            Ok(Some(Err(_))) => {}
+            Ok(None) => break,
+            Err(_) => break,
         }
     }
+    join_set.abort_all();
 
     // Khử trùng lặp và gộp tracker / lấy số seed lớn nhất cho cùng (infoHash, fileIdx)
     let mut all = dedup_and_merge_streams(all, q.is_low_gpu);

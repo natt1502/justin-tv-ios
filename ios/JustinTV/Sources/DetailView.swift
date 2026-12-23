@@ -972,7 +972,7 @@ private struct StreamPickerSheet: View {
                                 .foregroundColor(palette.textSecondary)
                                 .multilineTextAlignment(.center)
                             Button("Thử lại") {
-                                Task { await loadStreams() }
+                                Task { await loadStreams(forceRefresh: true) }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.accent)
@@ -1036,7 +1036,7 @@ private struct StreamPickerSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { await loadStreams() }
+                        Task { await loadStreams(forceRefresh: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -1056,11 +1056,11 @@ private struct StreamPickerSheet: View {
             }
         }
         .task {
-            await loadStreams()
+            await loadStreams(forceRefresh: false)
         }
     }
 
-    private func loadStreams() async {
+    private func loadStreams(forceRefresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -1072,6 +1072,7 @@ private struct StreamPickerSheet: View {
         ]
         if let tmdb = target.detail.tmdbId { payload["tmdbId"] = tmdb }
         if let imdb = target.detail.imdbId { payload["imdbId"] = imdb }
+        if forceRefresh { payload["forceRefresh"] = true }
         do {
             let res = try await JustinCoreBridge.shared.call(
                 "streams_load",

@@ -436,8 +436,21 @@ struct TorrentDownloadCancelResponse: Decodable {
 }
 
 struct HlsCleanResponse: Decodable {
-    let cleaned: String
-    let strippedSegments: Int?
+    let playlist: String
+    let removedSegments: Int?
+    let removedSeconds: Double?
+}
+
+struct HlsPrepareCleanResponse: Decodable {
+    let localUrl: String
+    let localPath: String
+    let resolvedUrl: String
+    let removedSegments: Int
+    let removedSeconds: Double
+}
+
+struct TorrentWarmupResponse: Decodable {
+    let warming: Bool
 }
 
 enum StreamBestMatch {

@@ -47,6 +47,12 @@ final class AppState: ObservableObject {
             Task { await refreshHome() }
         }
 
+        // Warm up torrent DHT engine after Home is already visible (0 impact on cold start)
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            _ = try? await JustinCoreBridge.shared.call("torrent_warmup", as: TorrentWarmupResponse.self)
+        }
+
         Task {
             if let upd = await AppUpdateChecker.checkLatest(force: false) {
                 availableUpdate = upd

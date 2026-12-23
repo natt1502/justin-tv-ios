@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
+use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::auth_cloud::{AuthCloud, ProgressUpdate};
@@ -12,9 +14,11 @@ use crate::catalog_home::{
 };
 use crate::disk_cache::DiskCache;
 use crate::doh_resolver::DohFallbackResolver;
-use crate::hls_adblock::clean_playlist;
+use crate::hls_adblock::{clean_playlist, fetch_and_clean_hls_to_file};
 use crate::i18n::norm_app_lang;
-use crate::models::{LibraryItem, MetaDetail, ResumeState, RpcRequest, RpcResponse, StreamSubHint};
+use crate::models::{
+    LibraryItem, MetaDetail, ResumeState, RpcRequest, RpcResponse, StreamSubHint, StreamsResult,
+};
 use crate::skip_segments::fetch_skip_segments;
 use crate::stream_resolver::{resolve_streams, StreamQuery};
 use crate::subtitles::{fetch_subtitles, SubtitleQuery};
@@ -23,11 +27,15 @@ use crate::translator::{
     translate_subtitle_url_to_file, AiTranslatorConfig,
 };
 
+const STREAMS_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+const STREAMS_CACHE_MAX_ENTRIES: usize = 40;
+
 pub struct CoreRuntime {
     pub rt: tokio::runtime::Runtime,
     pub client: reqwest::Client,
     pub auth: AuthCloud,
     pub cache: DiskCache,
+    pub streams_cache: RwLock<HashMap<String, (i64, StreamsResult)>>,
     pub data_dir: PathBuf,
     pub low_gpu: AtomicBool,
     pub lang: RwLock<String>,
@@ -64,6 +72,7 @@ pub fn init_runtime(data_dir: PathBuf, is_low_gpu: bool) -> Result<&'static Core
         client,
         auth,
         cache,
+        streams_cache: RwLock::new(HashMap::new()),
         data_dir,
         low_gpu: AtomicBool::new(is_low_gpu),
         lang: RwLock::new("vi".to_string()),
@@ -370,6 +379,40 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             let tmdb_id = p.get("tmdbId").and_then(|v| v.as_str());
             let imdb_id = p.get("imdbId").and_then(|v| v.as_str());
             let pref = p.get("preferredGroup").and_then(|v| v.as_str());
+            let force_refresh = p
+                .get("forceRefresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let cache_key = format!("{media_type}|{id}|{video_id}|{app_lang}");
+            let now_ms = Utc::now().timestamp_millis();
+            if !force_refresh {
+                let hit = core.streams_cache.read().ok().and_then(|guard| {
+                    let (saved_at, cached) = guard.get(&cache_key)?;
+                    if (0..=STREAMS_CACHE_TTL_MS).contains(&(now_ms - *saved_at))
+                        && !cached.streams.is_empty()
+                    {
+                        Some(cached.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(mut res) = hit {
+                    if let Some(pf) = pref.filter(|s| !s.is_empty()) {
+                        for st in &mut res.streams {
+                            if st.binge_group.as_deref() == Some(pf)
+                                || st.provider.eq_ignore_ascii_case(pf)
+                            {
+                                st.score += 10_000;
+                            }
+                        }
+                        res.streams.sort_by_key(|a| std::cmp::Reverse(a.score));
+                        res.quick_pick = res.streams.first().cloned();
+                    }
+                    return ok_json(res);
+                }
+            }
+
             let addons = core.auth.addons();
             let q = StreamQuery {
                 media_type,
@@ -383,12 +426,50 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 app_lang: &app_lang,
             };
             let res = core.rt.block_on(resolve_streams(&core.client, &addons, &q));
+            if !res.streams.is_empty() {
+                if let Ok(mut guard) = core.streams_cache.write() {
+                    if guard.len() >= STREAMS_CACHE_MAX_ENTRIES && !guard.contains_key(&cache_key) {
+                        if let Some(oldest_key) = guard
+                            .iter()
+                            .min_by_key(|(_, (ts, _))| *ts)
+                            .map(|(k, _)| k.clone())
+                        {
+                            guard.remove(&oldest_key);
+                        }
+                    }
+                    guard.insert(cache_key, (now_ms, res.clone()));
+                }
+            }
             ok_json(res)
         }
         "hls_clean" => {
             let raw = p.get("playlist").and_then(|v| v.as_str()).unwrap_or("");
             let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
             ok_json(clean_playlist(raw, url))
+        }
+        "hls_prepare_clean" => {
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            if url.trim().is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu url HLS");
+            }
+            let mut headers: HashMap<String, String> = HashMap::new();
+            if let Some(obj) = p.get("headers").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        headers.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            let cache_root = core.data_dir.join("cache");
+            match core.rt.block_on(fetch_and_clean_hls_to_file(
+                &core.client,
+                url,
+                &headers,
+                &cache_root,
+            )) {
+                Ok(res) => ok_json(res),
+                Err(msg) => err_json("HLS_CLEAN_ERROR", &msg),
+            }
         }
         "subtitles_load" => {
             let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
@@ -645,6 +726,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 })
                 .unwrap_or_default();
             match core.rt.block_on(crate::torrent_engine::start_torrent(
+                &core.client,
                 &core.data_dir,
                 magnet,
                 info_hash,
@@ -654,6 +736,14 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 Ok(res) => ok_json(res),
                 Err(msg) => err_json("TORRENT_ERROR", &msg),
             }
+        }
+        #[cfg(feature = "ios-torrent")]
+        "torrent_warmup" => {
+            let dir = core.data_dir.clone();
+            core.rt.spawn(async move {
+                crate::torrent_engine::warm_up(&dir).await;
+            });
+            ok_json(json!({ "warming": true }))
         }
         #[cfg(feature = "ios-torrent")]
         "torrent_stats" => ok_json(core.rt.block_on(crate::torrent_engine::get_stats())),
@@ -684,6 +774,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 })
                 .unwrap_or_default();
             match core.rt.block_on(crate::torrent_engine::start_download(
+                &core.client,
                 &core.data_dir,
                 download_id,
                 magnet,
@@ -709,6 +800,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
         }
         #[cfg(not(feature = "ios-torrent"))]
         "torrent_start"
+        | "torrent_warmup"
         | "torrent_stats"
         | "torrent_stop"
         | "torrent_download_start"
@@ -773,6 +865,7 @@ mod tests {
             client,
             auth,
             cache,
+            streams_cache: RwLock::new(HashMap::new()),
             data_dir: tmp.clone(),
             low_gpu: AtomicBool::new(false),
             lang: RwLock::new("vi".to_string()),
@@ -948,5 +1041,154 @@ mod tests {
                 || home.top10_movies.iter().any(|c| c.id == "tt9999999"),
             "fast catalog item should be preserved"
         );
+    }
+
+    #[test]
+    fn test_streams_load_deadline_and_ram_cache() {
+        use crate::models::{AddonEntry, AddonManifest, SessionData};
+        use std::time::Instant;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .expect("rt");
+
+        let (port, server_handle) = rt.block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.contains("/slow/") {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                        }
+                        let body = r#"{"streams":[{"name":"Fast\n1080p","title":"Fast Test Stream","url":"https://cdn.example.com/ok.m3u8"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (port, handle)
+        });
+
+        let tmp = std::env::temp_dir().join("justin_core_test_streams_cache");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let session = SessionData {
+            auth_key: String::new(),
+            email: String::new(),
+            avatar: None,
+            addons: vec![
+                AddonEntry {
+                    transport_url: format!("http://127.0.0.1:{port}/fast/manifest.json"),
+                    manifest: AddonManifest {
+                        id: "fast.stream".to_string(),
+                        name: "FastStream".to_string(),
+                        resources: vec![json!("stream")],
+                        types: vec!["movie".to_string()],
+                        ..Default::default()
+                    },
+                },
+                AddonEntry {
+                    transport_url: format!("http://127.0.0.1:{port}/slow/manifest.json"),
+                    manifest: AddonManifest {
+                        id: "slow.stream".to_string(),
+                        name: "SlowStream".to_string(),
+                        resources: vec![json!("stream")],
+                        types: vec!["movie".to_string()],
+                        ..Default::default()
+                    },
+                },
+                // Mark built-in extra addons as installed so test doesn't hit external network
+                AddonEntry {
+                    transport_url: "https://torrentsdb.com/manifest.json".to_string(),
+                    manifest: AddonManifest {
+                        id: "com.torrentsdb.addon".to_string(),
+                        name: "TorrentsDB".to_string(),
+                        ..Default::default()
+                    },
+                },
+                AddonEntry {
+                    transport_url: "https://peerflix.mov/manifest.json".to_string(),
+                    manifest: AddonManifest {
+                        id: "com.keopps.peerflix".to_string(),
+                        name: "Peerflix".to_string(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            updated_at_ms: 0,
+        };
+        std::fs::write(
+            tmp.join("session.json"),
+            serde_json::to_vec(&session).expect("ser"),
+        )
+        .expect("write session");
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("client");
+        let cache = DiskCache::new(&tmp);
+        let auth = AuthCloud::new(tmp.clone(), client.clone());
+        let core = CoreRuntime {
+            rt,
+            client,
+            auth,
+            cache,
+            streams_cache: RwLock::new(HashMap::new()),
+            data_dir: tmp.clone(),
+            low_gpu: AtomicBool::new(false),
+            lang: RwLock::new("vi".to_string()),
+        };
+
+        let req = r#"{"cmd":"streams_load","payload":{"type":"movie","id":"tt0133093","videoId":"tt0133093","title":""}}"#;
+        let t1 = Instant::now();
+        let resp1 = dispatch_json(&core, req);
+        let elapsed1 = t1.elapsed();
+        println!("streams_load first (10s hung addon) elapsed: {:?}", elapsed1);
+
+        let v1: Value = serde_json::from_str(&resp1).expect("valid json 1");
+        let arr1 = v1["data"]["streams"].as_array().expect("streams array");
+        assert!(
+            arr1.iter().any(|s| s["provider"].as_str() == Some("FastStream")),
+            "expected FastStream in results: {resp1}"
+        );
+        assert!(
+            elapsed1.as_millis() < 3600,
+            "streams_load exceeded 3.6s deadline: {:?}",
+            elapsed1
+        );
+
+        let t2 = Instant::now();
+        let resp2 = dispatch_json(&core, req);
+        let elapsed2 = t2.elapsed();
+        println!("streams_load second (RAM cache) elapsed: {:?}", elapsed2);
+        let v2: Value = serde_json::from_str(&resp2).expect("valid json 2");
+        assert!(!v2["data"]["streams"].as_array().unwrap().is_empty());
+        assert!(
+            elapsed2.as_millis() < 25,
+            "streams_load cache hit took too long: {:?}",
+            elapsed2
+        );
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

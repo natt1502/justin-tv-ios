@@ -322,6 +322,7 @@ final class MPVPlayerViewController: UIViewController {
         mpv_set_option_string(ctx, "demuxer-readahead-secs", "20")
         mpv_set_option_string(ctx, "hls-bitrate", "max")
         mpv_set_option_string(ctx, "network-timeout", "15")
+        mpv_set_option_string(ctx, "demuxer-lavf-o", "protocol_whitelist=file,http,https,tcp,tls,crypto,data")
         // Keep embedded subs decoded into sub-text while hiding libass drawing (no bundled fontconfig fonts on iOS).
         mpv_set_option_string(ctx, "sid", "no")
         mpv_set_option_string(ctx, "sub-visibility", "no")

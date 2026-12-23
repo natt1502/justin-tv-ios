@@ -24,7 +24,77 @@ const OPEN_TRACKERS: &[&str] = &[
     "udp://exodus.desync.com:6969/announce",
     "udp://open.demonii.com:1337/announce",
     "http://tracker.opentrackr.org:1337/announce",
+    "https://tracker.tamersunion.org:443/announce",
+    "https://tracker.gbitt.info:443/announce",
+    "https://tracker.loligirl.cn:443/announce",
+    "https://tracker.renfei.net:443/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://tracker.leechers-paradise.org:6969/announce",
+    "udp://9.rarbg.com:2810/announce",
+    "udp://tracker.cyberia.is:6969/announce",
+    "udp://tracker.moeking.me:6969/announce",
 ];
+
+fn merge_tracker_list(trackers: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tr in trackers.iter().take(22) {
+        let t = tr.trim();
+        if !t.is_empty() && !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    }
+    for tr in OPEN_TRACKERS {
+        if !out.iter().any(|x| x == tr) {
+            out.push((*tr).to_string());
+        }
+    }
+    out
+}
+
+fn is_valid_info_hash_hex(ih: &str) -> bool {
+    ih.len() == 40 && ih.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn fetch_torrent_bytes_fast(
+    client: &reqwest::Client,
+    data_dir: &Path,
+    info_hash: &str,
+) -> Option<Vec<u8>> {
+    let ih_trim = info_hash.trim();
+    if !is_valid_info_hash_hex(ih_trim) {
+        return None;
+    }
+    let meta_dir = data_dir.join("torrent_meta");
+    let cache_path = meta_dir.join(format!("{}.torrent", ih_trim.to_ascii_lowercase()));
+    if let Ok(cached) = std::fs::read(&cache_path) {
+        if cached.len() > 32 && cached.first() == Some(&b'd') {
+            return Some(cached);
+        }
+    }
+    let url = format!("https://itorrents.org/torrent/{}.torrent", ih_trim.to_ascii_uppercase());
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/x-bittorrent, application/octet-stream, */*")
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.len() <= 32 || bytes.first() != Some(&b'd') {
+        return None;
+    }
+    let vec = bytes.to_vec();
+    let _ = std::fs::create_dir_all(&meta_dir);
+    let _ = std::fs::write(&cache_path, &vec);
+    Some(vec)
+}
+
+pub async fn warm_up(data_dir: &Path) {
+    let _ = get_or_init_manager(data_dir).await;
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -233,6 +303,7 @@ fn mime_for_name(name: &str) -> &'static str {
 }
 
 pub async fn start_torrent(
+    client: &reqwest::Client,
     data_dir: &Path,
     magnet: Option<&str>,
     info_hash: &str,
@@ -242,24 +313,54 @@ pub async fn start_torrent(
     let mgr = get_or_init_manager(data_dir).await?;
     stop_active_inner(&mgr).await;
 
-    let magnet_uri = build_magnet(info_hash, magnet, trackers)?;
+    let merged_trackers = merge_tracker_list(trackers);
+    let fast_bytes = fetch_torrent_bytes_fast(client, data_dir, info_hash).await;
     let add_opts = AddTorrentOptions {
         overwrite: true,
         only_files: requested_file_idx.map(|fi| vec![fi]),
         peer_opts: Some(PeerConnectionOptions {
-            connect_timeout: Some(Duration::from_secs(4)),
-            read_write_timeout: Some(Duration::from_secs(8)),
+            connect_timeout: Some(Duration::from_secs(3)),
+            read_write_timeout: Some(Duration::from_secs(6)),
             ..Default::default()
         }),
-        peer_limit: Some(64),
+        peer_limit: Some(150),
+        trackers: Some(merged_trackers.clone()),
         ..Default::default()
     };
 
-    let resp = mgr
-        .session
-        .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
-        .await
-        .map_err(|e| format!("Không thể thêm torrent: {e}"))?;
+    let resp = if let Some(bytes) = fast_bytes {
+        match mgr
+            .session
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
+                overwrite: true,
+                only_files: requested_file_idx.map(|fi| vec![fi]),
+                peer_opts: Some(PeerConnectionOptions {
+                    connect_timeout: Some(Duration::from_secs(3)),
+                    read_write_timeout: Some(Duration::from_secs(6)),
+                    ..Default::default()
+                }),
+                peer_limit: Some(150),
+                trackers: Some(merged_trackers.clone()),
+                ..Default::default()
+            }))
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                let magnet_uri = build_magnet(info_hash, magnet, &merged_trackers)?;
+                mgr.session
+                    .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
+                    .await
+                    .map_err(|e| format!("Không thể thêm torrent: {e}"))?
+            }
+        }
+    } else {
+        let magnet_uri = build_magnet(info_hash, magnet, &merged_trackers)?;
+        mgr.session
+            .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
+            .await
+            .map_err(|e| format!("Không thể thêm torrent: {e}"))?
+    };
 
     let (tid, handle) = match resp {
         librqbit::AddTorrentResponse::Added(id, h)
@@ -312,6 +413,7 @@ pub async fn start_torrent(
     let mime = mime_for_name(&filename);
     let ih = handle.info_hash().as_string();
 
+    let prewarm_handle = handle.clone();
     {
         let mut guard = mgr.active.lock().await;
         *guard = Some(ActiveStream {
@@ -322,6 +424,23 @@ pub async fn start_torrent(
             mime,
         });
     }
+
+    // Pre-warm head (0..64KB) and tail (MKV Cues / MP4 moov) so MPV starts faster
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(6), async move {
+            if let Ok(mut st) = prewarm_handle.stream(file_idx).await {
+                let mut buf = vec![0u8; 64 * 1024];
+                let _ = st.read(&mut buf).await;
+                if video_size > 2_097_152 {
+                    let tail_off = video_size.saturating_sub(524_288);
+                    if st.seek(SeekFrom::Start(tail_off)).await.is_ok() {
+                        let _ = st.read(&mut buf).await;
+                    }
+                }
+            }
+        })
+        .await;
+    });
 
     let safe_name: String = filename
         .rsplit(['/', '\\'])
@@ -431,6 +550,7 @@ fn sanitize_download_id(raw: &str) -> String {
 }
 
 pub async fn start_download(
+    client: &reqwest::Client,
     data_dir: &Path,
     download_id: &str,
     magnet: Option<&str>,
@@ -452,25 +572,56 @@ pub async fn start_download(
             .await;
     }
 
-    let magnet_uri = build_magnet(info_hash, magnet, trackers)?;
+    let merged_trackers = merge_tracker_list(trackers);
+    let fast_bytes = fetch_torrent_bytes_fast(client, data_dir, info_hash).await;
     let add_opts = AddTorrentOptions {
         overwrite: true,
         output_folder: Some(dest_dir.to_string_lossy().to_string()),
         only_files: requested_file_idx.map(|fi| vec![fi]),
         peer_opts: Some(PeerConnectionOptions {
-            connect_timeout: Some(Duration::from_secs(4)),
-            read_write_timeout: Some(Duration::from_secs(8)),
+            connect_timeout: Some(Duration::from_secs(3)),
+            read_write_timeout: Some(Duration::from_secs(6)),
             ..Default::default()
         }),
-        peer_limit: Some(64),
+        peer_limit: Some(150),
+        trackers: Some(merged_trackers.clone()),
         ..Default::default()
     };
 
-    let resp = mgr
-        .session
-        .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
-        .await
-        .map_err(|e| format!("Không thể thêm torrent tải offline: {e}"))?;
+    let resp = if let Some(bytes) = fast_bytes {
+        match mgr
+            .session
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(dest_dir.to_string_lossy().to_string()),
+                only_files: requested_file_idx.map(|fi| vec![fi]),
+                peer_opts: Some(PeerConnectionOptions {
+                    connect_timeout: Some(Duration::from_secs(3)),
+                    read_write_timeout: Some(Duration::from_secs(6)),
+                    ..Default::default()
+                }),
+                peer_limit: Some(150),
+                trackers: Some(merged_trackers.clone()),
+                ..Default::default()
+            }))
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                let magnet_uri = build_magnet(info_hash, magnet, &merged_trackers)?;
+                mgr.session
+                    .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
+                    .await
+                    .map_err(|e| format!("Không thể thêm torrent tải offline: {e}"))?
+            }
+        }
+    } else {
+        let magnet_uri = build_magnet(info_hash, magnet, &merged_trackers)?;
+        mgr.session
+            .add_torrent(AddTorrent::from_url(magnet_uri), Some(add_opts))
+            .await
+            .map_err(|e| format!("Không thể thêm torrent tải offline: {e}"))?
+    };
 
     let (tid, handle) = match resp {
         librqbit::AddTorrentResponse::Added(id, h)
@@ -793,5 +944,15 @@ mod tests {
         assert!(m.starts_with("magnet:?xt=urn:btih:abcdef1234567890"));
         assert!(m.contains("custom.tracker"));
         assert!(m.contains("opentrackr.org"));
+        assert!(m.contains("tamersunion.org"));
+    }
+
+    #[test]
+    fn test_merge_tracker_list_has_mixed_udp_and_https() {
+        let list = merge_tracker_list(&["udp://custom.tracker:1337/announce".to_string()]);
+        assert!(list.len() >= 18);
+        assert!(list.iter().any(|t| t.starts_with("https://")));
+        assert!(list.iter().any(|t| t.starts_with("udp://")));
+        assert!(list.contains(&"udp://custom.tracker:1337/announce".to_string()));
     }
 }
