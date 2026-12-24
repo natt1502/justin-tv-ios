@@ -50,7 +50,7 @@ struct LibraryView: View {
                                 .font(.headline.weight(.bold))
                                 .foregroundColor(.white)
                             Spacer()
-                            Text(downloads.formattedTotalStorageSize())
+                            Text(downloads.cachedStorageSizeText)
                                 .font(.caption2)
                                 .foregroundColor(palette.textSecondary)
                         }
@@ -272,7 +272,9 @@ struct LibraryView: View {
             await reload(filterType)
         }
         .onChange(of: appState.playbackRevision) { _ in
-            Task { await reload(filterType) }
+            if !filterType.isEmpty {
+                Task { await reload(filterType) }
+            }
         }
     }
 

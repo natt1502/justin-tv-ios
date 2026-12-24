@@ -388,6 +388,9 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
                 .get("forceRefresh")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            if force_refresh {
+                crate::stream_resolver::clear_addon_cooldowns();
+            }
 
             let cache_key = format!("{media_type}|{id}|{video_id}|{app_lang}");
             let now_ms = Utc::now().timestamp_millis();

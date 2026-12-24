@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -8,6 +9,41 @@ use serde_json::Value;
 use crate::i18n::{stream_best_badge, stream_instant_label, stream_seeds_label};
 use crate::models::{AddonEntry, AddonManifest, StreamItem, StreamSubHint, StreamsResult};
 use crate::text_vi::{clean_display_title, fold_vi, has_vietnamese_diacritics};
+
+const ADDON_COOLDOWN_DURATION: Duration = Duration::from_secs(600);
+static ADDON_COOLDOWN: Lazy<RwLock<HashMap<String, Instant>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
+pub fn clear_addon_cooldowns() {
+    if let Ok(mut guard) = ADDON_COOLDOWN.write() {
+        guard.clear();
+    }
+}
+
+fn is_addon_in_cooldown(transport_url: &str) -> bool {
+    let Ok(guard) = ADDON_COOLDOWN.read() else {
+        return false;
+    };
+    let Some(&until) = guard.get(transport_url) else {
+        return false;
+    };
+    Instant::now() < until
+}
+
+fn mark_addon_failed(transport_url: &str) {
+    if let Ok(mut guard) = ADDON_COOLDOWN.write() {
+        guard.insert(
+            transport_url.to_string(),
+            Instant::now() + ADDON_COOLDOWN_DURATION,
+        );
+    }
+}
+
+fn mark_addon_ok(transport_url: &str) {
+    if let Ok(mut guard) = ADDON_COOLDOWN.write() {
+        guard.remove(transport_url);
+    }
+}
 
 static RE_RES: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b(2160p|4k|1080p|720p|480p)\b").expect("res regex"));
@@ -972,6 +1008,9 @@ pub async fn resolve_streams(
         .map(|a| (a, 6u64))
         .chain(extra_addons.iter().map(|a| (a, 5u64)))
     {
+        if is_addon_in_cooldown(&addon.transport_url) {
+            continue;
+        }
         let Some(prefixes_opt) = stream_resource_info(addon, q.media_type) else {
             continue;
         };
@@ -989,19 +1028,29 @@ pub async fn resolve_streams(
             .trim_end_matches('/');
         let encoded_vid = target_vid.replace(':', "%3A");
         let url = format!("{base}/stream/{}/{encoded_vid}.json", q.media_type);
+        let transport_url = addon.transport_url.clone();
         let name = addon.manifest.name.clone();
         let c = client.clone();
         let low = q.is_low_gpu;
         let lang_owned = q.app_lang.to_string();
         join_set.spawn(async move {
             let mut items = Vec::new();
-            let Ok(resp) = c
+            let resp = match c
                 .get(&url)
                 .timeout(Duration::from_secs(timeout_s))
                 .send()
                 .await
-            else {
-                return items;
+            {
+                Ok(r) => {
+                    if r.status().is_success() {
+                        mark_addon_ok(&transport_url);
+                    }
+                    r
+                }
+                Err(_) => {
+                    mark_addon_failed(&transport_url);
+                    return items;
+                }
             };
             let Ok(json) = resp.json::<Value>().await else {
                 return items;
@@ -1455,5 +1504,20 @@ mod tests {
             match_phimapi_item(&items, &target, Some(&base), "series", 1).as_deref(),
             Some("bac-si-x")
         );
+    }
+
+    #[test]
+    fn test_addon_cooldown_skips_and_clears() {
+        let url = "https://cooldown-test.example/manifest.json";
+        clear_addon_cooldowns();
+        assert!(!is_addon_in_cooldown(url));
+        mark_addon_failed(url);
+        assert!(is_addon_in_cooldown(url));
+        mark_addon_ok(url);
+        assert!(!is_addon_in_cooldown(url));
+        mark_addon_failed(url);
+        assert!(is_addon_in_cooldown(url));
+        clear_addon_cooldowns();
+        assert!(!is_addon_in_cooldown(url));
     }
 }

@@ -65,11 +65,13 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
     static let shared = OfflineDownloadManager()
 
     @Published private(set) var items: [OfflineDownloadItem] = []
+    @Published private(set) var cachedStorageSizeText: String = "0 KB"
 
     private var bgSession: URLSession!
     private var activeDirectTasks: [Int: String] = [:]
     private var directSpeedTrackers: [String: (lastTime: TimeInterval, lastBytes: Int64)] = [:]
     private var activeSwiftTasks: [String: Task<Void, Never>] = [:]
+    private var subtitleTasks: [String: Task<Void, Never>] = [:]
     private var activeTorrentIds: Set<String> = []
 
     private let baseDir: URL
@@ -132,6 +134,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         }
         items = decoded.sorted { $0.createdAt > $1.createdAt }
         saveManifest()
+        refreshStorageSizeAsync()
     }
 
     private func saveManifest() {
@@ -297,8 +300,11 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         // Bundle vi + en subtitles in background
         let subTask = Task.detached(priority: .utility) { [weak self] in
             await self?.bundleSubtitles(downloadId: dlId, detail: detail, videoId: videoId, stream: stream)
+            await MainActor.run { [weak self] in
+                self?.subtitleTasks.removeValue(forKey: dlId)
+            }
         }
-        _ = subTask
+        subtitleTasks[dlId] = subTask
 
         switch sourceKind {
         case .direct:
@@ -319,6 +325,8 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
     }
 
     func cancelOrDelete(id: String) {
+        subtitleTasks[id]?.cancel()
+        subtitleTasks.removeValue(forKey: id)
         activeSwiftTasks[id]?.cancel()
         activeSwiftTasks.removeValue(forKey: id)
 
@@ -350,6 +358,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         items.removeAll { $0.id == id }
         saveManifest()
         updateIdleTimer()
+        refreshStorageSizeAsync()
     }
 
     func deleteAll() {
@@ -362,6 +371,33 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         items = []
         saveManifest()
         updateIdleTimer()
+        refreshStorageSizeAsync()
+    }
+
+    func refreshStorageSizeAsync() {
+        let iosDir = baseDir
+        let rustDlDir = JustinCoreBridge.shared.dataDirectoryURL.appendingPathComponent("downloads", isDirectory: true)
+        Task.detached(priority: .utility) { [weak self] in
+            let text = Self.computeDirectorySizeText(iosDir: iosDir, rustDir: rustDlDir)
+            await MainActor.run { [weak self] in
+                self?.cachedStorageSizeText = text
+            }
+        }
+    }
+
+    nonisolated private static func computeDirectorySizeText(iosDir: URL, rustDir: URL) -> String {
+        let fm = FileManager.default
+        var total: UInt64 = 0
+        for root in [iosDir, rustDir] {
+            if let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) {
+                for case let fileURL as URL in enumerator {
+                    if let vals = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), let sz = vals.fileSize {
+                        total += UInt64(max(sz, 0))
+                    }
+                }
+            }
+        }
+        return formatBytes(total)
     }
 
     func formattedTotalStorageSize() -> String {
@@ -595,6 +631,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
             }
             saveManifest()
             updateIdleTimer()
+            refreshStorageSizeAsync()
         } catch is CancellationError {
             activeSwiftTasks.removeValue(forKey: id)
             updateIdleTimer()
@@ -718,6 +755,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
                     }
                     saveManifest()
                     updateIdleTimer()
+                    refreshStorageSizeAsync()
                     return
                 }
                 updateItem(id: id) { item in
@@ -754,6 +792,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         }
         saveManifest()
         updateIdleTimer()
+        refreshStorageSizeAsync()
     }
 }
 
@@ -837,6 +876,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
                 }
                 self.saveManifest()
                 self.updateIdleTimer()
+                self.refreshStorageSizeAsync()
             } catch {
                 try? FileManager.default.removeItem(at: tmpCopy)
                 self.failItem(id: id, message: "Lỗi ghi file offline: \(error.localizedDescription)")

@@ -14,12 +14,34 @@ struct MPVTrack: Identifiable, Hashable {
     let selected: Bool
 
     var displayLabel: String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-_•·"))
+        let cleanedTitle = title.trimmingCharacters(in: trimSet)
+        let isWatermark = cleanedTitle.range(
+            of: #"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+        let safeTitle = isWatermark ? "" : cleanedTitle
+
+        let langCode = lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let localizedLang: String = {
+            guard !langCode.isEmpty, langCode != "und", langCode != "unknown" else { return "" }
+            let loc = Locale(identifier: "vi")
+            guard let name = loc.localizedString(forLanguageCode: langCode),
+                  !name.isEmpty,
+                  name.caseInsensitiveCompare(langCode) != .orderedSame,
+                  name.caseInsensitiveCompare("und") != .orderedSame else {
+                return langCode.uppercased()
+            }
+            return name.prefix(1).uppercased(with: loc) + name.dropFirst()
+        }()
+
         var parts: [String] = []
-        if !title.isEmpty {
-            parts.append(title)
-        }
-        if !lang.isEmpty && !title.lowercased().contains(lang.lowercased()) {
-            parts.append(lang.uppercased())
+        if !localizedLang.isEmpty && !safeTitle.isEmpty && !safeTitle.localizedCaseInsensitiveContains(localizedLang) {
+            parts.append("\(localizedLang) (\(safeTitle))")
+        } else if !localizedLang.isEmpty {
+            parts.append(localizedLang)
+        } else if !safeTitle.isEmpty {
+            parts.append(safeTitle)
         }
         if !codec.isEmpty {
             parts.append(codec.uppercased())
@@ -197,8 +219,13 @@ final class MPVPlayerHost: ObservableObject {
 final class MPVPlayerViewController: UIViewController {
     weak var host: MPVPlayerHost?
 
+    private static let eventQueueKey = DispatchSpecificKey<Bool>()
     private let metalLayer = MetalLayer()
-    private let eventQueue = DispatchQueue(label: "vn.justindo.mpv.events")
+    private let eventQueue: DispatchQueue = {
+        let q = DispatchQueue(label: "vn.justindo.mpv.events")
+        q.setSpecific(key: eventQueueKey, value: true)
+        return q
+    }()
     private let stateLock = NSLock()
     private var mpv: OpaquePointer?
     private var pollTimer: Timer?
@@ -206,6 +233,7 @@ final class MPVPlayerViewController: UIViewController {
     private var pendingLoad: (url: URL, headers: [String: String], startSeconds: Double)?
     private var pendingStartSec: Double = 0
     private var didSeekInitial = false
+    private var hasActiveEmbeddedSub = false
     private var isDestroyed = false
 
     override var canBecomeFirstResponder: Bool { true }
@@ -313,15 +341,15 @@ final class MPVPlayerViewController: UIViewController {
         mpv_set_option_string(ctx, "hdr-compute-peak", cfg.hdrComputePeak ? "yes" : "no")
         mpv_set_option_string(ctx, "deband", cfg.debandEnabled ? "yes" : "no")
         mpv_set_option_string(ctx, "cache", "yes")
-        mpv_set_option_string(ctx, "demuxer-max-bytes", "100MiB")
-        mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
+        mpv_set_option_string(ctx, "demuxer-max-bytes", "48MiB")
+        mpv_set_option_string(ctx, "demuxer-max-back-bytes", "24MiB")
         mpv_set_option_string(ctx, "cache-pause-initial", "no")
         mpv_set_option_string(ctx, "cache-pause-wait", "1")
         mpv_set_option_string(ctx, "demuxer-lavf-probesize", "1048576")
         mpv_set_option_string(ctx, "demuxer-lavf-analyzeduration", "1.5")
         mpv_set_option_string(ctx, "demuxer-readahead-secs", "20")
         mpv_set_option_string(ctx, "hls-bitrate", "max")
-        mpv_set_option_string(ctx, "network-timeout", "15")
+        mpv_set_option_string(ctx, "network-timeout", "20")
         mpv_set_option_string(ctx, "demuxer-lavf-o", "protocol_whitelist=file,http,https,tcp,tls,crypto,data")
         // Keep embedded subs decoded into sub-text while hiding libass drawing (no bundled fontconfig fonts on iOS).
         mpv_set_option_string(ctx, "sid", "no")
@@ -453,6 +481,14 @@ final class MPVPlayerViewController: UIViewController {
 
         pendingLoad = nil
         layoutMetalLayer()
+        let isLoopback = req.url.host == "127.0.0.1" || req.url.host == "localhost"
+        if isLoopback {
+            mpv_set_property_string(ctx, "network-timeout", "45")
+            mpv_set_property_string(ctx, "stream-lavf-o", "")
+        } else {
+            mpv_set_property_string(ctx, "network-timeout", "20")
+            mpv_set_property_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+        }
         applyHTTPHeaders(ctx, headers: req.headers)
         runCommand(ctx, args: ["loadfile", req.url.absoluteString, "replace"])
     }
@@ -619,8 +655,10 @@ final class MPVPlayerViewController: UIViewController {
         stateLock.unlock()
         guard let ctx else { return }
         if let id {
+            hasActiveEmbeddedSub = true
             mpv_set_property_string(ctx, "sid", "\(id)")
         } else {
+            hasActiveEmbeddedSub = false
             mpv_set_property_string(ctx, "sid", "no")
             DispatchQueue.main.async { [weak self] in
                 self?.host?.embeddedSubText = ""
@@ -646,6 +684,9 @@ final class MPVPlayerViewController: UIViewController {
 
         if let ctx {
             mpv_set_wakeup_callback(ctx, nil, nil)
+            if DispatchQueue.getSpecific(key: Self.eventQueueKey) == nil {
+                eventQueue.sync {}
+            }
             mpv_terminate_destroy(ctx)
         }
     }
@@ -677,21 +718,33 @@ final class MPVPlayerViewController: UIViewController {
         let isLoading = (idle && !paused && !eof) || seeking || bufferingCache
         let isPlaying = !paused && !idle && !eof
 
-        host.isBuffering = isLoading
-        host.isPlaying = isPlaying
-        if dur.isFinite && dur > 0 { host.duration = dur }
-        if cached.isFinite && cached >= 0 { host.bufferedTime = cached }
-        if pos.isFinite && pos >= 0 {
+        if host.isBuffering != isLoading {
+            host.isBuffering = isLoading
+        }
+        if host.isPlaying != isPlaying {
+            host.isPlaying = isPlaying
+        }
+        if dur.isFinite && dur > 0 && abs(host.duration - dur) >= 0.5 {
+            host.duration = dur
+        }
+        if cached.isFinite && cached >= 0 && abs(host.bufferedTime - cached) >= 0.5 {
+            host.bufferedTime = cached
+        }
+        if pos.isFinite && pos >= 0 && (abs(host.currentTime - pos) >= 0.25 || (pos == 0 && host.currentTime != 0)) {
             host.currentTime = pos
             host.onPeriodicTick?(pos, dur > 0 ? dur : host.duration)
         }
-        let rawSub = readString(ctx, "sub-text") ?? ""
-        let subTxt = rawSub
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if host.embeddedSubText != subTxt {
-            host.embeddedSubText = subTxt
+        if hasActiveEmbeddedSub {
+            let rawSub = readString(ctx, "sub-text") ?? ""
+            let subTxt = rawSub
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if host.embeddedSubText != subTxt {
+                host.embeddedSubText = subTxt
+            }
+        } else if !host.embeddedSubText.isEmpty {
+            host.embeddedSubText = ""
         }
     }
 
@@ -727,6 +780,7 @@ final class MPVPlayerViewController: UIViewController {
 
         host.audioTracks = audio
         host.embeddedSubTracks = subs
+        hasActiveEmbeddedSub = subs.contains(where: { $0.selected })
     }
 
     // MARK: - C helpers

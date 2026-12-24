@@ -46,6 +46,7 @@ struct ContentView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var selectedTab: MainTabItem = .home
+    @State private var mountedTabs: Set<MainTabItem> = [.home]
     @State private var homePath = NavigationPath()
     @State private var discoverPath = NavigationPath()
     @State private var searchPath = NavigationPath()
@@ -103,25 +104,33 @@ struct ContentView: View {
                 .allowsHitTesting(selectedTab == .home)
 
                 NavigationStack(path: $discoverPath) {
-                    DiscoverView()
+                    if mountedTabs.contains(.discover) {
+                        DiscoverView()
+                    }
                 }
                 .opacity(selectedTab == .discover ? 1 : 0)
                 .allowsHitTesting(selectedTab == .discover)
 
                 NavigationStack(path: $searchPath) {
-                    SearchView()
+                    if mountedTabs.contains(.search) {
+                        SearchView()
+                    }
                 }
                 .opacity(selectedTab == .search ? 1 : 0)
                 .allowsHitTesting(selectedTab == .search)
 
                 NavigationStack(path: $libraryPath) {
-                    LibraryView()
+                    if mountedTabs.contains(.library) {
+                        LibraryView()
+                    }
                 }
                 .opacity(selectedTab == .library ? 1 : 0)
                 .allowsHitTesting(selectedTab == .library)
 
                 NavigationStack(path: $settingsPath) {
-                    SettingsView()
+                    if mountedTabs.contains(.settings) {
+                        SettingsView()
+                    }
                 }
                 .opacity(selectedTab == .settings ? 1 : 0)
                 .allowsHitTesting(selectedTab == .settings)
@@ -139,6 +148,9 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activePathIsEmpty)
+        .onChange(of: selectedTab) { tab in
+            mountedTabs.insert(tab)
+        }
     }
 
     private func classicRoot(palette: NuvioPalette) -> some View {

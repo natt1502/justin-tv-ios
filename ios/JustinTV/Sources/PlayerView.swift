@@ -21,6 +21,9 @@ struct PlayerView: View {
     @State private var isTorrentSession = false
     @State private var torrentStatusText = ""
     @State private var torrentError: String?
+    @State private var torrentStallSeconds: Int = 0
+    @State private var lastTorrentLivePeers: Int = 0
+    @State private var lastTorrentSeenPeers: Int = 0
     @State private var isBufferingTorrent = false
     @State private var statsTask: Task<Void, Never>?
     @State private var hideControlsTask: Task<Void, Never>?
@@ -162,7 +165,19 @@ struct PlayerView: View {
     }
 
     private var displayError: String? {
-        torrentError ?? mpvHost.playbackError
+        if let te = torrentError {
+            return te
+        }
+        guard let mpvErr = mpvHost.playbackError else {
+            return nil
+        }
+        if isTorrentSession && lastTorrentLivePeers == 0 && mpvHost.currentTime < 0.5 {
+            if lastTorrentSeenPeers > 0 {
+                return "Nguồn Torrent này không có máy chia sẻ kết nối được (0 peer sống / \(lastTorrentSeenPeers) IP) — bấm Đổi nguồn để chọn KKPhim hoặc nguồn khác."
+            }
+            return "Không tìm thấy máy chia sẻ P2P cho nguồn này — bấm Đổi nguồn để chọn KKPhim hoặc nguồn khác."
+        }
+        return mpvErr
     }
 
     private var isBuffering: Bool {
@@ -234,21 +249,40 @@ struct PlayerView: View {
                 errorOverlay(err: err, palette: palette)
             } else if isBuffering {
                 VStack(spacing: 12) {
-                    if !torrentStatusText.isEmpty && settings.showStreamBadgesInPlayer {
-                        Text(torrentStatusText)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(.ultraThinMaterial)
-                            .background(Color.black.opacity(0.52))
-                            .clipShape(Capsule())
+                    VStack(spacing: 12) {
+                        if !torrentStatusText.isEmpty && settings.showStreamBadgesInPlayer {
+                            Text(torrentStatusText)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial)
+                                .background(Color.black.opacity(0.52))
+                                .clipShape(Capsule())
+                        }
+                        ProgressView()
+                            .tint(palette.accent)
+                            .scaleEffect(1.25)
                     }
-                    ProgressView()
-                        .tint(palette.accent)
-                        .scaleEffect(1.25)
+                    .allowsHitTesting(false)
+
+                    if isTorrentSession && torrentStallSeconds >= 10 {
+                        Button {
+                            showStreamSwitchSheet = true
+                        } label: {
+                            Label("P2P đang chậm · Đổi nguồn khác", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(palette.accentGradient)
+                                .clipShape(Capsule())
+                                .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                    }
                 }
-                .allowsHitTesting(false)
             }
 
             // Crisp SwiftUI Dual Sub overlay
@@ -1254,6 +1288,9 @@ struct PlayerView: View {
     private func launchCurrentPlayback(stopPreviousTorrent: Bool) {
         playbackGeneration += 1
         let gen = playbackGeneration
+        torrentStallSeconds = 0
+        lastTorrentLivePeers = 0
+        lastTorrentSeenPeers = 0
         playbackTask?.cancel()
         fallbackTask?.cancel()
         statsTask?.cancel()
@@ -1282,6 +1319,9 @@ struct PlayerView: View {
         }
         torrentError = nil
         mpvHost.playbackError = nil
+        torrentStallSeconds = 0
+        lastTorrentLivePeers = 0
+        lastTorrentSeenPeers = 0
         primaryCues = []
         secondaryCues = []
         translatedCues = []
@@ -1326,6 +1366,9 @@ struct PlayerView: View {
         currentStartPos = 0
         torrentError = nil
         mpvHost.playbackError = nil
+        torrentStallSeconds = 0
+        lastTorrentLivePeers = 0
+        lastTorrentSeenPeers = 0
         torrentStatusText = "Đang tìm nguồn cho S\(ep.season)E\(ep.episode)..."
         isBufferingTorrent = true
 
@@ -1479,16 +1522,35 @@ struct PlayerView: View {
                     let mbps = Double(st.downBytesPerSec) / 1_048_576.0
                     let count = max(st.peers, st.seeds)
                     await MainActor.run {
+                        lastTorrentLivePeers = count
+                        lastTorrentSeenPeers = st.seen
                         if st.state == "error" || (st.error?.isEmpty == false) {
                             isBufferingTorrent = false
+                            torrentStallSeconds = 0
                             torrentError = st.error ?? "Lỗi kết nối P2P."
                             statsTask?.cancel()
                             statsTask = nil
                         } else if st.state == "initializing" {
                             torrentStatusText = "Đang lấy metadata P2P..."
+                            if mpvHost.currentTime < 0.5 {
+                                torrentStallSeconds += 1
+                            }
                         } else {
-                            let speedStr = String(format: "%.1f MB/s", mbps).replacingOccurrences(of: ".", with: ",")
-                            torrentStatusText = "\(count) nguồn chia sẻ · \(speedStr)"
+                            if st.downBytesPerSec == 0 && mpvHost.currentTime < 0.5 {
+                                torrentStallSeconds += 1
+                            } else {
+                                torrentStallSeconds = 0
+                            }
+                            if count == 0 && st.seen >= 50 && torrentStallSeconds >= 10 {
+                                torrentStatusText = "Nguồn P2P không có peer sống (thấy \(st.seen) IP nhưng 0 kết nối)"
+                            } else if count == 0 && st.seen > 0 {
+                                torrentStatusText = "Đang bắt tay \(st.seen) nguồn P2P..."
+                            } else if count == 0 {
+                                torrentStatusText = "Đang tìm nguồn P2P (Tracker/DHT)..."
+                            } else {
+                                let speedStr = String(format: "%.1f MB/s", mbps).replacingOccurrences(of: ".", with: ",")
+                                torrentStatusText = "\(count) nguồn chia sẻ · \(speedStr)"
+                            }
                         }
                     }
                 }

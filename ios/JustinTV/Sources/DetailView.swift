@@ -18,6 +18,7 @@ struct DetailView: View {
     @State private var newestEpisodesFirst = false
     @State private var expandDescription = false
     @State private var libraryErrorMessage: String?
+    @State private var isVisible = false
 
     @State private var pickerTarget: StreamPickerTarget?
 
@@ -158,8 +159,12 @@ struct DetailView: View {
         .task(id: card.id) {
             await load()
         }
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
         .onChange(of: appState.playbackRevision) { _ in
-            Task { await load() }
+            if isVisible {
+                Task { await load() }
+            }
         }
         .alert("Không thể cập nhật thư viện", isPresented: Binding(
             get: { libraryErrorMessage != nil },
@@ -845,6 +850,23 @@ struct DetailView: View {
             )
             detail = d
             inLibrary = d.inLibrary
+            let (prefetchVid, _) = primaryVideoId(d)
+            let prefetchType = d.type
+            let prefetchId = d.id
+            let prefetchTitle = d.name
+            let prefetchTmdb = d.tmdbId
+            let prefetchImdb = d.imdbId
+            Task.detached(priority: .utility) {
+                var p: [String: Any] = [
+                    "type": prefetchType,
+                    "id": prefetchId,
+                    "videoId": prefetchVid,
+                    "title": prefetchTitle
+                ]
+                if let tmdb = prefetchTmdb { p["tmdbId"] = tmdb }
+                if let imdb = prefetchImdb { p["imdbId"] = imdb }
+                _ = try? await JustinCoreBridge.shared.call("streams_load", payload: p, as: StreamsResult.self)
+            }
             if let rVid = d.resume?.videoId,
                let resumeEp = d.episodes.first(where: { $0.id == rVid }) {
                 selectedSeason = resumeEp.season

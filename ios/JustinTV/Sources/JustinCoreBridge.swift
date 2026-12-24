@@ -42,8 +42,6 @@ final class JustinCoreBridge {
     private let initLock = NSLock()
     private var initialized = false
 
-    private let decoder = JSONDecoder()
-
     private init() {}
 
     var dataDirectoryURL: URL {
