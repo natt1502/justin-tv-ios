@@ -67,7 +67,10 @@ final class AppState: ObservableObject {
         do {
             let loaded = try await JustinCoreBridge.shared.call("home_load", as: HomeData.self)
             home = loaded
-            Task { await ImageLoader.shared.prefetch(home: loaded) }
+            Task {
+                await loadAddons()
+                await ImageLoader.shared.prefetch(home: loaded)
+            }
         } catch {
             if home == nil {
                 homeError = error.localizedDescription

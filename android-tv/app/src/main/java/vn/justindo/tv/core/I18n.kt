@@ -402,6 +402,20 @@ object I18n {
     fun panelEpisodesWithSource(src: String) = pick("Chọn tập · $src", "Episodes · $src", "에피소드 · $src", "エピソード · $src", "选集 · $src")
     val panelSelectSeason get() = pick("Chọn mùa phim", "Select Season", "시즌 선택", "シーズン選択", "选择季度")
     val subDelayHeading get() = pick("Chỉnh lệch phụ đề", "Subtitle Sync", "자막 싱크 조절", "字幕タイミング調整", "字幕同步微调")
+    val subAutoSyncBtn get() = pick("⚡ Tự động đồng bộ phụ đề", "⚡ Auto-sync subtitles", "⚡ 자막 자동 싱크", "⚡ 字幕を自動同期", "⚡ 自动同步字幕")
+    val subAutoSyncRunning get() = pick("⏳ Đang phân tích và tự đồng bộ phụ đề…", "⏳ Analyzing & auto-syncing subtitles…", "⏳ 자막 자동 싱크 분석 중…", "⏳ 字幕の自動同期を解析中…", "⏳ 正在分析并自动同步字幕…")
+    val subAutoSyncEmbedded get() = pick("Phụ đề nhúng trong video đã khớp sẵn 0ms", "Embedded subtitles are already synced (0ms)", "내장 자막은 이미 동기화되어 있습니다 (0ms)", "内蔵字幕はすでに同期済みです (0ms)", "内置字幕已精准同步 (0ms)")
+    fun subAutoSyncOk(delaySec: Double, speedAdjusted: Boolean): String {
+        val sign = "%+.2f s".format(delaySec)
+        return if (speedAdjusted) {
+            pick("✓ Đã đồng bộ: $sign (chỉnh FPS)", "✓ Synced: $sign (FPS adjusted)", "✓ 싱크 완료: $sign (FPS 보정)", "✓ 同期完了: $sign (FPS補正)", "✓ 已同步：$sign（已校准FPS）")
+        } else {
+            pick("✓ Đã đồng bộ: $sign", "✓ Synced: $sign", "✓ 싱크 완료: $sign", "✓ 同期完了: $sign", "✓ 已同步：$sign")
+        }
+    }
+    val subAutoSyncUnsure get() = pick("Chưa tìm được độ lệch chắc chắn — hãy chỉnh tay", "Could not find a confident offset — adjust manually", "정확한 싱크를 찾지 못했습니다 — 수동 조절하세요", "確実なズレを検出できませんでした — 手動で調整してください", "未找到可靠偏移量 — 请手动微调")
+    val subAutoSyncNoRef get() = pick("Chưa có phụ đề tham chiếu để tự đồng bộ", "No reference subtitle available for auto-sync", "자동 싱크용 참조 자막이 없습니다", "自動同期用の参照字幕がありません", "暂无可用于自动同步的参考字幕")
+    val subAutoSyncFailed get() = pick("Tự động đồng bộ phụ đề thất bại", "Subtitle auto-sync failed", "자막 자동 싱크 실패", "字幕の自動同期に失敗しました", "字幕自动同步失败")
     val subShiftEarly1s get() = pick("-1.0 s (Sớm hơn 1 giây)", "-1.0 s (Earlier)", "-1.0초 (빠르게)", "-1.0秒 (早く)", "-1.0 秒（提前）")
     val subShiftEarly25 get() = pick("-0.25 s (Sớm hơn 0.25 giây)", "-0.25 s (Earlier)", "-0.25초 (빠르게)", "-0.25秒 (早く)", "-0.25 秒（提前）")
     val subShiftReset get() = pick("Đặt lại 0 s", "Reset 0 s", "0초로 초기화", "0秒にリセット", "重置 0 秒")

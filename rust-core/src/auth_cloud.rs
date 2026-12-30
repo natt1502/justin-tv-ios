@@ -207,6 +207,17 @@ impl AuthCloud {
             .filter(|k| !k.is_empty())
     }
 
+    pub fn addons_need_refresh(&self, max_age_ms: i64) -> bool {
+        let guard = self.session.read().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = guard.as_ref() else {
+            return false;
+        };
+        if s.auth_key.is_empty() {
+            return false;
+        }
+        (Utc::now().timestamp_millis() - s.updated_at_ms).abs() > max_age_ms
+    }
+
     pub fn library_snapshot(&self) -> Vec<LibraryItem> {
         let guard = self.library.read().unwrap_or_else(|e| e.into_inner());
         guard.values().cloned().collect()
@@ -676,6 +687,7 @@ impl AuthCloud {
         let auth_key = self
             .auth_key()
             .ok_or_else(|| "Chưa đăng nhập Stremio.".to_string())?;
+        // Chỉ đẩy các addon thật trên Cloud, không tự chèn top-streaming nếu chỉ là fallback bộ nhớ
         let body = json!({
             "type": "AddonCollectionSet",
             "authKey": auth_key,

@@ -135,6 +135,7 @@ class PlayerActivity : AppCompatActivity() {
     private val offlineTranslator by lazy { OfflineSubtitleTranslator() }
     private val parsedSubTimelines = java.util.concurrent.ConcurrentHashMap<String, List<TimedDubCue>>()
     @Volatile private var subtitleDelayMs = 0L
+    @Volatile private var subSyncRunning = false
     @Volatile private var firstFrameRendered = false
     @Volatile private var currentSubStyle: SubtitleStylePrefs = SubtitleStylePrefs.DEFAULT
     private var subLayoutListener: View.OnLayoutChangeListener? = null
@@ -216,8 +217,18 @@ class PlayerActivity : AppCompatActivity() {
         pendingSeekDeltaMs = 0L
         if (!closed) player?.seekTo(target)
     }
+    private data class SubSourceMeta(
+        val id: String,
+        val url: String,
+        val lang: String,
+        val label: String,
+        val source: String,
+        val isHashMatch: Boolean,
+        val releaseHint: String?
+    )
     private val externalSubIds = HashSet<String>()
     private val externalSubMeta = HashMap<String, Pair<Int, Boolean>>()
+    private val externalSubById = LinkedHashMap<String, SubSourceMeta>()
     private var bestExternalSubId: String? = null
     private var fullSubTranslationStarted = false
     private var appliedAutoSubTier = 0
@@ -507,6 +518,7 @@ class PlayerActivity : AppCompatActivity() {
             onRefreshSources = { cb -> loadSourcesForPanel(forceRefresh = true, cb = cb) },
             onSwitchSource = { picked -> switchStreamInPlace(picked) },
             currentSourceLabel = { activeSourceLabel },
+            onAutoSyncSub = { autoSyncActiveSubtitle() },
         ) { go -> finishWith(next = go) }
         PlaybackBus.player = this
         fitControls()
@@ -533,17 +545,21 @@ class PlayerActivity : AppCompatActivity() {
         loadedSubConfigs.clear()
         subtitleSourcesMeta.clear()
         externalSubMeta.clear()
+        externalSubById.clear()
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
                 val subUrl = s.optString("url").takeIf { it.isNotEmpty() } ?: continue
                 val subLang = s.optString("lang").ifEmpty { "vie" }
                 val subLabel = s.optString("label").ifEmpty { subLang }
-                val subId = "${s.optString("source", "addon")}:$i"
+                val subSource = s.optString("source", "addon")
+                val subId = "$subSource:$i"
                 val subScore = s.optInt("score", 0)
-                val subHashMatch = s.optBoolean("hashMatch", false)
+                val subHashMatch = s.optBoolean("hashMatch", false) || s.optBoolean("isHashMatch", false)
+                val subRelHint = s.optNullableString("releaseHint")
                 externalSubIds.add(subId)
                 externalSubMeta[subId] = subScore to subHashMatch
+                externalSubById[subId] = SubSourceMeta(subId, subUrl, subLang, subLabel, subSource, subHashMatch, subRelHint)
                 subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
                 if (!defaultSubtitlesOff && s.optBoolean("start") && bestExternalSubId == null) {
                     bestExternalSubId = subId
@@ -561,6 +577,7 @@ class PlayerActivity : AppCompatActivity() {
 
         val item = MediaItem.Builder()
             .setUri(Uri.parse(url))
+            .apply { inferMediaMimeType(url)?.let { setMimeType(it) } }
             .setSubtitleConfigurations(loadedSubConfigs)
             .build()
         val startAt = stream.optLong("startMs", stream.optLong("resumeMs", 0L)).coerceAtLeast(0L)
@@ -1812,9 +1829,11 @@ class PlayerActivity : AppCompatActivity() {
             }
             if (deferredSubs.isNotEmpty() && loadedSubConfigs.isEmpty()) {
                 for ((i, s) in deferredSubs.withIndex()) {
-                    val subId = "${s.source.ifBlank { "addon" }}:$i"
+                    val subSource = s.source.ifBlank { "addon" }
+                    val subId = "$subSource:$i"
                     externalSubIds.add(subId)
                     externalSubMeta[subId] = s.score to s.isHashMatch
+                    externalSubById[subId] = SubSourceMeta(subId, s.url, s.lang, s.label, subSource, s.isHashMatch, s.releaseHint)
                     subtitleSourcesMeta += Triple(s.url, s.lang, s.label)
                     loadedSubConfigs += MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
                         .setId(subId)
@@ -1901,6 +1920,7 @@ class PlayerActivity : AppCompatActivity() {
         val newId = "addon:hot_${loadedSubConfigs.size}"
         externalSubIds.add(newId)
         externalSubMeta[newId] = 2000 to true
+        externalSubById[newId] = SubSourceMeta(newId, subUrl, subLang, subLabel, "addon", true, null)
         subtitleSourcesMeta += Triple(subUrl, subLang, subLabel)
         bestExternalSubId = newId
         appliedAutoSubTier = maxOf(appliedAutoSubTier, targetTier)
@@ -1920,6 +1940,7 @@ class PlayerActivity : AppCompatActivity() {
         val wasPlaying = exo.playWhenReady
         val newItem = MediaItem.Builder()
             .setUri(Uri.parse(streamMediaUrl))
+            .apply { inferMediaMimeType(streamMediaUrl)?.let { setMimeType(it) } }
             .setSubtitleConfigurations(loadedSubConfigs)
             .build()
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
@@ -1936,6 +1957,101 @@ class PlayerActivity : AppCompatActivity() {
             seekFlash.visibility = View.VISIBLE
             handler.removeCallbacks(hideFlash)
             handler.postDelayed(hideFlash, 3000L)
+        }
+    }
+
+    private fun autoSyncActiveSubtitle() {
+        val exo = player ?: return
+        if (subSyncRunning) {
+            showFlashBanner(I18n.subAutoSyncRunning, 2000L)
+            return
+        }
+        val selectedFmt = exo.currentTracks.groups
+            .asSequence()
+            .filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).asSequence().filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it) } }
+            .firstOrNull()
+        if (selectedFmt == null) {
+            showFlashBanner(I18n.subAutoSyncNoRef, 2500L)
+            return
+        }
+        if (!isExternalFormat(selectedFmt)) {
+            showFlashBanner(I18n.subAutoSyncEmbedded, 2800L)
+            return
+        }
+        val activeMeta = selectedFmt.id?.let { externalSubById[it] }
+            ?: externalSubById.values.firstOrNull {
+                it.label == selectedFmt.label || (selectedFmt.language != null && it.lang.equals(selectedFmt.language, ignoreCase = true))
+            }
+        if (activeMeta == null) {
+            showFlashBanner(I18n.subAutoSyncNoRef, 2500L)
+            return
+        }
+
+        val candidates = externalSubById.values
+            .filter { it.url != activeMeta.url }
+            .map { meta ->
+                JSONObject()
+                    .put("url", meta.url)
+                    .put("lang", meta.lang)
+                    .put("source", meta.source)
+                    .put("isHashMatch", meta.isHashMatch)
+                    .put("label", meta.label)
+                    .apply { if (!meta.releaseHint.isNullOrBlank()) put("releaseHint", meta.releaseHint) }
+            }
+        val playheadSec = (exo.currentPosition.coerceAtLeast(0L)) / 1000.0
+        val filename = if (::streamPayload.isInitialized) streamPayload.optNullableString("filename") else null
+        val imdbId = if (::streamPayload.isInitialized) streamPayload.optNullableString("imdbId") else null
+        val videoFps = exo.videoFormat?.frameRate?.toDouble()?.takeIf { it > 10.0 }
+        val outPath = java.io.File(cacheDir, "subsync_${System.currentTimeMillis()}.srt").absolutePath
+
+        subSyncRunning = true
+        showFlashBanner(I18n.subAutoSyncRunning, 6000L)
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = runCatching {
+                JustinCore.autoSyncSubtitle(
+                    currentUrl = activeMeta.url,
+                    currentLang = activeMeta.lang,
+                    playheadSec = playheadSec,
+                    filename = filename,
+                    videoFps = videoFps,
+                    outPath = outPath,
+                    candidates = candidates,
+                    mediaType = watchMetaType,
+                    videoId = watchVideoId.ifBlank { watchMetaId },
+                    imdbId = imdbId
+                )
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                subSyncRunning = false
+                if (closed || isFinishing || isDestroyed) return@withContext
+                val p = player ?: return@withContext
+                val sync = res.getOrNull()
+                if (sync == null) {
+                    showFlashBanner(I18n.subAutoSyncFailed, 3000L)
+                    return@withContext
+                }
+                when (sync.status) {
+                    "ok" -> {
+                        if (sync.speedAdjusted && !sync.syncedPath.isNullOrBlank()) {
+                            hotReloadSubtitle(
+                                subUrl = java.io.File(sync.syncedPath).toURI().toString(),
+                                subLang = activeMeta.lang,
+                                subLabel = "${activeMeta.label} · Sync",
+                                toastMsg = I18n.subAutoSyncOk(sync.delaySec, true),
+                                targetTier = 54
+                            )
+                        } else {
+                            subtitleDelayMs = Math.round(sync.delaySec * 1000.0)
+                            p.seekTo(p.currentPosition)
+                            showFlashBanner(I18n.subAutoSyncOk(sync.delaySec, false), 3500L)
+                        }
+                    }
+                    "no_ref" -> showFlashBanner(I18n.subAutoSyncNoRef, 3000L)
+                    "unsure" -> showFlashBanner(I18n.subAutoSyncUnsure, 3500L)
+                    else -> showFlashBanner(I18n.subAutoSyncFailed, 3000L)
+                }
+            }
         }
     }
 
@@ -2052,6 +2168,14 @@ class PlayerActivity : AppCompatActivity() {
             isExternal && isTranslatableText -> 10 to true
             else -> 0 to false
         }
+        internal fun inferMediaMimeType(url: String): String? {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            return when {
+                path.endsWith(".m3u8") || path.endsWith("/m3u8") -> MimeTypes.APPLICATION_M3U8
+                else -> null
+            }
+        }
+
         fun isExternalFormat(fmt: androidx.media3.common.Format): Boolean =
             (fmt.roleFlags and ROLE_FLAG_EXTERNAL_SUB) != 0 ||
             fmt.id?.let { it.startsWith("ext-sub:") || it.startsWith("addon:") || it.startsWith("stream:") } == true
@@ -2148,6 +2272,7 @@ class PlayerActivity : AppCompatActivity() {
                 subtitleSourcesMeta.clear()
                 externalSubIds.clear()
                 externalSubMeta.clear()
+                externalSubById.clear()
             } else {
                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -2157,6 +2282,7 @@ class PlayerActivity : AppCompatActivity() {
             val item = MediaItem.Builder()
                 .setUri(streamMediaUrl)
                 .apply {
+                    inferMediaMimeType(streamMediaUrl)?.let { setMimeType(it) }
                     if (!turnOffSubs && loadedSubConfigs.isNotEmpty()) {
                         setSubtitleConfigurations(loadedSubConfigs)
                     }

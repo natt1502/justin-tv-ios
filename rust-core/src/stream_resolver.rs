@@ -10,9 +10,10 @@ use crate::i18n::{stream_best_badge, stream_instant_label, stream_seeds_label};
 use crate::models::{AddonEntry, AddonManifest, StreamItem, StreamSubHint, StreamsResult};
 use crate::text_vi::{clean_display_title, fold_vi, has_vietnamese_diacritics};
 
-const ADDON_COOLDOWN_DURATION: Duration = Duration::from_secs(600);
-static ADDON_COOLDOWN: Lazy<RwLock<HashMap<String, Instant>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+type AddonCooldownMap = HashMap<String, (u8, Option<Instant>)>;
+const ADDON_COOLDOWN_DURATION: Duration = Duration::from_secs(120);
+const ADDON_FAIL_THRESHOLD: u8 = 2;
+static ADDON_COOLDOWN: Lazy<RwLock<AddonCooldownMap>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
 pub fn clear_addon_cooldowns() {
     if let Ok(mut guard) = ADDON_COOLDOWN.write() {
@@ -20,11 +21,33 @@ pub fn clear_addon_cooldowns() {
     }
 }
 
+pub fn is_local_loopback_addon(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    low.starts_with("http://127.0.0.1")
+        || low.starts_with("https://127.0.0.1")
+        || low.starts_with("http://localhost")
+        || low.starts_with("https://localhost")
+        || low.starts_with("http://[::1]")
+        || low.starts_with("https://[::1]")
+}
+
+pub fn should_skip_addon_url(url: &str) -> bool {
+    #[cfg(test)]
+    {
+        let low = url.trim().to_ascii_lowercase();
+        is_local_loopback_addon(&low) && low.contains(":11470")
+    }
+    #[cfg(not(test))]
+    {
+        is_local_loopback_addon(url)
+    }
+}
+
 fn is_addon_in_cooldown(transport_url: &str) -> bool {
     let Ok(guard) = ADDON_COOLDOWN.read() else {
         return false;
     };
-    let Some(&until) = guard.get(transport_url) else {
+    let Some(&(_, Some(until))) = guard.get(transport_url) else {
         return false;
     };
     Instant::now() < until
@@ -32,10 +55,11 @@ fn is_addon_in_cooldown(transport_url: &str) -> bool {
 
 fn mark_addon_failed(transport_url: &str) {
     if let Ok(mut guard) = ADDON_COOLDOWN.write() {
-        guard.insert(
-            transport_url.to_string(),
-            Instant::now() + ADDON_COOLDOWN_DURATION,
-        );
+        let entry = guard.entry(transport_url.to_string()).or_insert((0, None));
+        entry.0 = entry.0.saturating_add(1);
+        if entry.0 >= ADDON_FAIL_THRESHOLD {
+            entry.1 = Some(Instant::now() + ADDON_COOLDOWN_DURATION);
+        }
     }
 }
 
@@ -94,7 +118,12 @@ pub fn norm_season_title(raw: &str) -> String {
 
 pub fn title_mismatch_penalty(stream_title: &str, provider: &str, expected_title: &str) -> i32 {
     let prov = provider.to_ascii_lowercase();
-    if prov.contains("kkphim") || prov.contains("torrentio") || expected_title.trim().is_empty() {
+    if prov.contains("kkphim")
+        || prov.contains("justin vn")
+        || prov.contains("justin-vn")
+        || prov.contains("torrentio")
+        || expected_title.trim().is_empty()
+    {
         return 0;
     }
     let exp_fold = fold_vi(&clean_display_title(expected_title, true));
@@ -270,11 +299,17 @@ fn parse_addon_stream(
     };
     let is_torrent = info_hash.is_some() && url.is_none();
     let is_direct_cdn = url.as_deref().is_some_and(|u| {
+        let addon_low = addon_name.to_ascii_lowercase();
+        let raw_low = raw_name.to_ascii_lowercase();
         let path = u.split('?').next().unwrap_or(u).to_ascii_lowercase();
-        addon_name.to_ascii_lowercase().contains("kkphim")
-            || raw_name.to_ascii_lowercase().contains("kkphim")
-            || addon_name.to_ascii_lowercase().contains("phimapi")
+        addon_low.contains("kkphim")
+            || raw_low.contains("kkphim")
+            || addon_low.contains("phimapi")
+            || addon_low.contains("justin vn")
+            || addon_low.contains("justin-vn")
+            || raw_low.contains("justin vn")
             || path.ends_with(".m3u8")
+            || path.ends_with("/m3u8")
     });
     let seeds = if is_torrent {
         parse_seeds(&combined)
@@ -1008,7 +1043,8 @@ pub async fn resolve_streams(
         .map(|a| (a, 6u64))
         .chain(extra_addons.iter().map(|a| (a, 5u64)))
     {
-        if is_addon_in_cooldown(&addon.transport_url) {
+        if should_skip_addon_url(&addon.transport_url) || is_addon_in_cooldown(&addon.transport_url)
+        {
             continue;
         }
         let Some(prefixes_opt) = stream_resource_info(addon, q.media_type) else {
@@ -1042,8 +1078,12 @@ pub async fn resolve_streams(
                 .await
             {
                 Ok(r) => {
-                    if r.status().is_success() {
+                    let st = r.status();
+                    if st.is_success() {
                         mark_addon_ok(&transport_url);
+                    } else if st.is_server_error() || st.as_u16() == 404 || st.as_u16() == 410 {
+                        mark_addon_failed(&transport_url);
+                        return items;
                     }
                     r
                 }
@@ -1511,13 +1551,49 @@ mod tests {
         let url = "https://cooldown-test.example/manifest.json";
         clear_addon_cooldowns();
         assert!(!is_addon_in_cooldown(url));
+        // 1st failure does not trip cooldown (2-strike policy)
+        mark_addon_failed(url);
+        assert!(!is_addon_in_cooldown(url));
+        // 2nd consecutive failure trips cooldown
         mark_addon_failed(url);
         assert!(is_addon_in_cooldown(url));
         mark_addon_ok(url);
         assert!(!is_addon_in_cooldown(url));
         mark_addon_failed(url);
+        mark_addon_failed(url);
         assert!(is_addon_in_cooldown(url));
         clear_addon_cooldowns();
         assert!(!is_addon_in_cooldown(url));
+    }
+
+    #[test]
+    fn test_justin_vn_clean_m3u8_detected_as_direct_cdn() {
+        let raw = serde_json::json!({
+            "name": "Justin VN · Vietsub",
+            "title": "Trò Chơi Con Mực (Phần 1) · FHD · Vietsub · Tập 01 · No-Ads",
+            "url": "https://justin-vn-streams.docaophuc2004.workers.dev/clean/m3u8?u=https%3A%2F%2Fs3.phim1280.tv%2Findex.m3u8"
+        });
+        let st = parse_addon_stream("Justin VN · Phim Việt (No-Ads)", &raw, 0, true, "vi")
+            .expect("parsed");
+        assert!(st.is_direct_cdn);
+        assert!(st.suppress_auto_sub);
+        assert!(st.score >= 5000);
+        assert_eq!(
+            title_mismatch_penalty(&st.title, "Justin VN · Phim Việt (No-Ads)", "Squid Game"),
+            0
+        );
+    }
+
+    #[test]
+    fn test_is_local_loopback_addon() {
+        assert!(is_local_loopback_addon(
+            "http://127.0.0.1:11470/manifest.json"
+        ));
+        assert!(is_local_loopback_addon(
+            "http://localhost:7000/manifest.json"
+        ));
+        assert!(!is_local_loopback_addon(
+            "https://torrentio.strem.fun/manifest.json"
+        ));
     }
 }

@@ -357,6 +357,17 @@ struct SubTranslateResponse: Decodable {
     let engine: String?
 }
 
+struct SubAutoSyncResponse: Decodable {
+    let status: String
+    let delaySec: Double
+    let scale: Double
+    let score: Double
+    let byWords: Bool
+    let speedAdjusted: Bool
+    let referenceLabel: String?
+    let syncedPath: String?
+}
+
 struct AISubTestResponse: Decodable {
     let ok: Bool
     let provider: String?

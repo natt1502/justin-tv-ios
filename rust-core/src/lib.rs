@@ -11,6 +11,7 @@ pub mod models;
 pub mod runtime;
 pub mod skip_segments;
 pub mod stream_resolver;
+pub mod subsync;
 pub mod subtitles;
 pub mod text_vi;
 #[cfg(feature = "ios-torrent")]

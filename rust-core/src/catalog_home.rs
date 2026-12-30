@@ -447,6 +447,100 @@ pub fn refresh_home_user_sections(
     home.my_list = build_my_list(&library, is_low_gpu, app_lang);
 }
 
+pub fn select_home_catalog_targets(
+    addons: &[AddonEntry],
+    max_total: usize,
+    per_addon_first_pass: usize,
+) -> Vec<(AddonEntry, String, String, String)> {
+    let mut pools: Vec<Vec<(AddonEntry, String, String, String)>> = Vec::new();
+    for addon in addons {
+        if crate::stream_resolver::should_skip_addon_url(&addon.transport_url) {
+            continue;
+        }
+        let mut pool = Vec::new();
+        for cat in &addon.manifest.catalogs {
+            if cat.extra.iter().any(|e| e.is_required == Some(true)) {
+                continue;
+            }
+            pool.push((
+                addon.clone(),
+                cat.media_type.clone(),
+                cat.id.clone(),
+                cat.name.clone().unwrap_or_else(|| cat.id.clone()),
+            ));
+        }
+        if !pool.is_empty() {
+            pools.push(pool);
+        }
+    }
+
+    let mut targets = Vec::new();
+    // Pass 1: round-robin up to `per_addon_first_pass` per addon so TMDB doesn't starve other catalogs
+    let mut cursors = vec![0usize; pools.len()];
+    for (p_idx, pool) in pools.iter().enumerate() {
+        let take = pool.len().min(per_addon_first_pass);
+        for item in pool.iter().take(take) {
+            if targets.len() >= max_total {
+                return targets;
+            }
+            targets.push(item.clone());
+        }
+        cursors[p_idx] = take;
+    }
+    // Pass 2: fill remaining slots
+    for (p_idx, pool) in pools.iter().enumerate() {
+        for item in pool.iter().skip(cursors[p_idx]) {
+            if targets.len() >= max_total {
+                return targets;
+            }
+            targets.push(item.clone());
+        }
+    }
+    targets
+}
+
+pub fn supports_meta(addon: &AddonEntry, media_type: &str, id: &str) -> bool {
+    if crate::stream_resolver::should_skip_addon_url(&addon.transport_url) {
+        return false;
+    }
+    addon.manifest.resources.iter().any(|r| match r {
+        Value::String(s) if s == "meta" => {
+            let type_ok = addon.manifest.types.is_empty()
+                || addon.manifest.types.iter().any(|t| t == media_type);
+            let prefix_ok = match &addon.manifest.id_prefixes {
+                Some(ps) if !ps.is_empty() => ps.iter().any(|p| id.starts_with(p.as_str())),
+                _ => true,
+            };
+            type_ok && prefix_ok
+        }
+        Value::Object(map) if map.get("name").and_then(|v| v.as_str()) == Some("meta") => {
+            let types_ok = match map.get("types").and_then(|v| v.as_array()) {
+                Some(arr) if !arr.is_empty() => arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .any(|t| t == media_type),
+                _ => {
+                    addon.manifest.types.is_empty()
+                        || addon.manifest.types.iter().any(|t| t == media_type)
+                }
+            };
+            let prefix_ok = match map
+                .get("idPrefixes")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
+            {
+                Some(ps) if !ps.is_empty() => ps.iter().any(|p| id.starts_with(*p)),
+                _ => match &addon.manifest.id_prefixes {
+                    Some(ps) if !ps.is_empty() => ps.iter().any(|p| id.starts_with(p.as_str())),
+                    _ => true,
+                },
+            };
+            types_ok && prefix_ok
+        }
+        _ => false,
+    })
+}
+
 pub async fn load_home(
     client: &reqwest::Client,
     auth: &AuthCloud,
@@ -456,27 +550,7 @@ pub async fn load_home(
     let addons = auth.addons();
     let pull_lib_fut = tokio::time::timeout(Duration::from_millis(2500), auth.pull_library());
 
-    let mut targets: Vec<(AddonEntry, String, String, String)> = Vec::new();
-    for addon in &addons {
-        for cat in &addon.manifest.catalogs {
-            let needs_required = cat.extra.iter().any(|e| e.is_required == Some(true));
-            if needs_required {
-                continue;
-            }
-            targets.push((
-                addon.clone(),
-                cat.media_type.clone(),
-                cat.id.clone(),
-                cat.name.clone().unwrap_or_else(|| cat.id.clone()),
-            ));
-            if targets.len() >= 16 {
-                break;
-            }
-        }
-        if targets.len() >= 16 {
-            break;
-        }
-    }
+    let mut targets = select_home_catalog_targets(&addons, 16, 3);
 
     if targets.is_empty() {
         let fallback_entry = AddonEntry {
@@ -893,6 +967,9 @@ pub async fn load_detail(
         candidate_bases.push(CINEMETA_BASE.to_string());
     }
     for a in &addons {
+        if !supports_meta(a, media_type, id) {
+            continue;
+        }
         let s = format!("{} {}", a.manifest.id, a.transport_url).to_ascii_lowercase();
         let matches = (id.starts_with("tmdb:") && s.contains("tmdb"))
             || (id.starts_with("tt") && (s.contains("tmdb") || s.contains("cinemeta")))
@@ -1149,6 +1226,9 @@ pub fn select_search_targets(
     let mut ranked: Vec<(u8, String, String, String)> = Vec::new();
     let is_vi = norm_app_lang(app_lang) == "vi";
     for addon in addons {
+        if crate::stream_resolver::should_skip_addon_url(&addon.transport_url) {
+            continue;
+        }
         let hay = format!("{} {}", addon.manifest.id, addon.manifest.name).to_ascii_lowercase();
         let priority = if is_vi
             && (hay.contains("tmdb") || hay.contains("kkphim") || hay.contains("phimapi"))
@@ -1273,6 +1353,9 @@ pub async fn discover_catalog(
 ) -> Value {
     let mut cats = Vec::new();
     for addon in auth.addons() {
+        if crate::stream_resolver::should_skip_addon_url(&addon.transport_url) {
+            continue;
+        }
         for cat in addon.manifest.catalogs {
             if cat.extra.iter().any(|e| e.is_required == Some(true)) {
                 continue;
@@ -1842,5 +1925,77 @@ mod tests {
             "poster": "https://example.com/poster.jpg"
         });
         assert!(parse_meta_card(&real, false, false, "vi").is_some());
+    }
+
+    #[test]
+    fn test_select_home_catalog_targets_round_robins_past_tmdb() {
+        let mk_cat = |id: &str| crate::models::CatalogDescriptor {
+            media_type: "movie".to_string(),
+            id: id.to_string(),
+            name: Some(id.to_string()),
+            extra: Vec::new(),
+        };
+        let addons = vec![
+            AddonEntry {
+                transport_url: "https://tmdb.example/manifest.json".to_string(),
+                manifest: crate::models::AddonManifest {
+                    id: "tmdb-addon".to_string(),
+                    name: "TMDB".to_string(),
+                    catalogs: (0..12).map(|i| mk_cat(&format!("tmdb_{i}"))).collect(),
+                    ..Default::default()
+                },
+            },
+            AddonEntry {
+                transport_url: "https://kdrama.example/manifest.json".to_string(),
+                manifest: crate::models::AddonManifest {
+                    id: "kdrama".to_string(),
+                    name: "K-Drama".to_string(),
+                    catalogs: vec![mk_cat("kd_1"), mk_cat("kd_2")],
+                    ..Default::default()
+                },
+            },
+            AddonEntry {
+                transport_url: "http://127.0.0.1:11470/manifest.json".to_string(),
+                manifest: crate::models::AddonManifest {
+                    id: "local".to_string(),
+                    name: "Local".to_string(),
+                    catalogs: vec![mk_cat("local_1")],
+                    ..Default::default()
+                },
+            },
+        ];
+        let picked = select_home_catalog_targets(&addons, 16, 3);
+        assert!(picked.iter().any(|(a, _, _, _)| a.manifest.id == "kdrama"));
+        assert!(!picked.iter().any(|(a, _, _, _)| a.manifest.id == "local"));
+        assert_eq!(picked.len(), 14);
+    }
+
+    #[test]
+    fn test_supports_meta_checks_resources_and_prefixes() {
+        let stream_only = AddonEntry {
+            transport_url: "https://stream.example/manifest.json".to_string(),
+            manifest: crate::models::AddonManifest {
+                id: "stream-only".to_string(),
+                resources: vec![serde_json::json!("stream")],
+                types: vec!["movie".to_string()],
+                ..Default::default()
+            },
+        };
+        assert!(!supports_meta(&stream_only, "movie", "tt12345"));
+
+        let meta_tt = AddonEntry {
+            transport_url: "https://meta.example/manifest.json".to_string(),
+            manifest: crate::models::AddonManifest {
+                id: "meta-tt".to_string(),
+                resources: vec![serde_json::json!({
+                    "name": "meta",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tt"]
+                })],
+                ..Default::default()
+            },
+        };
+        assert!(supports_meta(&meta_tt, "movie", "tt12345"));
+        assert!(!supports_meta(&meta_tt, "movie", "tmdb:123"));
     }
 }

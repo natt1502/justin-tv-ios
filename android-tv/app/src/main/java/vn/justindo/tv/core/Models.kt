@@ -522,3 +522,27 @@ data class SubtitleStylePrefs(
         }
     }
 }
+
+data class SubAutoSyncResult(
+    val status: String,
+    val delaySec: Double,
+    val scale: Double,
+    val score: Double,
+    val byWords: Boolean,
+    val speedAdjusted: Boolean,
+    val referenceLabel: String?,
+    val syncedPath: String?
+) {
+    companion object {
+        fun fromJson(o: JSONObject): SubAutoSyncResult = SubAutoSyncResult(
+            status = o.optSafeString("status", "unsure"),
+            delaySec = o.optDouble("delaySec", 0.0),
+            scale = o.optDouble("scale", 1.0),
+            score = o.optDouble("score", 0.0),
+            byWords = o.optBoolean("byWords", false),
+            speedAdjusted = o.optBoolean("speedAdjusted", false),
+            referenceLabel = o.optNullableString("referenceLabel"),
+            syncedPath = o.optNullableString("syncedPath")
+        )
+    }
+}

@@ -81,6 +81,7 @@ class PlayerControls(
     private val onRefreshSources: (((List<vn.justindo.tv.core.StreamItem>, String?) -> Unit) -> Unit)? = null,
     private val onSwitchSource: ((vn.justindo.tv.core.StreamItem) -> Unit)? = null,
     private val currentSourceLabel: (() -> String) = { sourceLabel },
+    private val onAutoSyncSub: (() -> Unit)? = null,
     private val leave: (Boolean) -> Unit,
 ) : Controls {
     private val root: View = activity.findViewById(R.id.controls)
@@ -493,6 +494,9 @@ class PlayerControls(
             heading(I18n.subDelayHeading)
             val shown = { ms: Long -> panelTitle.text = if (ms == 0L) I18n.panelSubtitles else "${I18n.panelSubtitles} · %+.2f s".format(ms / 1000f) }
             shown(subtitleDelay(0))
+            if (onAutoSyncSub != null) {
+                row(I18n.subAutoSyncBtn, false) { onAutoSyncSub.invoke() }
+            }
             row(I18n.subShiftEarly1s, false, keepOpen = true) { shown(subtitleDelay(-1000)) }
             row(I18n.subShiftEarly25, false, keepOpen = true) { shown(subtitleDelay(-250)) }
             row(I18n.subShiftReset, false, keepOpen = true) { shown(subtitleDelay(-subtitleDelay(0))) }

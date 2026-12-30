@@ -926,4 +926,39 @@ class JustinJsonContractTest {
             )
         )
     }
+
+    @Test
+    fun testSubAutoSyncResultAndInferMediaMimeType() {
+        val json = JSONObject(
+            """
+            {
+              "status": "ok",
+              "delaySec": -2.45,
+              "scale": 1.0427,
+              "score": 0.82,
+              "byWords": false,
+              "speedAdjusted": true,
+              "referenceLabel": "English · OpenSubtitles PRO",
+              "syncedPath": "/data/cache/subsync_123.srt"
+            }
+            """.trimIndent()
+        )
+        val parsed = vn.justindo.tv.core.SubAutoSyncResult.fromJson(json)
+        assertEquals("ok", parsed.status)
+        assertEquals(-2.45, parsed.delaySec, 0.001)
+        assertTrue(parsed.speedAdjusted)
+        assertEquals("/data/cache/subsync_123.srt", parsed.syncedPath)
+
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            vn.justindo.tv.player.PlayerActivity.inferMediaMimeType("https://justin-vn-streams.docaophuc2004.workers.dev/clean/m3u8?u=https%3A%2F%2Fcdn.example%2Findex.m3u8")
+        )
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            vn.justindo.tv.player.PlayerActivity.inferMediaMimeType("https://cdn.example/master.m3u8?token=1")
+        )
+        assertNull(
+            vn.justindo.tv.player.PlayerActivity.inferMediaMimeType("https://cdn.example/movie.mp4")
+        )
+    }
 }

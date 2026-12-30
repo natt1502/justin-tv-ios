@@ -68,9 +68,12 @@ struct PlayerView: View {
     @State private var secondarySubtitle: SubtitleItem?
     @State private var selectedEmbeddedSubId: Int?
     @State private var primaryCues: [SubtitleCue] = []
+    @State private var basePrimaryCues: [SubtitleCue] = []
     @State private var secondaryCues: [SubtitleCue] = []
     @State private var translatedCues: [SubtitleCue] = []
+    @State private var baseTranslatedCues: [SubtitleCue] = []
     @State private var isTranslatingSub = false
+    @State private var isSyncingSub = false
     @State private var subtitleStatusMessage = ""
 
     // Sheets
@@ -495,10 +498,15 @@ struct PlayerView: View {
                 selected: $selectedSubtitle,
                 secondary: $secondarySubtitle,
                 isTranslating: isTranslatingSub,
+                isSyncing: isSyncingSub,
+                canAutoSync: selectedSubtitle != nil && !primaryCues.isEmpty,
                 statusMessage: subtitleStatusMessage,
                 onDelayChanged: { newDelay in
                     settings.subDelaySec = newDelay
                     mpvHost.setSubDelay(newDelay)
+                },
+                onAutoSync: {
+                    Task { await runAutoSyncSubtitle() }
                 },
                 onSelectEmbedded: { trackId in
                     selectedEmbeddedSubId = trackId
@@ -506,8 +514,10 @@ struct PlayerView: View {
                         selectedSubtitle = nil
                         secondarySubtitle = nil
                         primaryCues = []
+                        basePrimaryCues = []
                         secondaryCues = []
                         translatedCues = []
+                        baseTranslatedCues = []
                         subtitleStatusMessage = "Đang dùng phụ đề nhúng trong video (MKV)"
                     }
                     mpvHost.selectEmbeddedSubtitle(trackId)
@@ -544,8 +554,10 @@ struct PlayerView: View {
                             selectedSubtitle = nil
                             secondarySubtitle = nil
                             primaryCues = []
+                            basePrimaryCues = []
                             secondaryCues = []
                             translatedCues = []
+                            baseTranslatedCues = []
                             subtitleStatusMessage = "Đã tắt phụ đề"
                         } else if let current = selectedSubtitle {
                             _ = await applySubtitle(current, autoPairSecondary: true)
@@ -1819,7 +1831,9 @@ struct PlayerView: View {
     private func applySubtitle(_ item: SubtitleItem?, autoPairSecondary: Bool = true) async -> Bool {
         guard let item = item else {
             primaryCues = []
+            basePrimaryCues = []
             translatedCues = []
+            baseTranslatedCues = []
             secondarySubtitle = nil
             secondaryCues = []
             subtitleStatusMessage = "Đã tắt phụ đề"
@@ -1829,7 +1843,9 @@ struct PlayerView: View {
             let raw = try await SubtitleEngine.download(urlString: item.url)
             let parsed = SubtitleEngine.parse(content: raw)
             primaryCues = parsed
+            basePrimaryCues = parsed
             translatedCues = []
+            baseTranslatedCues = []
 
             if parsed.isEmpty {
                 subtitleStatusMessage = "File phụ đề rỗng hoặc sai định dạng — thử nguồn khác"
@@ -1876,6 +1892,7 @@ struct PlayerView: View {
                     )
                     if !result.cues.isEmpty {
                         translatedCues = result.cues
+                        baseTranslatedCues = result.cues
                         if result.engine == "llm" {
                             subtitleStatusMessage = "Đã dịch AI ngữ cảnh (\(result.cues.count) dòng)"
                         } else {
@@ -1909,9 +1926,50 @@ struct PlayerView: View {
             return true
         } catch {
             primaryCues = []
+            basePrimaryCues = []
             translatedCues = []
+            baseTranslatedCues = []
             subtitleStatusMessage = "Không tải được phụ đề này — thử nguồn khác"
             return false
+        }
+    }
+
+    private func runAutoSyncSubtitle() async {
+        guard !isSyncingSub, let active = selectedSubtitle else { return }
+        isSyncingSub = true
+        subtitleStatusMessage = "Đang phân tích & tự đồng bộ phụ đề..."
+        defer { isSyncingSub = false }
+        do {
+            let res = try await SubtitleEngine.autoSyncSubtitle(
+                currentUrl: active.url,
+                currentLang: active.lang,
+                playheadSec: mpvHost.currentTime,
+                filename: resolvedFilename ?? currentStream.filename,
+                candidates: subtitles.filter { $0.url != active.url },
+                mediaType: request.meta.type,
+                videoId: currentVideoId,
+                imdbId: request.meta.imdbId
+            )
+            switch res.status {
+            case "ok":
+                let srcPrimary = basePrimaryCues.isEmpty ? primaryCues : basePrimaryCues
+                primaryCues = SubtitleEngine.applyTimingTransform(cues: srcPrimary, scale: res.scale, delaySec: res.delaySec)
+                if !baseTranslatedCues.isEmpty {
+                    translatedCues = SubtitleEngine.applyTimingTransform(cues: baseTranslatedCues, scale: res.scale, delaySec: res.delaySec)
+                }
+                let fpsNote = res.speedAdjusted ? " (chỉnh FPS)" : ""
+                let msg = String(format: "✓ Tự đồng bộ: %+.2f giây%@", res.delaySec, fpsNote)
+                subtitleStatusMessage = msg
+                showToast(msg)
+            case "no_ref":
+                subtitleStatusMessage = "Chưa có phụ đề tham chiếu để tự đồng bộ"
+            case "unsure":
+                subtitleStatusMessage = "Chưa tìm được độ lệch chắc chắn — hãy chỉnh tay"
+            default:
+                subtitleStatusMessage = "Không đọc được phụ đề để đồng bộ"
+            }
+        } catch {
+            subtitleStatusMessage = "Lỗi tự đồng bộ: \(error.localizedDescription)"
         }
     }
 
@@ -2339,8 +2397,11 @@ private struct SubtitleSettingsSheet: View {
     @Binding var selected: SubtitleItem?
     @Binding var secondary: SubtitleItem?
     let isTranslating: Bool
+    let isSyncing: Bool
+    let canAutoSync: Bool
     let statusMessage: String
     let onDelayChanged: (Double) -> Void
+    let onAutoSync: () -> Void
     let onSelectEmbedded: (Int?) -> Void
     let onSelect: (SubtitleItem?) -> Void
     let onSelectSecondary: (SubtitleItem?) -> Void
@@ -2407,6 +2468,27 @@ private struct SubtitleSettingsSheet: View {
                             .tint(palette.accent)
                     }
                     VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            onAutoSync()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isSyncing {
+                                    ProgressView()
+                                        .tint(palette.accent)
+                                        .scaleEffect(0.85)
+                                } else {
+                                    Image(systemName: "waveform.badge.magnifyingglass")
+                                        .foregroundColor(palette.accent)
+                                }
+                                Text(isSyncing ? "Đang tự đồng bộ phụ đề..." : "Tự động đồng bộ phụ đề (Auto Sync)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(canAutoSync ? .white : palette.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                        }
+                        .disabled(!canAutoSync || isSyncing)
+
                         Text(String(format: "Đồng bộ thời gian: %+.1f giây", settings.subDelaySec))
                             .font(.caption)
                         HStack(spacing: 8) {

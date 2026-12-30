@@ -29,6 +29,8 @@ import vn.justindo.tv.core.runCatchingCancellable
 object AddonsDialog {
 
     private val PRESET_ADDONS = listOf(
+        "Justin VN (Phim Việt)" to "https://justin-vn-streams.docaophuc2004.workers.dev/manifest.json",
+        "OpenSubtitles PRO" to "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJ2aWV0bmFtZXNlIiwiZW5nbGlzaCJdLCJzb3VyY2UiOiJhbGwiLCJhaVRyYW5zbGF0ZWQiOnRydWUsImF1dG9BZGp1c3RtZW50IjpmYWxzZX0=/manifest.json",
         "Torrentio" to "https://torrentio.strem.fun/manifest.json",
         "TorrentsDB" to "https://torrentsdb.com/manifest.json",
         "Peerflix" to "https://peerflix.mov/manifest.json",

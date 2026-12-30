@@ -126,6 +126,13 @@ pub fn err_json(code: &str, message: &str) -> String {
     })
 }
 
+fn clear_stream_caches(core: &CoreRuntime) {
+    if let Ok(mut guard) = core.streams_cache.write() {
+        guard.clear();
+    }
+    crate::stream_resolver::clear_addon_cooldowns();
+}
+
 pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
     let req: RpcRequest = match serde_json::from_str(request_json) {
         Ok(r) => r,
@@ -155,6 +162,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             match core.rt.block_on(core.auth.login(email, password)) {
                 Ok(st) => {
                     core.cache.invalidate_all();
+                    clear_stream_caches(core);
                     ok_json(st)
                 }
                 Err(msg) => err_json("AUTH_FAILED", &msg),
@@ -162,11 +170,13 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
         }
         "auth_logout" => {
             core.cache.invalidate_all();
+            clear_stream_caches(core);
             ok_json(core.auth.logout())
         }
         "addons_refresh" => match core.rt.block_on(core.auth.refresh_addons()) {
             Ok(addons) => {
                 core.cache.invalidate_all();
+                clear_stream_caches(core);
                 ok_json(json!({ "count": addons.len() }))
             }
             Err(msg) => err_json("ADDONS_ERROR", &msg),
@@ -177,6 +187,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             match core.rt.block_on(core.auth.install_addon(url)) {
                 Ok(addons) => {
                     core.cache.invalidate_all();
+                    clear_stream_caches(core);
                     ok_json(json!({ "addons": addons }))
                 }
                 Err(msg) => err_json("ADDON_INSTALL_ERROR", &msg),
@@ -187,6 +198,7 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             match core.rt.block_on(core.auth.remove_addon(url)) {
                 Ok(addons) => {
                     core.cache.invalidate_all();
+                    clear_stream_caches(core);
                     ok_json(json!({ "addons": addons }))
                 }
                 Err(msg) => err_json("ADDON_REMOVE_ERROR", &msg),
@@ -307,6 +319,14 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             None => ok_json(json!({ "cached": false })),
         },
         "home_load" => {
+            if core.auth.addons_need_refresh(5 * 60 * 1000) {
+                if let Ok(Ok(_)) = core.rt.block_on(tokio::time::timeout(
+                    Duration::from_secs(4),
+                    core.auth.refresh_addons(),
+                )) {
+                    clear_stream_caches(core);
+                }
+            }
             let home = core
                 .rt
                 .block_on(load_home(&core.client, &core.auth, is_low_gpu, &app_lang));
@@ -513,6 +533,56 @@ pub fn dispatch_json(core: &CoreRuntime, request_json: &str) -> String {
             };
             let subs = core.rt.block_on(fetch_subtitles(&core.client, &addons, &q));
             ok_json(json!({ "subtitles": subs }))
+        }
+        "sub_auto_sync" => {
+            let mut req: crate::subsync::SubAutoSyncRequest =
+                match serde_json::from_value(p.clone()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return err_json("BAD_REQUEST", &format!("sub_auto_sync payload lỗi: {e}"))
+                    }
+                };
+            if req.current_url.trim().is_empty() {
+                return err_json("BAD_REQUEST", "Thiếu currentUrl");
+            }
+            if req.candidates.is_empty() && req.reference_cues.is_empty() {
+                let vid = p.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
+                if !vid.trim().is_empty() {
+                    let media_type = p.get("type").and_then(|v| v.as_str()).unwrap_or("movie");
+                    let imdb_id = p.get("imdbId").and_then(|v| v.as_str());
+                    let addons = core.auth.addons();
+                    let sq = SubtitleQuery {
+                        media_type,
+                        video_id: vid,
+                        imdb_id,
+                        filename: req.filename.as_deref(),
+                        video_size: None,
+                        video_hash: None,
+                        stream_subs: &[],
+                        preferred_sub_lang: "eng",
+                        app_lang: &app_lang,
+                        suppress_auto_start: true,
+                    };
+                    let fetched = core
+                        .rt
+                        .block_on(fetch_subtitles(&core.client, &addons, &sq));
+                    req.candidates = fetched
+                        .into_iter()
+                        .map(|s| crate::subsync::SyncCandidate {
+                            url: s.url,
+                            lang: s.lang,
+                            source: s.source,
+                            is_hash_match: s.is_hash_match,
+                            release_hint: s.release_hint,
+                            label: Some(s.label),
+                        })
+                        .collect();
+                }
+            }
+            let res = core
+                .rt
+                .block_on(crate::subsync::auto_sync_subtitle(&core.client, req));
+            ok_json(res)
         }
         "translate_cue" => {
             let text = p.get("text").and_then(|v| v.as_str()).unwrap_or("");

@@ -265,7 +265,7 @@ final class OfflineDownloadManager: NSObject, ObservableObject {
         let dlId = Self.sanitizeId("\(videoId)_\(Int(Date().timeIntervalSince1970))")
         let sourceKind: OfflineDownloadSourceKind
         if let raw = stream.url?.lowercased(), !stream.isTorrent, raw.hasPrefix("http") {
-            sourceKind = raw.contains(".m3u8") ? .hls : .direct
+            sourceKind = (raw.contains(".m3u8") || raw.contains("/m3u8")) ? .hls : .direct
         } else {
             sourceKind = .torrent
         }

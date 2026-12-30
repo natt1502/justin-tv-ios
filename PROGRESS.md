@@ -1,4 +1,17 @@
-# PROGRESS — Justin TV (`v4.0.3` Android TV · `v2.8.0` iOS Native)
+# PROGRESS — Justin TV (`v4.0.4` Android TV · `v2.9.0` iOS Native)
+
+## Trạng thái hiện tại — Android TV `v4.0.4` & iOS Native `v2.9.0` (`2026-12-31`)
+- **Tự động đồng bộ độ trễ phụ đề (port từ Stremio Origin `subsync.c`) + Vá toàn diện lỗi Add-on:**
+  - **Lõi Rust chung (`rust-core/src/subsync.rs`, `runtime.rs`, `Cargo.toml` = `4.0.4`):** Thuật toán `subsync` thuần Rust (0 phụ thuộc mới): hỗ trợ SRT/WebVTT/ASS/MicroDVD, khớp từ cùng ngôn ngữ (`Jaccard ≥ 0.6`) và khớp nhịp thời gian đa ngôn ngữ (`50ms` prefix-sum overlap + biên dòng `0.35s`), quét 7 tỉ lệ FPS (`23.976 ↔ 24 ↔ 25`), lọc nhiễu `margin ≥ 0.08` & `z ≥ 4.5`, đồng thuận đa nguồn tham chiếu, tự ghi lại file `.srt` khi cần chỉnh tốc độ FPS; thêm RPC `sub_auto_sync`.
+  - **Sửa lỗi Add-on (`auth_cloud.rs`, `runtime.rs`, `stream_resolver.rs`, `subtitles.rs`, `catalog_home.rs`):**
+    - Tự làm mới danh sách Add-on từ Stremio Cloud trong `home_load` khi cache `> 5` phút; xóa sạch `streams_cache` và cooldown khi `addons_refresh` / `install` / `remove` / `login` / `logout`.
+    - Nhận diện đúng `Justin VN` và proxy `/clean/m3u8` là nguồn `is_direct_cdn=true` + `suppress_auto_sub=true` + miễn phạt lệch tên phim.
+    - Nới cooldown add-on từ 1 lần/10 phút sang **2 lần lỗi liên tiếp / 2 phút** (bắt thêm HTTP 5xx/404/410) và bỏ qua add-on loopback `127.0.0.1`/`localhost` (tránh treo bởi Local Files Desktop).
+    - Vá `OpenSubtitles PRO`: đọc `title` làm `release_name`, đọc `from_trusted`/`ai_translated`/`moviehash`, gắn nhãn `OpenSubtitles PRO`, mã hóa `%3A` trên URL phụ đề, kiểm tra `types`/`idPrefixes`, tăng timeout `5.5s` (qua redirect `302`), chuẩn hóa tên ngôn ngữ đầy đủ (`vietnamese` -> `vie`, ...).
+    - `catalog_home.rs`: gom catalog Trang chủ theo vòng tròn (tối đa 3/add-on lượt đầu) để TMDB không chiếm hết 16 slot đẩy mất K-Drama/Streaming Catalogs; kiểm tra `supports_meta` trước khi gọi `/meta/...`.
+  - **Android TV `v4.0.4` (`40004`):** Thêm nút `⚡ Tự động đồng bộ phụ đề` trong bảng phụ đề (`PlayerControls.kt`, `PlayerActivity.kt`, `I18n.kt`), tự suy luận MIME `APPLICATION_M3U8` cho URL `/clean/m3u8` ở cả 3 điểm phát `MediaItem`, bổ sung preset `Justin VN (Phim Việt)` và `OpenSubtitles PRO` vào `AddonsDialog.kt`.
+  - **iOS `v2.9.0` (`290`):** Thêm nút `Tự động đồng bộ phụ đề (Auto Sync)` trong `SubtitleSettingsSheet` (`PlayerView.swift`, `SubtitleEngine.swift`, `Models.swift`), lưu `basePrimaryCues`/`baseTranslatedCues` tránh cộng dồn độ trễ, gọi `loadAddons()` sau `home_load`, nhận diện `/m3u8` khi tải offline (`OfflineDownloadManager.swift`).
+  - **Kiểm chứng thực tế:** Rust `cargo fmt` + `clippy --all-targets -- -D warnings` (0 cảnh báo cả Android & iOS); `cargo test` (**60/60 passed** Android, **65/65 passed** iOS); `cargo ndk` (`armeabi-v7a` + `arm64-v8a`); Gradle `test lintVitalRelease assembleRelease` (**BUILD SUCCESSFUL**, `justin-tv.apk` `34,774,689` bytes).
 
 ## Trạng thái hiện tại — iOS Native (`2026-12-25`)
 - **Bản `Justin TV iOS v2.8.0` (build `280`, `vn.justindo.tv.ios`, `MinimumOSVersion=16.0`) — Tối ưu 100x Torrent P2P (uTP/IPv4/tracker sống), vá crash MPVKit, chống swarm ảo & tối ưu UI/Prefetch:**

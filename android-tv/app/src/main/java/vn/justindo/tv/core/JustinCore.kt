@@ -246,6 +246,32 @@ object JustinCore {
         return SubtitleItem.listFrom(d.optJSONArray("subtitles"))
     }
 
+    suspend fun autoSyncSubtitle(
+        currentUrl: String,
+        currentLang: String,
+        playheadSec: Double,
+        filename: String? = null,
+        videoFps: Double? = null,
+        outPath: String? = null,
+        candidates: List<JSONObject> = emptyList(),
+        mediaType: String? = null,
+        videoId: String? = null,
+        imdbId: String? = null
+    ): SubAutoSyncResult {
+        val payload = JSONObject()
+            .put("currentUrl", currentUrl)
+            .put("currentLang", currentLang)
+            .put("playheadSec", playheadSec)
+        if (!filename.isNullOrBlank()) payload.put("filename", filename)
+        if (videoFps != null && videoFps > 0.0) payload.put("videoFps", videoFps)
+        if (!outPath.isNullOrBlank()) payload.put("outPath", outPath)
+        if (candidates.isNotEmpty()) payload.put("candidates", JSONArray(candidates))
+        if (!mediaType.isNullOrBlank()) payload.put("type", mediaType)
+        if (!videoId.isNullOrBlank()) payload.put("videoId", videoId)
+        if (!imdbId.isNullOrBlank()) payload.put("imdbId", imdbId)
+        return SubAutoSyncResult.fromJson(call("sub_auto_sync", payload))
+    }
+
     data class AiSubConfig(
         val provider: String = "off",
         val apiKey: String = "",

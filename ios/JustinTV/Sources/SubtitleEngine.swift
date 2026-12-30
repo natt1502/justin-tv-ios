@@ -259,6 +259,55 @@ final class SubtitleEngine {
         return String(format: "%016llx", hash)
     }
 
+    static func applyTimingTransform(cues: [SubtitleCue], scale: Double, delaySec: Double) -> [SubtitleCue] {
+        guard !cues.isEmpty else { return [] }
+        return cues.map { cue in
+            let s = max(0, cue.start * scale + delaySec)
+            let e = max(s + 0.2, cue.end * scale + delaySec)
+            return SubtitleCue(id: cue.id, start: s, end: e, text: cue.text)
+        }
+    }
+
+    static func autoSyncSubtitle(
+        currentUrl: String,
+        currentLang: String,
+        playheadSec: Double,
+        filename: String?,
+        candidates: [SubtitleItem],
+        mediaType: String,
+        videoId: String,
+        imdbId: String?
+    ) async throws -> SubAutoSyncResponse {
+        let candPayload: [[String: Any]] = candidates.map { item in
+            var dict: [String: Any] = [
+                "url": item.url,
+                "lang": item.lang,
+                "source": item.source,
+                "isHashMatch": item.isHashMatch,
+                "label": item.label
+            ]
+            if let rh = item.releaseHint, !rh.isEmpty {
+                dict["releaseHint"] = rh
+            }
+            return dict
+        }
+        var payload: [String: Any] = [
+            "currentUrl": currentUrl,
+            "currentLang": currentLang,
+            "playheadSec": max(0, playheadSec),
+            "candidates": candPayload,
+            "type": mediaType,
+            "videoId": videoId
+        ]
+        if let fn = filename, !fn.isEmpty {
+            payload["filename"] = fn
+        }
+        if let tt = imdbId, !tt.isEmpty {
+            payload["imdbId"] = tt
+        }
+        return try await JustinCoreBridge.shared.call("sub_auto_sync", payload: payload, as: SubAutoSyncResponse.self)
+    }
+
     static func findCue(in cues: [SubtitleCue], at time: Double) -> SubtitleCue? {
         guard !cues.isEmpty else { return nil }
         var low = 0
