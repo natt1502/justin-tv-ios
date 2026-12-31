@@ -14,6 +14,14 @@
       "tintColor": "#E50914",
       "versions": [
         {
+          "version": "2.9.0",
+          "date": "2026-12-31T00:18:36Z",
+          "localizedDescription": "Justin TV iOS v2.9.0 (commit 51cd303).",
+          "downloadURL": "https://github.com/natt1502/justin-tv-ios/releases/download/v2.9.0/JustinTV-v2.9.0.ipa",
+          "size": 20924407,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.8.0",
           "date": "2026-12-24T18:22:09Z",
           "localizedDescription": "Justin TV iOS v2.8.0 (commit c76a3ab).",
@@ -83,14 +91,6 @@
           "localizedDescription": "Justin TV iOS v2.0.1 (commit 41878c0).",
           "downloadURL": "https://github.com/natt1502/justin-tv-ios/releases/download/v2.0.1/JustinTV-v2.0.1.ipa",
           "size": 19850720,
-          "minOSVersion": "16.0"
-        },
-        {
-          "version": "2.0.0",
-          "date": "2026-12-21T07:04:09Z",
-          "localizedDescription": "Justin TV iOS v2.0.0 (commit 5a4cfd7).",
-          "downloadURL": "https://github.com/natt1502/justin-tv-ios/releases/download/v2.0.0/JustinTV-v2.0.0.ipa",
-          "size": 19833938,
           "minOSVersion": "16.0"
         }
       ],
